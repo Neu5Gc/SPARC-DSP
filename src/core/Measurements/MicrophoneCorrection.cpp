@@ -54,6 +54,11 @@ std::vector<Complex> correctionSpectrum(const MicCurve& points, std::size_t leng
     std::vector<Complex> h(size);
     for (std::size_t k = 0; k < size; ++k)
         h[k] = gainDb(points, 48000. * std::min(k, size-k) / size) * std::log(10.) / 20;
+    // A non-flat request narrower than one bin may miss every grid point.
+    // Do not silently report an identity filter as successful calibration.
+    if (std::all_of(h.begin(), h.end(), [](Complex v){ return v.real() == 0; })
+        && std::any_of(points.begin(), points.end(), [](MicPoint p){ return p.correctionDb != 0; }))
+        return {};
     fft(h, true);
     for (std::size_t k = 1; k < size/2; ++k) h[k] *= 2.;
     std::fill(h.begin() + size/2 + 1, h.end(), Complex{});
@@ -92,6 +97,7 @@ std::vector<std::vector<float>> correctMicrophone(
     for (std::size_t c = 0; c < channels.size(); ++c)
     {
         if (c < curves.size()) h = correctionSpectrum(curves[c], size);
+        if (h.empty()) return {};
         std::vector<Complex> work(size);
         std::copy(channels[c].begin(), channels[c].end(), work.begin());
         fft(work);

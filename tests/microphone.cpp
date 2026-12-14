@@ -38,5 +38,6 @@ int main()
     check(correctMicrophone(x, {{{500, 0}, {500, 1}}}).empty(), "duplicate frequency");
     check(correctMicrophone(x, {{{20, 0}, {30000, 1}}}).empty(), "above Nyquist");
     check(correctMicrophone({x.front()}, {curve, curve}).empty(), "extra curve");
+    check(correctMicrophone(x, {{{1, 6}, {2, 6}}}).empty(), "unresolved correction");
     return errors ? 1 : 0;
 }
