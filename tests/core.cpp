@@ -1,4 +1,5 @@
 #include "HeadTracking/YawCellSelector.h"
+#include "HeadTracking/RelativeOrientation.h"
 #include "Math/ComplexMatrix2x2.h"
 #include "Measurements/BrirVoicing.h"
 #include "Measurements/DenseGaussianSmoothing.h"
@@ -29,6 +30,23 @@ int main()
     tooMany.stepDegrees = 1.e-10;
     check(xtc::head_tracking::YawCellSelector(tooMany).update(0, 0).status
               == YawCellStatus::invalidConfiguration, "yaw index overflow");
+
+    using namespace xtc::head_tracking;
+    const auto turn = [](double degrees) {
+        const double a = degrees * std::numbers::pi / 360;
+        return Orientation {std::cos(a), 0, 0, std::sin(a)};
+    };
+    const Orientation tilted {1, .5, -.25, .15};
+    const auto left = relativeOrientation(tilted, tilted * turn(15));
+    const auto right = relativeOrientation(tilted, tilted * turn(15), -1);
+    YawCellSelector recentered;
+    check(left && right && std::abs(left->yawDegrees - 15) < 1e-10
+          && std::abs(left->rotation.z + right->rotation.z) < 1e-12
+          && right->select(recentered, 1, 1).centreDegrees == -15, "tilted relative heading");
+    const auto wrap = relativeOrientation(turn(179), turn(-179));
+    check(wrap && std::abs(wrap->yawDegrees - 2) < 1e-10, "heading crosses 180");
+    check(!relativeOrientation({}, {0,0,0,0}) && !relativeOrientation({}, {1,0,1,0})
+          && !relativeOrientation({}, {}, 0), "invalid or vertical pose");
 
     std::vector<double> f, db;
     for (int i = 1; i <= 500; ++i) { f.push_back(i); db.push_back(std::sin(i * 0.2)); }
