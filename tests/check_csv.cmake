@@ -34,3 +34,12 @@ list(GET decay 0 1 783 checkpoints)
 if(NOT "${checkpoints}" STREQUAL "dataset,frequency_hz,time_ms,level_db;DTU,125,0,0;IoSR,125,0,0")
     message(FATAL_ERROR "Incorrect decay header or fixture boundaries")
 endif()
+
+read_csv(clarity 4 "${DECAY}" --clarity)
+list(GET clarity 1 left)
+list(GET clarity 2 right)
+list(GET clarity 3 bass)
+if(NOT left MATCHES "^DTU,L,44[.]392" OR NOT right MATCHES "^DTU,R,44[.]720"
+   OR NOT bass MATCHES "^IoSR,L,18[.]251" OR NOT bass MATCHES ",481,1$")
+    message(FATAL_ERROR "Unexpected early/late ratios or protection in ${clarity}")
+endif()

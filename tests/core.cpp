@@ -2,6 +2,7 @@
 #include "Math/ComplexMatrix2x2.h"
 #include "Measurements/BrirVoicing.h"
 #include "Measurements/DenseGaussianSmoothing.h"
+#include "Measurements/Clarity.h"
 #include "Measurements/EtcEnvelope.h"
 #include "Measurements/ImpulseTailConditioning.h"
 #include "Measurements/RoomCorrectionDirectSound.h"
@@ -54,6 +55,9 @@ int main()
           && std::all_of(direct.magnitudeDb.begin(), direct.magnitudeDb.end(),
                          [](double v) { return std::abs(v) < 1.e-8; }), "isolated unit impulse");
     check(!analyseRoomCorrectionDirectSound(ir, onset, 44100).valid, "reject wrong rate");
+    const std::vector<float> balanced {100, .5f, 0, .5f, 0};
+    check(clarityDb(balanced, 1, 2) == 0. && !clarityDb(balanced, 1, 4)
+          && !clarityDb(balanced, 1, 3) && !clarityDb(balanced, 6, 1), "clarity boundaries");
     const auto shortIr = attenuateIsolatedRinging({ir, ir});
     check(shortIr && !shortIr.applied && shortIr.channels[0] == ir, "short tail retained");
     const auto mode = xtc::FractionalOctaveSmoothingMode::octave6;
