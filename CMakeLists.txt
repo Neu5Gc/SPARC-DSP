@@ -7,6 +7,7 @@ add_library(sparc_dsp STATIC
     src/core/Measurements/BrirVoicing.cpp
     src/core/Measurements/EtcEnvelope.cpp
     src/core/Spatialization/BrirPeakCorrespondence.cpp
+    src/core/Listening/Listening.cpp
     src/core/HeadTracking/YawCellSelector.cpp)
 target_compile_features(sparc_dsp PUBLIC cxx_std_20)
 target_include_directories(sparc_dsp PUBLIC src/core)
@@ -35,6 +36,7 @@ add_executable(sparc_decay tools/decay/main.cpp)
 target_link_libraries(sparc_decay PRIVATE sparc_dsp)
 
 include(CTest)
+add_subdirectory(src/core/Listening)
 if(BUILD_TESTING)
     add_test(NAME measured_decay COMMAND sparc_decay WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME csv_contract COMMAND "${CMAKE_COMMAND}"

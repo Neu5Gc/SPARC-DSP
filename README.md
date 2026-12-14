@@ -11,6 +11,8 @@
 
 초기 공개 범위는 오프라인 분석 코드와 예제입니다. 데스크톱 앱, 장치 드라이버, 실시간 필터 설치 기능은 포함하지 않습니다.
 
+[청취 비교 예제](docs/listening.ko.md)는 원본 스테레오와 5.0 업믹싱을 같은 구간에서 비교합니다. 위 두 분석 예제와 함께 빌드되며 오프라인 처리만 수행합니다. 생성된 HTML에는 입력 오디오의 첫 30초 이내 구간이 포함되므로 개인 녹음을 담은 파일은 공유하지 마세요.
+
 ## 시작하기
 
 64비트 Windows 또는 Linux에서 CMake 3.20 이상과 C++20 컴파일러를 준비합니다. 예제는 리틀 엔디언 환경을 사용합니다. 소스와 측정 파일을 내려받은 뒤 저장소 루트에서 실행하세요. 빌드 도중 네트워크를 사용하지 않습니다.
@@ -82,6 +84,8 @@ int main()
 ## English quick start
 
 SPARC DSP Open is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
+
+For a local stereo comparison, run `./build/src/core/Listening/sparc_listen stereo.wav compare.html compare` after a single-configuration build. Open the generated HTML locally. It embeds up to 30 seconds of your recording. See the [listening guide](docs/listening.ko.md) for channel order and filter inputs.
 
 To use the library alone, add this directory with CMake's `add_subdirectory` and link `SPARC::dsp`. Run analysis outside the audio callback. Code and examples use [Apache-2.0](LICENSE). Measurement data use [CC BY 4.0](THIRD_PARTY_NOTICES.md) with separate credits and change notices.
 

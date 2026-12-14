@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.20)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(SparcListening LANGUAGES CXX)
+    add_library(sparc_dsp STATIC Listening.cpp)
+    target_compile_features(sparc_dsp PUBLIC cxx_std_20)
+    target_include_directories(sparc_dsp PUBLIC ..)
+    add_library(SPARC::dsp ALIAS sparc_dsp)
+    include(CTest)
+endif()
+
+add_executable(sparc_listen example/main.cpp)
+target_link_libraries(sparc_listen PRIVATE SPARC::dsp)
+if(MSVC)
+    target_compile_options(sparc_listen PRIVATE /utf-8)
+endif()
+if(BUILD_TESTING)
+    add_executable(listening_test tests/listening.cpp)
+    target_link_libraries(listening_test PRIVATE SPARC::dsp)
+    add_test(NAME listening_paths COMMAND listening_test)
+    add_executable(listening_wav_test tests/format.cpp)
+    target_link_libraries(listening_wav_test PRIVATE SPARC::dsp)
+    add_test(NAME listening_format COMMAND listening_wav_test "format-$<CONFIG>.wav")
+    add_test(NAME listening_wave COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:sparc_listen>"
+        "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/../../../assets/ResponseDefaults/Anechoic/default_anechoic.wav"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/wave.cmake")
+endif()
