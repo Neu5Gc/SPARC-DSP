@@ -82,6 +82,35 @@ int main()
     check(room && room.responses.at(0).ears[0] == room.responses.at(0).ears[1]
           && room.responses.at(0).ears != tight.responses.at(0).ears, "measured late bass");
     voice.mode = 3;
+    check(!acoustic::voiceBrirSet({input}, voice), "donor required");
+    auto donor = input;
+    donor.ears[0].resize(16384);
+    donor.ears[1].resize(16384);
+    donor.ears[0][12000] = .6f;
+    donor.ears[1][12000] = -.3f;
+    auto dry = input;
+    dry.ears[0][onset + 2200] = dry.ears[1][onset + 2200] = 0;
+    dry.directSamples[1] += 4;
+    dry.ears[1][onset] = 0;
+    dry.ears[1][onset + 4] = 1;
+    const auto wet = acoustic::voiceBrirSetWithDonor({dry}, voice, donor);
+    check(wet && wet.responses.at(0).ears[0].size() > 16384 && wet.qa.at(0).bassItdSamples == 4,
+          "long donor support and target arrival difference");
+    if (wet) {
+        const auto& pair = wet.responses.at(0).ears;
+        const auto peak = [](const auto& v) {
+            return std::max_element(v.begin() + 12000, v.end(),
+                [](float a, float b){ return std::abs(a) < std::abs(b); }) - v.begin();
+        };
+        const auto p = peak(pair[0]);
+        check(peak(pair[1]) == p + 4 && std::abs(pair[0][p]) > 1.e-6
+            && std::abs(pair[1][p + 4] / pair[0][p] + .5f) < .001, "shared scale, polarity and alignment");
+    }
+    donor.excluded = true;
+    check(!acoustic::voiceBrirSetWithDonor({dry}, voice, donor), "excluded donor");
+    donor.excluded = false;
+    check(acoustic::voiceBrirSetWithDonor({dry}, voice, donor, []{return true;}).cancelled, "donor cancellation");
+    voice.mode = 4;
     check(!acoustic::voiceBrirSet({input}, voice), "unsupported profile rejected");
 
     const auto measured = acoustic::measureEtcTarget({ir, ir}, 48000, onset);
@@ -95,5 +124,27 @@ int main()
           "linked ETC and direct-sound protection");
     check(acoustic::matchEtcEnvelope({ir}, 48000, onset, settings, [] { return true; }).cancelled,
           "ETC cancellation");
+    auto reference = ir;
+    reference[onset + 2200] = 0;
+    const auto refTarget = acoustic::measureEtcTarget({reference}, 48000, onset);
+    if (!refTarget) return 1;
+    settings.targetMinimumHz = 125;
+    settings.targetMaximumHz = 20000;
+    settings.target = refTarget.target;
+    const auto decay = acoustic::matchEtcEnvelope({ir, ir}, 48000, onset, settings);
+    check(decay && decay.applied && decay.lateEnergyChangeDb < -.1
+          && decay.channels[0] == decay.channels[1]
+          && std::equal(ir.begin(), ir.begin()+onset+385, decay.channels[0].begin()),
+          "measured attenuation protects direct sound");
+    settings.target = {{500, 1000, -20}, {500, 0, -20}, {2000, 0, -60}, {2000, 1000, -60}};
+    const auto custom = acoustic::matchEtcEnvelope({ir}, 48000, onset, settings);
+    check(custom && custom.traces.at(4).frequencyHz == 1000
+        && std::abs(custom.traces.at(4).targetDb.at(0) + 40) < 1e-8, "log-frequency interpolation");
+    settings.target.push_back(settings.target.front());
+    check(!acoustic::matchEtcEnvelope({ir}, 48000, onset, settings), "duplicate knot");
+    settings.target = {{500, 1, -10}, {500, 10, -30}};
+    check(!acoustic::matchEtcEnvelope({ir}, 48000, onset, settings), "missing zero time");
+    settings.target = {{500, 0, 0}, {500, 100, 2}};
+    check(!acoustic::matchEtcEnvelope({ir}, 48000, onset, settings), "positive target");
     return errors ? 1 : 0;
 }

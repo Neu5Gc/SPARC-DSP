@@ -64,22 +64,41 @@ double iacc(const std::array<Signal,2>& ears,double direct){
 }
 }
 bool validBrirVoicingSettings(const BrirVoicingSettings& s,std::string& error){
- if(s.mode<0||s.mode>2||!within(s.bassHz,40,250)||!within(s.directWindowMs,1,10)||!within(s.bassGainDb,-12,12)||!within(s.ambienceGainDb,-24,6)||!within(s.decayMs,100,2000)){error="Invalid BRIR voicing profile, bass crossover, direct window, gains or decay.";return false;}error.clear();return true;
+ if(s.mode<0||s.mode>3||!within(s.bassHz,40,250)||!within(s.directWindowMs,1,10)||!within(s.bassGainDb,-12,12)||!within(s.ambienceGainDb,-24,6)||!within(s.decayMs,100,2000)){error="Invalid BRIR voicing profile, bass crossover, direct window, gains or decay.";return false;}error.clear();return true;
 }
-BrirVoicingResult voiceBrirSet(const std::vector<BrirVoicingInput>& input,const BrirVoicingSettings& s,const std::function<bool()>& cancel){
+static BrirVoicingResult voiceImpl(const std::vector<BrirVoicingInput>& input,const BrirVoicingSettings& s,const BrirVoicingInput* donor,const std::function<bool()>& cancel){
  BrirVoicingResult result;try{
   if(!validBrirVoicingSettings(s,result.error))throw std::runtime_error(result.error);require(!input.empty()&&input.size()<=128,"BRIR voicing requires 1..128 channels.");size_t total=0;
   for(const auto& x:input){stop(cancel);require(valid(x),"BRIR voicing requires finite 48k aligned stereo IRs and credible direct references.");total+=x.ears[0].size()+x.ears[1].size();}require(total<=maximumTotal,"BRIR voicing input exceeds memory budget.");
   result.responses=input;result.qa.resize(input.size());if(s.mode==0){result.report="Original BRIR voicing retained exactly.";return result;}
   result.commonLevelDb=level(input,s.bassHz,cancel)+s.bassGainDb;
+  double donorGain = 1;
+  if(s.mode == 3){
+   require(donor && !donor->excluded && valid(*donor),
+           "Donor mode requires a valid stereo BRIR with direct arrivals.");
+   donorGain = std::pow(10., (result.commonLevelDb - s.bassGainDb - level({*donor}, s.bassHz, cancel)) / 20);
+   require(within(donorGain, .001, 1000), "Donor level matching exceeds +/-60 dB.");
+  }
   size_t outputTotal=0;for(size_t index=0;index<input.size();++index){stop(cancel);const auto& x=input[index];auto& out=result.responses[index];auto& q=result.qa[index];if(x.excluded){outputTotal+=x.ears[0].size()+x.ears[1].size();require(outputTotal<=maximumTotal,"Voiced BRIR set exceeds output memory budget.");q.report="Untimed/LFE channel retained.";continue;}
    const auto l=directPart(x.ears[0],x.directSamples[0],s.directWindowMs),r=directPart(x.ears[1],x.directSamples[1],s.directWindowMs);const std::array<Direct,2> dirs{l,r};q.phaseApplied=s.directMinimumPhase&&l.accepted&&r.accepted;q.directMagnitudeErrorDb=std::max(l.errorDb,r.errorDb);q.bassItdSamples=x.directSamples[1]-x.directSamples[0];
-   size_t count=std::max(x.ears[0].size(),x.ears[1].size());count+=(size_t)std::ceil(8*rate/s.bassHz);require(count<=maximumSamples,"Voiced BRIR exceeds maximum impulse length.");outputTotal+=count*2;require(outputTotal<=maximumTotal,"Voiced BRIR set exceeds output memory budget.");
+   size_t count=std::max(x.ears[0].size(),x.ears[1].size());
+   if(donor){
+    for(size_t ear = 0; ear < 2; ++ear){
+     const double end = donor->ears[ear].size() - donor->directSamples[ear] + x.directSamples[ear];
+     count = std::max(count, static_cast<size_t>(std::ceil(end)) + 32);
+    }
+   }
+   count+=(size_t)std::ceil(8*rate/s.bassHz);require(count<=maximumSamples,"Voiced BRIR exceeds maximum impulse length.");outputTotal+=count*2;require(outputTotal<=maximumTotal,"Voiced BRIR set exceeds output memory budget.");
    std::array<Signal,2> lowBefore,lowAfter;double beforePre=0,afterPre=0,beforeTotal=0,afterTotal=0,beforeLate=0,afterLate=0;
    for(size_t e=0;e<2;++e){stop(cancel);auto corrected=x.ears[e];corrected.resize(count);const auto& d=dirs[e];
     if(q.phaseApplied){for(size_t n=0;n<d.original.size();++n)corrected[(size_t)d.start+n]-=d.original[n];addShifted(corrected,d.minimum,x.directSamples[e]-d.minimumPeak);}
     auto high=filtered(corrected,s.bassHz,true,count);Signal bass(count);addShifted(bass,Signal{1},x.directSamples[e],std::pow(10.,result.commonLevelDb/20));
     if(s.mode==2){auto ambience=tail(x.ears[e],x.directSamples[e],s.directWindowMs,s.decayMs);for(size_t n=0;n<ambience.size();++n)bass[n]+=(float)(ambience[n]*std::pow(10.,s.ambienceGainDb/20));}
+    if(donor){
+     const auto ambience = tail(donor->ears[e], donor->directSamples[e], s.directWindowMs, s.decayMs);
+     addShifted(bass, ambience, x.directSamples[e] - donor->directSamples[e],
+                donorGain * std::pow(10., s.ambienceGainDb / 20));
+    }
     auto low=filtered(bass,s.bassHz,false,count);out.ears[e].resize(count);for(size_t n=0;n<count;++n){const double value=(double)high[n]+low[n];require(std::isfinite(value)&&std::abs(value)<1e12,"BRIR voicing produced non-finite or excessive coefficients.");out.ears[e][n]=(float)value;}
     // No global trim/normalization. Before/after energy ratios are reported.
     beforePre+=energy(x.ears[e],0,(int)std::floor(x.directSamples[e])-32);afterPre+=energy(out.ears[e],0,(int)std::floor(x.directSamples[e])-32);beforeTotal+=energy(x.ears[e]);afterTotal+=energy(out.ears[e]);
@@ -88,7 +107,25 @@ BrirVoicingResult voiceBrirSet(const std::vector<BrirVoicingInput>& input,const 
    q.preEnergyBeforeDb=db(beforePre,beforeTotal);q.preEnergyAfterDb=db(afterPre,afterTotal);q.lateEnergyChangeDb=db(afterLate,beforeLate);const double peak=std::max(x.directSamples[0],x.directSamples[1]);q.lateIaccBefore=iacc(lowBefore,peak);q.lateIaccAfter=iacc(lowAfter,peak);
    std::ostringstream report;report<<x.id<<": virtual bass ITD target "<<q.bassItdSamples/rate*1000<<" ms; common direct bass "<<result.commonLevelDb<<" dB; direct phase "<<(q.phaseApplied?"minimum-phase approximation":s.directMinimumPhase?"original retained (magnitude/support acceptance failed)":"retained")<<"; direct candidate magnitude RMS "<<q.directMagnitudeErrorDb<<" dB; pre-energy fraction "<<q.preEnergyBeforeDb<<" -> "<<q.preEnergyAfterDb<<" dB; late low-band energy "<<q.lateEnergyChangeDb<<" dB; late low-band IACC "<<q.lateIaccBefore<<" -> "<<q.lateIaccAfter<<".";q.report=report.str();
   }
-  std::ostringstream report;report<<"BRIR voicing profile "<<s.mode<<": causal LR4 bass split "<<s.bassHz<<" Hz; zero added bulk FIR delay (frequency-dependent crossover group delay remains). One common delta-bass level "<<result.commonLevelDb<<" dB; per-direction aligned ITD retained in bass source. Direct-only canonical minimum-phase (positive-DC, excess polarity removed) window "<<s.directWindowMs<<" ms; measured torso/pinna magnitude retained approximately; later mid/high reflections are not independently phase-altered. No anatomical body simulation. "<<(s.mode==1?"Tight virtual bass.":"Original measured stereo late bass retained with decay envelope.")<<" Envelopment is a listening choice, not inferred from IACC alone.";result.report=report.str();
+  std::ostringstream report;report<<"BRIR voicing profile "<<s.mode<<": causal LR4 bass split "<<s.bassHz<<" Hz; zero added bulk FIR delay (frequency-dependent crossover group delay remains). One common delta-bass level "<<result.commonLevelDb<<" dB; per-direction aligned ITD retained in bass source. Direct-only canonical minimum-phase (positive-DC, excess polarity removed) window "<<s.directWindowMs<<" ms; measured torso/pinna magnitude retained approximately; later mid/high reflections are not independently phase-altered. No anatomical body simulation. "<<(s.mode==1?"Tight virtual bass.":s.mode==2?"Original measured stereo late bass retained with decay envelope.":"Donor measured stereo late bass; one shared donor scale, no ear-by-ear normalisation.")<<" Envelopment is a listening choice, not inferred from IACC alone.";result.report=report.str();
  }catch(const std::exception& e){result.error=e.what();result.cancelled=cancel&&cancel();result.responses.clear();result.qa.clear();}return result;
+}
+
+BrirVoicingResult voiceBrirSet(const std::vector<BrirVoicingInput>& input,
+    const BrirVoicingSettings& settings, const std::function<bool()>& cancel)
+{
+    return voiceImpl(input, settings, nullptr, cancel);
+}
+
+BrirVoicingResult voiceBrirSetWithDonor(const std::vector<BrirVoicingInput>& input,
+    const BrirVoicingSettings& settings, const BrirVoicingInput& donor,
+    const std::function<bool()>& cancel)
+{
+    if(settings.mode != 3){
+        BrirVoicingResult result;
+        result.error = "Select mode 3 to use a donor BRIR.";
+        return result;
+    }
+    return voiceImpl(input, settings, &donor, cancel);
 }
 }

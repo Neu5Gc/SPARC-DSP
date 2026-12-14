@@ -5,8 +5,11 @@
 namespace acoustic {
 struct EtcKnot { double frequencyHz=1000,timeMs=0,levelDb=0; };
 struct EtcSettings { bool enabled=false; double strength=.5,protectMs=8,transitionMs=12,maximumCutDb=24; bool limitAttenuation=true;
- // Optional band limits for the analytic envelope. Zero leaves that side unbounded.
+ // Optional band limits for either envelope. Zero leaves that side unbounded.
  double targetMinimumHz=0,targetMaximumHz=0;
+ // Empty selects the analytic model. Otherwise supply at most 4096 points,
+ // starting at 0 ms per frequency. Specify the reference band above.
+ std::vector<EtcKnot> target;
 };
 struct EtcTrace { double frequencyHz=0; std::vector<double> timeMs,beforeDb,afterDb,targetDb; };
 struct EtcResult { std::vector<std::vector<float>> channels; std::vector<EtcTrace> traces; double energyChangeDb=0,lateEnergyChangeDb=0,maximumAppliedCutDb=0; int protectedSamples=0; bool applied=false,cancelled=false; std::string error,report; explicit operator bool()const{return error.empty()&&!cancelled&&!channels.empty();} };
