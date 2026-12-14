@@ -79,6 +79,10 @@ int main()
 
 양귀 응답의 저역 처리에는 원본 유지, 직접음 중심 처리, 같은 응답의 후기 저역 유지가 있습니다. `measureEtcTarget`은 측정값을 분석하며 `matchEtcEnvelope`는 내장 수식으로 감쇠를 계산합니다. 두 예제의 출력은 자동으로 스피커에 적용되지 않습니다.
 
+### 기준 자세가 기울어져 있을 때
+
+[relativeOrientation](src/core/HeadTracking/RelativeOrientation.h)은 기준 자세와 현재 자세의 쿼터니언을 받아 상대 회전과 수평각을 함께 계산합니다. 좌표는 오른손 기준이며 앞은 +X, 위는 +Z입니다. 좌우 반전은 마지막 인수에 -1을 한 번만 지정하세요. 반환값의 select는 같은 각도로 방향 셀을 선택합니다. 수직을 향하거나 유효하지 않은 자세라면 값이 없으므로 마지막 유효 상태를 유지하세요.
+
 ## English quick start
 
 SPARC DSP Open is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
