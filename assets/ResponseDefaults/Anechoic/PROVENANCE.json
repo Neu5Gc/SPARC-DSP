@@ -1,0 +1,75 @@
+{
+  "title": "Binaural Impulse Responses",
+  "authors": [
+    "Axel Ahrens",
+    "Marton Marschall"
+  ],
+  "institution": "Hearing Systems group, Department of Electrical Engineering, Technical University of Denmark",
+  "doi": "10.5281/zenodo.834483",
+  "record_url": "https://zenodo.org/records/834483",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_publication_date": "2017-07-25",
+  "retrieved_date": "2026-10-04",
+  "selection": {
+    "azimuth_radians": 0,
+    "elevation_radians": 0,
+    "radius_m": 2.4,
+    "one_based_channel": 21
+  },
+  "source_format": {
+    "rate_hz": 48000,
+    "channels": 64,
+    "frames": 8192,
+    "encoding": "PCM signed24-bit"
+  },
+  "derived_format": {
+    "file": "default_anechoic.wav",
+    "rate_hz": 48000,
+    "channels": [
+      "left",
+      "right"
+    ],
+    "frames": 8192,
+    "encoding": "IEEE float32"
+  },
+  "transformations": [
+    "Select source channel21 from each published long left/right WAV.",
+    "Interleave L/R into two-channel IEEE float32 WAV.",
+    "Convert PCM24 amplitudes to float32 exactly without normalization, phase manipulation, EQ, resampling, trimming, fading or zero padding."
+  ],
+  "source_measurement_description": "<p>Impulse responses were recorded with a single 12s long sweep with a B&amp;K HATS without ear canals. The room is an anechoic chamber with 64 loudspeaker arranged in a full sphere. The locations of the loudspeakers are shown in the files loudspeakerLocations (azimuth, elevation in radians). The distance of the loudspeaker to the centre of the artificial head is 2.4m. The loudspeaker were equalized beforehand.</p>\n\n<p>The short IRs were cutted to have a length of 512 samples and the long version to 8192 samples. The sampling frequency is 48 kHz.</p>",
+  "source_files": [
+    {
+      "file": "binauralIRs_long_left.wav",
+      "url": "https://zenodo.org/records/834483/files/binauralIRs_long_left.wav",
+      "provider_checksum": "md5:115ab83b6cde3aec8c0e7a927955d1c8",
+      "sha256": "9fd769f5de9c3cab456c9ecc4ae92d2b071a6f1dac12db2a18ff29d6db70eaa5",
+      "bytes": 1572908
+    },
+    {
+      "file": "binauralIRs_long_right.wav",
+      "url": "https://zenodo.org/records/834483/files/binauralIRs_long_right.wav",
+      "provider_checksum": "md5:ff9efa60a439bd1073cfbf24ca26474a",
+      "sha256": "36c1412514a85789cf114bbe2f37eeddd2d081a4093f6a26be4b45ec275c1bbe",
+      "bytes": 1572908
+    },
+    {
+      "file": "loudspeakerLocations.txt",
+      "url": "https://zenodo.org/records/834483/files/loudspeakerLocations.txt",
+      "provider_checksum": "md5:d4c0cfda49b72939c37d9c3e8dc9aa1e",
+      "sha256": "90b88ccd92ef2e79c7098fc69f2b92cc4e495084e015a5355e924c4f38cacdc4",
+      "bytes": 1457
+    }
+  ],
+  "derivative_sha256": "25f625d1a0843c79ac353328e414a41f8374f6467a4c8867f1ac7c9dbc251659",
+  "limitations": [
+    "Published long version is already truncated to8192 samples; unavailable pre-truncation content is not reconstructed.",
+    "No measured chamber cutoff, loudspeaker model, loudspeaker equalizer phase or calibrated absolute amplitude is supplied in the source metadata.",
+    "HATS without ear canals includes head/pinna/transducer/equalization response, not a microphone-only chamber transfer.",
+    "Strong roll-off below63 Hz; numerical above-noise detection is not a certificate of free-field validity.",
+    "Published waveform direct peaks34/35 samples are much earlier than nominal2.4m propagation time; do not treat file leading offset as original absolute acoustic propagation.",
+    "Need same analysis/normalization for both target and BRIR; data inspection alone cannot prove audible restoration."
+  ],
+  "product_identifier": "builtin:dtu-hats-frontal-v1"
+}

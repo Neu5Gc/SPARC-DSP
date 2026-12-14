@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.20)
+
+function(read_csv variable expected_count)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE data
+                    OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "Example failed with status ${status}")
+    endif()
+    string(REPLACE "\r" "" data "${data}")
+    string(REPLACE "\n" ";" rows "${data}")
+    list(LENGTH rows count)
+    if(NOT count EQUAL expected_count)
+        message(FATAL_ERROR "${variable} expected ${expected_count} lines, got ${count}")
+    endif()
+    set(${variable} "${rows}" PARENT_SCOPE)
+endfunction()
+
+read_csv(curve 122 "${CURVE}" -1 0)
+list(GET curve 0 57 69 81 checkpoints)
+if(NOT "${checkpoints}" STREQUAL "frequency_hz,target_db;500,1;1000,0;2000,-1")
+    message(FATAL_ERROR "Incorrect curve header or octave values")
+endif()
+
+foreach(invalid IN ITEMS "1x" "nan" "-4")
+    execute_process(COMMAND "${CURVE}" "${invalid}" 0 RESULT_VARIABLE status
+                    OUTPUT_VARIABLE data ERROR_QUIET)
+    if(NOT "${status}" STREQUAL "2" OR NOT "${data}" STREQUAL "")
+        message(FATAL_ERROR "Expected invalid tilt to fail without partial output")
+    endif()
+endforeach()
+
+read_csv(decay 3704 "${DECAY}")
+list(GET decay 0 1 783 checkpoints)
+if(NOT "${checkpoints}" STREQUAL "dataset,frequency_hz,time_ms,level_db;DTU,125,0,0;IoSR,125,0,0")
+    message(FATAL_ERROR "Incorrect decay header or fixture boundaries")
+endif()

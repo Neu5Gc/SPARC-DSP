@@ -1,0 +1,270 @@
+{
+  "name": "IoSR Listening Room, bass-managed FC, left ear, front head orientation",
+  "default_id": "iosr-listening-room-fc-left-v1",
+  "dataset_title": "IoSR Listening Room Multichannel BRIR dataset",
+  "creator": "Jon Francombe, Institute of Sound Recording, University of Surrey, 2017",
+  "citation": "Francombe, Jon, 2017: IoSR Listening Room Multichannel BRIR dataset, Institute of Sound Recording, University of Surrey, UK. DOI:10.15126/surreydata.00813511",
+  "source_repository": "https://github.com/IoSR-Surrey/IoSR_ListeningRoom_BRIRs",
+  "dataset_doi": "https://doi.org/10.15126/surreydata.00813511",
+  "source_commit": "d36af1bbd0f4083a9f9ee678ff8f499044e851a7",
+  "source_file": "IoSR_ListeningRoom_BRIRs_MATLAB/angle_0.0.mat",
+  "source_url": "https://raw.githubusercontent.com/IoSR-Surrey/IoSR_ListeningRoom_BRIRs/d36af1bbd0f4083a9f9ee678ff8f499044e851a7/IoSR_ListeningRoom_BRIRs_MATLAB/angle_0.0.mat",
+  "source_git_blob_sha": "9214e19a94dca7609c9e8aad4805bc277f5b33a6",
+  "source_sha256": "d944089e3c872b27dc9dcbf9112978b7fa170c483c3b240a8a3d62a3293c994a",
+  "licence": "Creative Commons Attribution 4.0 International (CC BY 4.0)",
+  "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+  "upstream_licence_file": "UPSTREAM_LICENCE.txt",
+  "retrieved_date": "2026-10-04",
+  "room_dimensions_m": [
+    7.35,
+    5.7,
+    2.5
+  ],
+  "room_standard": "ITU-R BS.1116-3",
+  "loudspeakers": "22 Genelec 8330A plus 2 Genelec 7350A subwoofers, bass-managed/time-aligned/equalized system",
+  "receiver": "Cortex MKII HATS with diffuse-field equalization; left ear selected. This is not an omnidirectional room-only response.",
+  "capture": "20–24000 Hz swept sine, 0.2 s/octave; RME Fireface80048kHz24bit A/D; MOTU24AoD/A",
+  "sample_rate_hz": 48000,
+  "source_array_selection": "brir[:, 0, 2] in zero-based indices; MATLABbrir(:,1,3), FC0azimuth0elevation, head0deg",
+  "support_samples_raw": 65536,
+  "support_samples_default": 63814,
+  "transforms": [
+    {
+      "operation": "extract one measured response",
+      "details": "FC channel3, left ear1, headangle0deg; no averaging or normalization"
+    },
+    {
+      "operation": "float32 WAV encoding",
+      "details": "MATLAB doubles were exactly representable as float32; maximumabsolute conversion error0"
+    },
+    {
+      "operation": "leading-prefix removal for default only",
+      "samples": 1722,
+      "milliseconds": 35.875,
+      "details": "Retain96samples(2ms) before source peak1818; removed leading energy−44.9258dBrelativewhole. Complete original post-peak tail preserved; no endcrop/taper/EQ/phase replacement"
+    }
+  ],
+  "files": {
+    "iosr_fc_left_untrimmed.wav": {
+      "sha256": "7498fe67c4d34f799f1c4404d4169087851ac9b5e640a86289be14dd5113484a",
+      "samples": 65536
+    },
+    "default_bass.wav": {
+      "sha256": "06bd4c0271a8af479b249ab9600ff56537be981574ef6d71547effb185cbda0e",
+      "samples": 63814
+    }
+  },
+  "quality": {
+    "fs": 48000,
+    "source_samples": 65536,
+    "source_peak_sample": 1818,
+    "trim_samples": 1722,
+    "trim_ms": 35.875,
+    "remaining_samples": 63814,
+    "remaining_duration_ms": 1329.4583333333333,
+    "peak_before_retained_ms": 2,
+    "removed_energy_db_relative_full": -44.92580094873006,
+    "source_peak": 0.005951848812401295,
+    "float32_conversion_max_absolute_error": 0.0,
+    "frequency_checks": [
+      {
+        "Hz": 20,
+        "original_relative_180_360_db": -27.11303677717835,
+        "trimmed_minus_original_db": 0.9434920370645826
+      },
+      {
+        "Hz": 25,
+        "original_relative_180_360_db": -0.10426614624512551,
+        "trimmed_minus_original_db": 0.2946328482366902
+      },
+      {
+        "Hz": 31.5,
+        "original_relative_180_360_db": 1.9184668442929096,
+        "trimmed_minus_original_db": -0.25830156548273203
+      },
+      {
+        "Hz": 40,
+        "original_relative_180_360_db": 2.114731108669881,
+        "trimmed_minus_original_db": 0.24385349112397672
+      },
+      {
+        "Hz": 50,
+        "original_relative_180_360_db": 2.5812720194077015,
+        "trimmed_minus_original_db": -0.029225587401779718
+      },
+      {
+        "Hz": 63,
+        "original_relative_180_360_db": 1.8139559793228672,
+        "trimmed_minus_original_db": -0.08435927038588233
+      },
+      {
+        "Hz": 80,
+        "original_relative_180_360_db": -1.976134473154091,
+        "trimmed_minus_original_db": -0.005156545144038568
+      },
+      {
+        "Hz": 100,
+        "original_relative_180_360_db": 0.9713094392141108,
+        "trimmed_minus_original_db": 0.01638395293255069
+      },
+      {
+        "Hz": 125,
+        "original_relative_180_360_db": 1.8609334851238297,
+        "trimmed_minus_original_db": 0.015002123969940696
+      },
+      {
+        "Hz": 160,
+        "original_relative_180_360_db": -4.971254523787332,
+        "trimmed_minus_original_db": -0.020653303408881808
+      },
+      {
+        "Hz": 200,
+        "original_relative_180_360_db": -2.2310774428669538,
+        "trimmed_minus_original_db": -0.01762326368102225
+      },
+      {
+        "Hz": 250,
+        "original_relative_180_360_db": -0.7617338466275535,
+        "trimmed_minus_original_db": -0.009056677307690105
+      },
+      {
+        "Hz": 315,
+        "original_relative_180_360_db": -0.1791478252304024,
+        "trimmed_minus_original_db": 0.007888002950375386
+      },
+      {
+        "Hz": 360,
+        "original_relative_180_360_db": 1.2912652279658408,
+        "trimmed_minus_original_db": 0.00717470642300083
+      },
+      {
+        "Hz": 500,
+        "original_relative_180_360_db": -1.8179747641445096,
+        "trimmed_minus_original_db": -0.00116690220318667
+      },
+      {
+        "Hz": 700,
+        "original_relative_180_360_db": -1.8480730111940538,
+        "trimmed_minus_original_db": -0.0010863253330852677
+      },
+      {
+        "Hz": 1000,
+        "original_relative_180_360_db": -2.272812950124774,
+        "trimmed_minus_original_db": 0.003762184351844662
+      },
+      {
+        "Hz": 1400,
+        "original_relative_180_360_db": 0.4235562901829918,
+        "trimmed_minus_original_db": 0.04151168726524445
+      },
+      {
+        "Hz": 2000,
+        "original_relative_180_360_db": 0.09485420433306146,
+        "trimmed_minus_original_db": -0.0076856502325441944
+      }
+    ],
+    "frequency_diagnostics_note": "Band masks are noncausal diagnostic analysis only; no masking applied to either source WAV. Tail energies are remaining band-filtered energy, not RT60 fits.",
+    "band_tail_checks": [
+      {
+        "Hz": [
+          20,
+          40
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -0.7412828302604281,
+          "50": -3.5700082851073356,
+          "100": -8.712163882256096,
+          "200": -14.44385482858005,
+          "400": -23.016767909595725,
+          "800": -29.505712668181026,
+          "1200": -38.3005647499966
+        }
+      },
+      {
+        "Hz": [
+          40,
+          80
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -3.7302088887176534,
+          "50": -10.092652450946604,
+          "100": -15.715155455525354,
+          "200": -21.436849764971182,
+          "400": -25.142275620943483,
+          "800": -30.353754655359108,
+          "1200": -38.69442288807006
+        }
+      },
+      {
+        "Hz": [
+          80,
+          160
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -7.334281924644146,
+          "50": -13.098234636064843,
+          "100": -19.815967153396873,
+          "200": -27.1741478960925,
+          "400": -32.610693773945286,
+          "800": -37.57726600975671,
+          "1200": -44.878775088966705
+        }
+      },
+      {
+        "Hz": [
+          160,
+          360
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -5.047533528690052,
+          "50": -14.386314794832133,
+          "100": -25.08158875997954,
+          "200": -29.49268485203408,
+          "400": -33.330116729605244,
+          "800": -38.64327411919266,
+          "1200": -46.40954411123776
+        }
+      },
+      {
+        "Hz": [
+          20,
+          360
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -5.009950770590381,
+          "50": -12.48676577133436,
+          "100": -18.702945407972663,
+          "200": -25.541988430406466,
+          "400": -34.34751353787081,
+          "800": -39.685513796202486,
+          "1200": -47.4290938571255
+        }
+      },
+      {
+        "Hz": [
+          700,
+          2000
+        ],
+        "postpeak_remaining_energy_db": {
+          "20": -8.489043929974361,
+          "50": -16.840967154096298,
+          "100": -29.590140463713844,
+          "200": -36.98634746482233,
+          "400": -40.934869739257124,
+          "800": -46.13072942779545,
+          "1200": -53.73516068792503
+        }
+      }
+    ],
+    "raw_wav_sha256": "7498fe67c4d34f799f1c4404d4169087851ac9b5e640a86289be14dd5113484a",
+    "default_wav_sha256": "06bd4c0271a8af479b249ab9600ff56537be981574ef6d71547effb185cbda0e",
+    "MAT_sha256": "d944089e3c872b27dc9dcbf9112978b7fa170c483c3b240a8a3d62a3293c994a"
+  },
+  "limitations": [
+    "Not a flat20Hzresponse: smoothed20Hzabout−27dBrelative180–360Hz;25Hzapproximately−0.1dB. Public-source subwoofer cut-off should remain visible.",
+    "Captured HATSdiffuse-fieldEQ and room/system response, not isolatedsubwoofer/omnimicrophone calibration.",
+    "No claim of optimal subjective sound or physical playback validation.",
+    "Removing weak leading background modifies smoothed25–40Hzbyatmost0.3dB;20Hzby0.94dBwhereoriginalisweak. No gain/phase/EQ alteration was applied."
+  ],
+  "product_identifier": "builtin:iosr-bass-managed-fc-v1"
+}
