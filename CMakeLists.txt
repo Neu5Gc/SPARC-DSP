@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SparcDspOpen LANGUAGES CXX)
+project(SparcDsp LANGUAGES CXX)
 
 add_library(sparc_dsp STATIC
     src/core/Measurements/ImpulseTailConditioning.cpp
