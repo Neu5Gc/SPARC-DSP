@@ -5,7 +5,7 @@
 #include <vector>
 namespace acoustic {
 struct BrirVoicingSettings {
-    int mode=0; // 0 original, 1 tight, 2 original-room ambience
+    int mode=0; // 0 original, 1 tight, 2 original-room ambience, 3 donor-room ambience
     bool directMinimumPhase=true;
     double bassHz=100, directWindowMs=3, bassGainDb=0, ambienceGainDb=0, decayMs=600;
 };
@@ -38,5 +38,10 @@ bool validBrirVoicingSettings(const BrirVoicingSettings&,std::string& error);
 // Later measured reflections are retained above bass crossover. Mode 2 retains
 // the late bass of the same measured pair with a decay envelope.
 BrirVoicingResult voiceBrirSet(const std::vector<BrirVoicingInput>&,const BrirVoicingSettings&,
+    const std::function<bool()>& cancel={});
+// Mode 3 only. Arrival coordinates are per-ear samples at 48 kHz.
+// The same donor and level scale are used for the entire set.
+BrirVoicingResult voiceBrirSetWithDonor(const std::vector<BrirVoicingInput>&,
+    const BrirVoicingSettings&, const BrirVoicingInput& donor,
     const std::function<bool()>& cancel={});
 }

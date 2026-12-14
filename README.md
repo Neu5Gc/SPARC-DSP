@@ -77,7 +77,26 @@ int main()
 }
 ```
 
-양귀 응답의 저역 처리에는 원본 유지, 직접음 중심 처리, 같은 응답의 후기 저역 유지가 있습니다. `measureEtcTarget`은 측정값을 분석하며 `matchEtcEnvelope`는 내장 수식으로 감쇠를 계산합니다. 두 예제의 출력은 자동으로 스피커에 적용되지 않습니다.
+### 외부 저역 잔향과 실측 감쇠 목표
+
+기본값은 원본 유지입니다. 모드 1은 직접음 중심 저역, 2는 같은 응답의 후기 저역을 사용합니다. 모드 3은 [voiceBrirSetWithDonor](src/core/Measurements/BrirVoicing.h)에 48 kHz 스테레오 BRIR을 별도로 전달할 때만 동작합니다. 귀별 직접음 위치를 맞춰 외부 저역 잔향을 더하고 두 귀와 모든 방향에 공통 배율을 사용합니다. 상위 대역은 입력에서 가져옵니다. 외부 응답의 직접음은 이식하지 않습니다.
+
+[감쇠 처리](src/core/Measurements/EtcEnvelope.h)는 아래처럼 참조 측정값의 대역과 목표점을 함께 지정할 수 있습니다. 빈 목표 목록이면 내장 수식을 사용합니다. 보호 구간 뒤에서 두 귀에 동일한 감쇠를 적용하며, 부족한 잔향을 증폭하거나 새로 생성하지 않습니다. 측정 실패 시 오류를 처리한 뒤 중단하세요.
+
+~~~cpp
+// reference와 input은 48 kHz의 채널별 float 배열입니다.
+const auto ref = acoustic::measureEtcTarget(reference, 48000, referencePeak);
+if (!ref) throw std::runtime_error(ref.error);
+acoustic::EtcSettings settings;
+settings.enabled = true;
+settings.target = ref.target;
+settings.targetMinimumHz = 125;
+settings.targetMaximumHz = 20000;
+const auto result = acoustic::matchEtcEnvelope(input, 48000, inputPeak, settings);
+if (!result) throw std::runtime_error(result.error);
+~~~
+
+실제 배열과 오류 처리 예시는 [회귀 시험](tests/core.cpp)에 있습니다. 자동으로 장치에 적용되는 기능은 없습니다.
 
 ## English quick start
 
