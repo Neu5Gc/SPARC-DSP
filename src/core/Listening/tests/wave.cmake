@@ -27,8 +27,10 @@ if(NOT direct STREQUAL preview)
     message(FATAL_ERROR "Rendered and reloaded scenes differ")
 endif()
 run(0 front.wav compare.html compare)
-file(READ "${work}/compare.html" page LIMIT 120)
-if(NOT page MATCHES "doctype html")
+file(READ "${work}/compare.html" page LIMIT 4096)
+if(NOT page MATCHES "doctype html"
+   OR NOT page MATCHES "<title>SPARC DSP · 청취 비교</title>"
+   OR NOT page MATCHES "<span>SPARC DSP</span>")
     message(FATAL_ERROR "Comparison page missing")
 endif()
 run(1 five.wav bad.wav compare)

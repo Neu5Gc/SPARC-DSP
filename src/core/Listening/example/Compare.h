@@ -63,7 +63,7 @@ inline void write(const std::filesystem::path& path, std::array<Audio,4> tracks,
     };
     emit(R"HTML(<!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SPARC DSP Open · 청취 비교</title>
+<title>SPARC DSP · 청취 비교</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#12151b;color:#f0f5fa;font:16px system-ui,sans-serif}
 main{width:min(92%,704px);margin:7vh auto}header{display:flex;justify-content:space-between;color:#89dfc3;font:600 12px monospace;letter-spacing:.1em}
@@ -78,7 +78,7 @@ input{accent-color:#92e6c7;min-width:32px;flex:1}output{font:13px monospace}
 #state{padding-top:12px;color:#9ae9d2}aside{margin-top:24px;border-top:1px solid #39404c}
 </style>
 <main>
-<header><span>SPARC DSP OPEN</span><span>HEADPHONE PREVIEW</span></header>
+<header><span>SPARC DSP</span><span>HEADPHONE PREVIEW</span></header>
 <h1>같은 구간에서 바꿔 듣기</h1>
 <p>먼저 헤드폰 음량을 낮추세요. 재생 중 버튼이나 숫자 키를 누르면 같은 시점에서 35 ms 동안 소리가 교차합니다.</p>
 <section>
