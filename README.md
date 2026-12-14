@@ -51,6 +51,7 @@ ctest --test-dir build --output-on-failure
 | --- | --- | --- |
 | 목표곡선과 주파수 평활화 | [목표곡선](src/core/Measurements/RoomCorrectionTargetCurve.h) · [선형 축](src/core/Measurements/RoomCorrectionSmoothing.h) · [로그 축](src/core/Measurements/RoomCorrectionLogSmoothing.h) · [가우스](src/core/Measurements/DenseGaussianSmoothing.h) | 증가하는 주파수와 같은 길이의 레벨 배열 |
 | 직접음과 잔향 분석 | [직접음](src/core/Measurements/RoomCorrectionDirectSound.h) · [감쇠 곡선](src/core/Measurements/EtcEnvelope.h) · [잔류 공진](src/core/Measurements/ImpulseTailConditioning.h) | 직접음 분석과 공진 처리는 48 kHz 전용 |
+| [직접음 위치 추정](src/core/Measurements/DirectArrival.h) | [모노·양귀 예제](tests/arrivals.cpp) | 48 kHz, 첫 64샘플 대부분이 조용한 녹음. 양귀 피크 차이 67샘플 초과 시 거절. 6 ms 이하에서는 한 귀의 초기 후보를 추가 비교하며 파형은 이동하지 않습니다 |
 | 양귀 임펄스 응답 처리 | [피크 대응](src/core/Spatialization/BrirPeakCorrespondence.h) · [저역과 잔향](src/core/Measurements/BrirVoicing.h) | 48 kHz 기준. 피크 대응 거절 시 이동량을 적용하지 않습니다 |
 | 방향 선택과 행렬 | [회전각](src/core/HeadTracking/YawCellSelector.h) · [복소행렬](src/core/Math/ComplexMatrix2x2.h) | 회전각은 도 단위이며 새 관측값으로 전환을 확정합니다 |
 
