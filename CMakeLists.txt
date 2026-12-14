@@ -3,6 +3,7 @@ project(SparcDspOpen LANGUAGES CXX)
 
 add_library(sparc_dsp STATIC
     src/core/Measurements/ImpulseTailConditioning.cpp
+    src/core/Measurements/MicrophoneCorrection.cpp
     src/core/Measurements/RoomCorrectionTargetCurve.cpp
     src/core/Measurements/BrirVoicing.cpp
     src/core/Measurements/EtcEnvelope.cpp
@@ -41,6 +42,10 @@ if(BUILD_TESTING)
         "-DCURVE=$<TARGET_FILE:sparc_curve>" "-DDECAY=$<TARGET_FILE:sparc_decay>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_csv.cmake"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_executable(mic_test tests/microphone.cpp)
+    target_link_libraries(mic_test PRIVATE sparc_dsp)
+    add_test(NAME microphone_correction COMMAND mic_test)
+
     add_executable(target_curve_test tools/measurement_target_curve_smoke/main.cpp)
     target_link_libraries(target_curve_test PRIVATE sparc_dsp)
     add_test(NAME target_curve COMMAND target_curve_test)

@@ -1,3 +1,4 @@
+#include "Math/OfflineFft.h"
 #include "BrirVoicing.h"
 #include <algorithm>
 #include <cmath>
@@ -13,12 +14,8 @@ void require(bool b,const char* message){if(!b)throw std::runtime_error(message)
 void stop(const std::function<bool()>& c){if(c&&c())throw std::runtime_error("BRIR voicing cancelled.");}
 bool within(double v,double a,double b){return std::isfinite(v)&&v>=a&&v<=b;}
 double db(double a,double b=1){return 10*std::log10(std::max(a,1e-30)/std::max(b,1e-30));}
-size_t nextPower(size_t n){size_t v=1;while(v<n)v*=2;return v;}
-void fft(std::vector<Complex>& x,bool inverse=false){
- const size_t n=x.size();for(size_t i=1,j=0;i<n;++i){size_t b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j)std::swap(x[i],x[j]);}
- for(size_t m=2;m<=n;m*=2){const auto step=std::polar(1.,(inverse?2:-2)*pi/m);for(size_t p=0;p<n;p+=m){Complex w=1;for(size_t k=0;k<m/2;++k){const auto a=x[p+k],b=x[p+k+m/2]*w;x[p+k]=a+b;x[p+k+m/2]=a-b;w*=step;}}}
- if(inverse)for(auto& v:x)v/=double(n);
-}
+using offline::fft;
+using offline::nextPower;
 std::vector<Complex> spectrum(const Signal& s,size_t n=0){if(!n)n=nextPower(std::max<size_t>(16384,s.size()));std::vector<Complex>x(n);for(size_t i=0;i<std::min(n,s.size());++i)x[i]=s[i];fft(x);return x;}
 double energy(const Signal& s,int begin=0,int end=-1){double e=0;const int n=end<0?(int)s.size():std::min(end,(int)s.size());for(int i=std::max(0,begin);i<n;++i)e+=(double)s[(size_t)i]*s[(size_t)i];return e;}
 double median(std::vector<double> x){require(!x.empty(),"Cannot establish common virtual-bass level.");std::sort(x.begin(),x.end());return .5*(x[(x.size()-1)/2]+x[x.size()/2]);}
