@@ -1,4 +1,4 @@
-# SPARC DSP Open
+# SPARC DSP
 
 **Spatial Processing and Room Correction** · [English quick start](#english-quick-start) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
 
@@ -58,10 +58,10 @@ ctest --test-dir build --output-on-failure
 
 ## 내 프로젝트에서 사용하기
 
-저장소를 `vendor/SPARCDSP-Open`에 두고 상위 프로젝트에서 다음 두 줄을 추가합니다. `my_app`은 기존 실행 대상의 이름으로 바꾸세요. 하위 프로젝트로 사용할 때는 라이브러리만 빌드하므로 예제와 동봉 측정 자료는 필요하지 않습니다.
+저장소를 `vendor/SPARC-DSP`에 두고 상위 프로젝트에서 다음 두 줄을 추가합니다. `my_app`은 기존 실행 대상의 이름으로 바꾸세요. 하위 프로젝트로 사용할 때는 라이브러리만 빌드하므로 예제와 동봉 측정 자료는 필요하지 않습니다.
 
 ```cmake
-add_subdirectory(vendor/SPARCDSP-Open)
+add_subdirectory(vendor/SPARC-DSP)
 target_link_libraries(my_app PRIVATE SPARC::dsp)
 ```
 
@@ -81,7 +81,7 @@ int main()
 
 ## English quick start
 
-SPARC DSP Open is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
+SPARC DSP is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
 
 To use the library alone, add this directory with CMake's `add_subdirectory` and link `SPARC::dsp`. Run analysis outside the audio callback. Code and examples use [Apache-2.0](LICENSE). Measurement data use [CC BY 4.0](THIRD_PARTY_NOTICES.md) with separate credits and change notices.
 
@@ -95,10 +95,10 @@ To use the library alone, add this directory with CMake's `add_subdirectory` and
 
 ## 활용 사례 공유 (선택)
 
-SPARC DSP Open을 어디에 활용하셨나요? 공개할 수 있는 프로젝트라면 GitHub Issues의 **활용 사례** 양식으로 프로젝트 이름과 사용한 기능을 한 줄로 남겨 주세요. 링크는 선택 사항입니다.
+SPARC DSP를 어디에 활용하셨나요? 공개할 수 있는 프로젝트라면 GitHub Issues의 **활용 사례** 양식으로 프로젝트 이름과 사용한 기능을 한 줄로 남겨 주세요. 링크는 선택 사항입니다.
 
-> 예시 — RoomScope에서 SPARC DSP Open의 주파수 평활화 기능으로 스피커 측정 그래프를 그렸습니다.
+> 예시 — RoomScope에서 SPARC DSP의 주파수 평활화 기능으로 스피커 측정 그래프를 그렸습니다.
 
 제품 설명서나 연구 논문에도 프로젝트 이름과 사용한 기능을 소개해 주시면 감사하겠습니다. 사례 등록과 추가 소개는 모두 자율이며 사용·배포 조건에 포함되지 않습니다. 위 라이선스의 고지 의무는 그대로 적용됩니다.
 
-**Optional acknowledgment** — If you can share your work publicly, we welcome a short GitHub issue naming your project and explaining how you used SPARC DSP Open. A link or a mention in your documentation or paper is appreciated. These requests are voluntary and do not change the license terms.
+**Optional acknowledgment** — If you can share your work publicly, we welcome a short GitHub issue naming your project and explaining how you used SPARC DSP. A link or a mention in your documentation or paper is appreciated. These requests are voluntary and do not change the license terms.
