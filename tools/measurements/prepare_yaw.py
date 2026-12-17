@@ -155,7 +155,11 @@ def read_capture(folder):
     check(reference in speakers.keys() & SPEAKERS, "invalid timing reference")
     sweep = tuple(number(doc, key) for key in ("sweepLevelDb", "sweepDurationSeconds",
                   "sweepStartHz", "sweepEndHz", "lfeSweepStartHz", "lfeSweepEndHz"))
-    setup = (doc["layoutId"], pose["source"], mics, samples, origin, reference, sweep)
+    # Compare the export labels locally. They may include private profile names.
+    calibration = doc.get("microphoneFR", "")
+    if "microphoneFR" in doc:
+        check(isinstance(calibration, str) and calibration.strip(), "invalid microphone calibration label")
+    setup = (doc["layoutId"], pose["source"], mics, samples, origin, reference, sweep, calibration)
     return Capture(wav, yaw, target, samples, origin, reference, setup, speakers, indices)
 
 

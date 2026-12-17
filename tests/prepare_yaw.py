@@ -105,6 +105,20 @@ class YawTest(unittest.TestCase):
         for path, data in {**originals, **prepared}.items():
             self.assertEqual(path.read_bytes(), data)
 
+    def test_calibration_names_stay_local(self):
+        for folder in self.folders:
+            path = folder/"layout-response.json"
+            doc = json.loads(path.read_bytes())
+            doc["microphoneFR"] = "private-mic (responseToSubtract)"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+        doc["microphoneFR"] = "private-mic (correctionToAdd)"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        self.cli(fail=True)
+        doc["microphoneFR"] = "private-mic (responseToSubtract)"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        self.cli()
+        self.assertNotIn("private-mic", (self.out/"yaw-index.json").read_text(encoding="utf-8"))
+
     def test_reject_incompatible_exports(self):
         folder = self.folders[0]
         for key, value in (("yawDegrees", 0), ("xCm", 3.1), ("targetZCm", 1), ("source", "webcam"),
@@ -112,7 +126,8 @@ class YawTest(unittest.TestCase):
                            ("roomAzimuthDegrees", 31), ("physicalMicrophoneInput", 9),
                            ("wavChannel", True), ("isLfe", True), ("wavFile", "../test.wav"),
                            ("sweepLevelDb", -10), ("sweepEndHz", 14000), ("sweepDurationSeconds", 4),
-                           ("commonReferenceOriginSample", 20),
+                           ("commonReferenceOriginSample", 20), ("microphoneFR", "mic (responseToSubtract)"),
+                           ("microphoneFR", None), ("microphoneFR", "  "),
                            ("timingReferenceDirection", "FR"), ("virtualAudition", True)):
             with self.subTest(key=key):
                 doc = fixture(folder, 20)
