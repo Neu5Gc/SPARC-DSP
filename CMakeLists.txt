@@ -36,6 +36,10 @@ target_link_libraries(sparc_decay PRIVATE sparc_dsp)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(sweep_test tests/sweep.cpp)
+    target_link_libraries(sweep_test PRIVATE sparc_dsp)
+    add_test(NAME sweep_alignment COMMAND sweep_test)
+
     add_test(NAME measured_decay COMMAND sparc_decay WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME csv_contract COMMAND "${CMAKE_COMMAND}"
         "-DCURVE=$<TARGET_FILE:sparc_curve>" "-DDECAY=$<TARGET_FILE:sparc_decay>"
