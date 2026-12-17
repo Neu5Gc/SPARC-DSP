@@ -19,6 +19,24 @@ int main()
     const auto layout = speakerOutputs(outputs);
     check(layout.size() == 3 && layout[0].position == "SL" && layout[1].channel == 8
         && layout[1].elevationDegrees == 40 && layout[2].position == "SUB", "physical mapping");
+    const unsigned active[]{2,4,6,8,9}, reordered[]{9,8,6,4,2}, changed[]{2,4,7,8,9};
+    const auto route = MeasurementRoute::capture("device-A", active, outputs, true, false);
+    if (!route) return 1;
+    check(route->matches("device-A", reordered, outputs, true, false)
+          && !route->matches("device-B", active, outputs, true, false)
+          && !route->matches("device-A", changed, outputs, true, false)
+          && !route->matches("device-A", active, outputs, false, false)
+          && !route->matches("device-A", active, outputs, true, true), "route changed while preparing");
+    outputs[0].position = "BL";
+    check(!route->matches("device-A", active, outputs, true, false), "rear is not side");
+    outputs[0].position = "SPK2";
+    check(!MeasurementRoute::capture("device-A", active, outputs, true, false), "unknown placement");
+    outputs[0].position = "SL";
+    outputs[4].azimuthDegrees = 20;
+    check(!route->matches("device-A", active, outputs, true, false), "subwoofer moved");
+    outputs[4].active = false;
+    check(!route->matches("device-A", active, outputs, true, false), "subwoofer disabled");
+    outputs[4].active = true;
     outputs[3].channel = 2;
     check(speakerOutputs(outputs).empty(), "ambiguous channel");
     const MarkerPair markers[] {{100, 101200, 10}, {100, 100060, .9}, {105, 100110, .25}};

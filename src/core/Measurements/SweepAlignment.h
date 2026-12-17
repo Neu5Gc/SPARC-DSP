@@ -9,6 +9,7 @@
 #include <span>
 #include <cstdint>
 #include <string>
+#include <string_view>
 namespace xtc::measurements::detail
 {
 // Offline finite-support affine interpolation shared with Layout recovery.
@@ -98,6 +99,55 @@ inline std::vector<MeasurementOutput> speakerOutputs(std::span<const Measurement
     }
     return selected;
 }
+
+// The control thread captures this snapshot from the applied playback
+// configuration, then checks the actual device again after opening it.
+// Physical numbers are one-based. Never substitute compact channel indices.
+struct MeasurementRoute
+{
+    std::string deviceId;
+    std::vector<unsigned> activeChannels;
+    std::vector<MeasurementOutput> speakers;
+
+    [[nodiscard]] static std::optional<MeasurementRoute> capture(
+        std::string_view device, std::span<const unsigned> active,
+        std::span<const MeasurementOutput> applied, bool playbackApplied, bool headphones)
+    {
+        if (!playbackApplied || headphones || device.empty() || active.empty()) return {};
+        MeasurementRoute route{std::string(device), {active.begin(), active.end()}, speakerOutputs(applied)};
+        auto& channels = route.activeChannels;
+        std::sort(channels.begin(), channels.end());
+        if (channels.front() == 0 || std::adjacent_find(channels.begin(), channels.end()) != channels.end())
+            return {};
+        bool hasSpeaker = false;
+        for (const auto& s : route.speakers)
+        {
+            if (!std::binary_search(channels.begin(), channels.end(), s.channel)
+                || std::abs(s.azimuthDegrees) > 180 || s.position.starts_with("SPK")
+                || s.position.find_first_not_of(" \t\r\n") == std::string::npos)
+                return {};
+            if (std::count_if(applied.begin(), applied.end(), [&](const auto& o)
+                {return o.active && o.channel == s.channel;}) != 1) return {};
+            hasSpeaker |= s.role == OutputRole::speaker;
+        }
+        if (!hasSpeaker) return {};
+        return route;
+    }
+
+    [[nodiscard]] bool matches(std::string_view device, std::span<const unsigned> active,
+                               std::span<const MeasurementOutput> applied,
+                               bool playbackApplied, bool headphones) const
+    {
+        const auto now = capture(device, active, applied, playbackApplied, headphones);
+        return now && now->deviceId == deviceId && now->activeChannels == activeChannels
+            && std::equal(speakers.begin(), speakers.end(), now->speakers.begin(), now->speakers.end(),
+                [](const auto& a, const auto& b)
+                {
+                    return a.channel == b.channel && a.role == b.role && a.position == b.position
+                        && a.azimuthDegrees == b.azimuthDegrees && a.elevationDegrees == b.elevationDegrees;
+                });
+    }
+};
 
 struct MarkerPair
 {
