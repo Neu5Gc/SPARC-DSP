@@ -1,5 +1,7 @@
 #include "Listening/Listening.h"
+#include "Listening/PreparedSwitch.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -54,10 +56,70 @@ void compare(const Audio& a, const Audio& b)
         for (std::size_t i = 0; i < a[k].size(); ++i) near(a[k][i], b[k][i]);
     }
 }
+
+void switching()
+{
+    // Read back all four gains independently, plus a shared sample clock.
+    std::array<Audio, 4> paths;
+    for (std::size_t r = 0; r < paths.size(); ++r)
+    {
+        paths[r] = Audio(5, Signal(16));
+        std::fill(paths[r][r].begin(), paths[r][r].end(), 1.f);
+        for (int i = 0; i < 16; ++i) paths[r][4][i] = float(i) / 16;
+    }
+    Audio out(5, Signal(6, -1.f));
+    PreparedSwitch mixer;
+    expect(!mixer.process(paths,out,0,1), "Unprepared switch accepted audio");
+    expect(!mixer.prepare(0,5,6,4) && !mixer.prepare(5,5,6,4)
+           && !mixer.prepare(4,0,6,4) && !mixer.prepare(4,17,6,4)
+           && !mixer.prepare(4,5,0,4) && !mixer.prepare(4,5,6,0)
+           && !mixer.prepare(4,5,6,4,4), "Invalid switch configuration");
+    expect(mixer.prepare(4,5,6,4,2), "Prepare failed");
+    expect(mixer.process(paths,out,2,1,1) && out[2][0] == 1 && out[4][0] == .0625f,
+           "Initial route or offset changed");
+    expect(mixer.process(paths,out,3,2,2) && out[2][0] == .75f && out[3][0] == .25f
+           && out[2][1] == .5f && out[3][1] == .5f && out[3][2] == -1.f, "First fade");
+
+    const auto before = out;
+    expect(!mixer.prepare(4,5,6,0) && !mixer.process(paths,out,4,1)
+           && !mixer.process(paths,out,0,0) && !mixer.process(paths,out,0,7)
+           && !mixer.process(paths,out,0,2,15)
+           && !mixer.process(paths,out,0,1,std::numeric_limits<std::size_t>::max())
+           && !mixer.process(paths,paths[0],0,1)
+           && !mixer.process(std::span(paths).first(3),out,0,1), "Bad block accepted");
+    auto bad = paths;
+    bad[0][4][5] = NAN;
+    expect(!mixer.process(bad,out,1,2,4), "Inactive nonfinite route accepted");
+    bad[0][4].resize(5);
+    expect(!mixer.process(bad,out,1,2,4), "Short channel accepted");
+    bad[0].pop_back();
+    expect(!mixer.process(bad,out,1,2,4), "Wrong layout accepted");
+    Audio shortOut(5,Signal(1));
+    expect(!mixer.process(paths,shortOut,1,2) && out == before, "Rejection wrote output");
+
+    expect(mixer.process(paths,out,1,1,4) && out[1][0] == .25f && out[2][0] == .375f
+           && out[3][0] == .375f, "Retarget lost the previous blend");
+    expect(mixer.process(paths,out,0,1,5) && out[0][0] == .25f && out[1][0] == .1875f
+           && out[2][0] == .28125f && out[3][0] == .28125f, "Fourth route snapped");
+    expect(mixer.process(paths,out,0,5,6) && out[0][0] == .5f, "Fade restarted at block edge");
+    for (int i = 0; i < 5; ++i)
+    {
+        expect(out[4][i] == paths[0][4][6+i], "Time or common gain changed");
+        if (i >= 2)
+            for (int c = 0; c < 4; ++c)
+                expect(out[c][i] == paths[0][c][6+i], "Endpoint or steady state changed");
+    }
+    expect(mixer.process(paths,out,1,1), "New fade failed");
+    mixer.reset();
+    expect(mixer.process(paths,out,2,1) && out[2][0] == 1.f, "Reset lost the initial route");
+    expect(mixer.prepare(4,5,6,1) && mixer.process(paths,out,3,1) && out[3][0] == 1.f,
+           "Single-frame endpoint");
+}
 }
 
 int main() try
 {
+    switching();
     constexpr unsigned rate = 48000;
     const auto tone = [](double hz)
     {
@@ -132,6 +194,25 @@ int main() try
     s.room = 0;
     const Audio clicks{{1,0,0},{0,1,0}};
     Filters f;
+    f.xtc = {{.8f},{-.2f},{-.2f},{.8f}};
+    const std::array<Audio,2> paths{render(stereo,rate,{}),
+        render(stereo,rate,{Image::original,Transport::stereoXtc},f)};
+    PreparedSwitch mixer;
+    Audio block(2,Signal(256));
+    constexpr std::size_t fade = 1680; // 35 ms at 48 kHz
+    expect(mixer.prepare(2,2,256,fade), "Stereo switch prepare failed");
+    for (std::size_t offset = 0; offset < 2048; offset += 256)
+    {
+        expect(mixer.process(paths,block,1,256,offset), "Stereo switch failed");
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < 256; ++i)
+            {
+                const auto n = offset+i;
+                if (n+1 >= fade) expect(block[c][i] == paths[1][c][n], "Inexact fade end");
+                else near(block[c][i], std::lerp(double(paths[0][c][n]),double(paths[1][c][n]),
+                                                double(n+1)/fade));
+            }
+    }
     f.playbackBrir = {{1,.1f},{0,.25f},{.5f,0},{.75f,0}};
     f.xtc = {{1,0},{-.2f,0},{-.3f,0},{1,.1f}};
     s.output = Output::headphones;

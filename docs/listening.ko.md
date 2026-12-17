@@ -69,6 +69,38 @@ sparc::listening::Audio mix(const sparc::listening::Audio& stereo, unsigned rate
 
 `plan`은 조합이 맞지 않으면 거절하며 필요한 방향 수와 장면 BRIR, 상쇄 FIR, 재생 BRIR 여부를 반환합니다. `render`에 공급하는 `Audio`는 채널별 배열입니다. 사용하지 않는 필터는 무시하므로 준비된 `Filters`를 여러 설정에서 재사용할 수 있습니다. `render`는 메모리를 할당하고 전체 신호를 처리합니다. 실시간 콜백에서 호출하지 마세요.
 
+## 재생 중에 준비한 경로 바꾸기
+
+[PreparedSwitch.h](../src/core/Listening/PreparedSwitch.h)의 `PreparedSwitch`는 이미 계산한 1–4개 경로를 같은 시각에 읽어 선형 교차 페이드합니다. 모든 경로에 같은 표본화 주파수와 채널 배치(1–16채널)를 사용하세요. 먼저 경로별 처리 지연과 비교 음량을 맞추고 짧은 경로의 끝은 필요에 따라 0으로 채웁니다. 서로 다른 귀 사이의 시간차는 유지하세요. 전환기에서 레벨이나 지연을 자동 보정하지 않습니다.
+
+다음 예제에서는 48 kHz 스테레오 원본과 미리 계산한 스테레오 XTC 결과를 번갈아 재생합니다. 재생 전에 `prepare`를 호출하고, 매 블록마다 `next`에 선택한 경로 번호(원본 0, XTC 1)와 같은 곡에서 읽을 시작 프레임을 넘깁니다.
+
+```cpp
+#include "Listening/PreparedSwitch.h"
+#include <array>
+
+struct Player
+{
+    using Audio = sparc::listening::Audio;
+    sparc::listening::PreparedSwitch mixer;
+    Audio block = Audio(2, sparc::listening::Signal(256));
+
+    bool prepare() { return mixer.prepare(2, 2, 256, 1680, 0); }
+
+    bool next(const std::array<Audio, 2>& paths, std::size_t selected,
+              std::size_t offset, std::size_t frames) noexcept
+    {
+        return mixer.process(paths, block, selected, frames, offset);
+    }
+};
+```
+
+`prepare` 인수는 차례대로 경로 수, 채널 수, 최대 블록 길이, 페이드 길이, 초기 경로 번호입니다. 길이는 프레임 단위입니다. 1,680프레임은 48 kHz에서 35 ms입니다. 전환은 직전 프레임의 혼합 비율에서 시작해 1,680번째 프레임에서 선택한 경로에 정확히 도달합니다. 도중에 다시 바꾸면 현재 혼합 비율에서 새 전환을 시작합니다. 같은 번호를 계속 보내도 전환 시간이 늘어나지 않습니다. `reset()`은 설정을 유지하면서 초기 경로로 즉시 돌아가므로 재생을 멈춘 상태에서 사용하세요.
+
+`process`는 모든 경로의 `[offset, offset + frames)`를 읽고 별도 출력 버퍼의 앞 `frames`만 씁니다. 경로별로 매번 새 블록을 공급하면 오프셋을 0으로 둡니다. 한 스레드가 전환기를 소유하고 경로 순서는 고정하세요. 전환기 자체는 메모리를 할당하거나 잠금을 걸지 않습니다.
+
+`prepare`와 `process`는 실패하면 `false`를 반환하며 기존 설정과 전환 상태, 출력은 유지됩니다. 블록 길이가 0이거나 최대 길이를 넘는 경우, 채널 수나 버퍼 크기가 맞지 않는 경우, 읽을 구간에 무한대나 NaN이 있는 경우 등입니다. 실패한 블록에서는 이전 출력이 반복되지 않도록 호출자가 무음을 내보내세요.
+
 ## 업믹싱과 수치 확인
 
 1,024 샘플 창과 256 샘플 간격으로 좌우 성분을 분석합니다. 주파수별 공통 성분을 중앙에 배분하고, 나머지 중 좌우 차이가 큰 성분을 같은 쪽 측면으로 옮깁니다. 한쪽 단독음과 동상음의 현재 방향은 과거의 큰 소리에 끌리지 않게 합니다. 100 Hz 이하의 주파수 빈은 측면으로 보내지 않으며 250 Hz까지 부드럽게 늘립니다. 음원 분리나 악기 종류 판별은 하지 않습니다.
