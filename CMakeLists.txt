@@ -52,3 +52,18 @@ if(BUILD_TESTING)
     add_test(NAME invalid_tilt COMMAND sparc_curve -4 0)
     set_tests_properties(invalid_tilt PROPERTIES WILL_FAIL TRUE)
 endif()
+
+if(BUILD_TESTING)
+    find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        set(yaw_player)
+        if(TARGET sparc_listen)
+            set(yaw_player "$<TARGET_FILE:sparc_listen>")
+        endif()
+        add_test(NAME measured_yaw_export
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_yaw.py"
+                    ${yaw_player})
+    else()
+        message(WARNING "Python 3.8+ unavailable. The measured yaw export test will not run.")
+    endif()
+endif()
