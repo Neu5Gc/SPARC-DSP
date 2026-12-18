@@ -6,7 +6,7 @@ Spatial Processing and Room Correction · [English quick start](#english-quick-s
 
 ## 헤드폰으로 게임 소리 듣기
 
-[**Windows x64용 게임 오디오 ZIP 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218/SPARC-DSP-Game-Windows-x64.zip) · [설정과 문제 해결](docs/game.ko.md) · [사전 출시 정보](https://github.com/Neu5Gc/SPARC-DSP/releases/tag/game-preview-20261218)
+[**Windows x64용 게임 오디오 R2 ZIP 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218-r2/SPARC-DSP-Game-Windows-x64.zip) · [설정과 문제 해결](docs/game.ko.md) · [사전 출시 정보](https://github.com/Neu5Gc/SPARC-DSP/releases/tag/game-preview-20261218-r2)
 
 게임에서 들리는 발소리나 차량 소리가 좌우로 이동하는 장면에서 **헤드폰 공간 효과**를 켰다 꺼 보세요. 5.1이나 7.1로 들어오는 소리를 두 귀에 전달할 때, 방향마다 도착 시간과 음색을 다르게 처리합니다. 게임 도중에 효과와 음량을 바로 바꿀 수 있습니다.
 
@@ -102,7 +102,7 @@ int main()
 
 ## English quick start
 
-[Download the Windows x64 game preview](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218/SPARC-DSP-Game-Windows-x64.zip). Route the game to a separate 48 kHz playback endpoint and select your headphones as output. The experimental MAT 2.1 mode needs a compatible SPARC Virtual AVR. No driver is included. Live game objects have not been verified.
+[Download the Windows x64 game preview](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218-r2/SPARC-DSP-Game-Windows-x64.zip). Route the game to a separate 48 kHz playback endpoint and select your headphones as output. The experimental MAT 2.1 mode needs a compatible SPARC Virtual AVR. No driver is included. Live game objects have not been verified.
 
 SPARC DSP includes a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
 

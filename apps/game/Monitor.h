@@ -16,14 +16,14 @@ inline bool supported(unsigned count, unsigned mask)
            (count == 8 && mask == 0x63f);
 }
 
-// Windows 7.1 interleaves the back pair before the side pair.
-inline Bed unpack(const float* p, unsigned count)
+// Windows 7.1 lists back before side. In 5.1 the mask selects one pair.
+inline Bed unpack(const float* p, unsigned count, unsigned mask)
 {
     Bed bed{};
-    if (p && (count == 2 || count == 6 || count == 8))
+    if (p && supported(count,mask))
     {
         std::copy_n(p, count, bed.begin());
-        if (count == 8) { std::swap(bed[SL], bed[BL]); std::swap(bed[SR], bed[BR]); }
+        if (count == 8 || (count == 6 && mask == 0x3f)) { std::swap(bed[SL], bed[BL]); std::swap(bed[SR], bed[BR]); }
         for (auto& x : bed) x = std::isfinite(x) ? std::clamp(x,-4.f,4.f) : 0.f;
     }
     return bed;

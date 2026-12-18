@@ -29,8 +29,28 @@ int main()
     check(game::supported(2,3)&&game::supported(6,0x60f)&&game::supported(6,63)&&
           game::supported(8,1599)&&!game::supported(8,0),"unsupported channel mask");
     float pcm[]{0,0,0,0,1,2,3,4};
-    auto bed=game::unpack(pcm,8);
+    auto bed=game::unpack(pcm,8,0x63f);
     check(bed[BL]==1&&bed[SR]==4&&bed[BR]==2&&bed[SL]==3,"side/back swapped");
+    for(unsigned mask:{0x3fu,0x60fu})
+        for(unsigned side=0;side<2;++side)
+        {
+            float impulse[6]{};
+            impulse[4+side]=1;
+            Bed expected{};
+            expected[(mask==0x3f ? BL : SL)+side]=1;
+            const auto mapped=game::unpack(impulse,6,mask);
+            check(mapped==expected,"5.1 isolated lane");
+            game::Phones monitor;
+            monitor.mix(mapped,true);
+            const int delay=mask==0x3f ? 17 : 30;
+            for(int i=1;i<=delay;++i)
+            {
+                auto frame=monitor.mix({},true);
+                const float farEar=side ? frame.l : frame.r;
+                check(i==delay ? farEar>0 : farEar==0,"5.1 ear delay");
+            }
+        }
+    check(game::unpack(pcm,6,0)==Bed{},"unknown mask");
     game::Phones phone;
     auto a=phone.mix({1},true);
     check(a.l==1 && a.r==0,"front left");

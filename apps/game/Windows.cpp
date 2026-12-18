@@ -63,7 +63,7 @@ struct Stream
     ComPtr<IAudioClient> audio;
     ComPtr<IAudioCaptureClient> capture;
     ComPtr<IAudioRenderClient> render;
-    unsigned channels{}, capacity{};
+    unsigned channels{}, capacity{}, mask{};
     bool started{};
     void open(const Text& id, bool input)
     {
@@ -77,7 +77,6 @@ struct Stream
             require(audio->GetMixFormat(&mix.f));
             auto f=mix.f;
             channels=f->nChannels;
-            DWORD mask{};
             bool floating=f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT;
             if(f->wFormatTag==WAVE_FORMAT_EXTENSIBLE && f->cbSize>=22)
             {
@@ -125,7 +124,7 @@ struct Stream
         const bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
         bool ok=n<=capacity && (silent || f);
         for(UINT i=0;i<n && ok;++i)
-            ok=q.add(unpack(silent ? nullptr : f+i*channels,channels),spatial);
+            ok=q.add(unpack(silent ? nullptr : f+i*channels,channels,mask),spatial);
         require(capture->ReleaseBuffer(n));
         if(gap && sink.started) sink.flush();
         if(!ok) throw Error{L"게임 소리가 밀려 재생을 멈췄습니다. 다른 장치를 선택하거나 다시 시작하세요."};
