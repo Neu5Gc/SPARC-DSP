@@ -36,6 +36,11 @@ target_link_libraries(sparc_decay PRIVATE sparc_dsp)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(object_scene_test tests/object_scene.cpp)
+    target_link_libraries(object_scene_test PRIVATE sparc_dsp)
+    add_test(NAME object_scene COMMAND object_scene_test)
+endif()
+if(BUILD_TESTING)
     add_test(NAME measured_decay COMMAND sparc_decay WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME csv_contract COMMAND "${CMAKE_COMMAND}"
         "-DCURVE=$<TARGET_FILE:sparc_curve>" "-DDECAY=$<TARGET_FILE:sparc_decay>"
