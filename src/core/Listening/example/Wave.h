@@ -31,7 +31,7 @@ inline U word(std::istream& in, int bytes)
     return v;
 }
 
-inline File read(const std::filesystem::path& path, bool filter = false)
+inline File read(const std::filesystem::path& path, bool filter = false, bool comparison = false)
 {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto length = in.tellg();
@@ -80,7 +80,11 @@ inline File read(const std::filesystem::path& path, bool filter = false)
     }
     check(code && count && count <= (filter ? 32u : 16u) && rate >= 32000 && rate <= 96000
           && stride == bits/8 * count && bytes && bytes % stride == 0, "Invalid WAV geometry");
-    const auto frames = bytes / stride;
+    // Validate the entire RIFF structure, then decode just the preview.
+    // Ordinary exports and FIRs retain their original size limits.
+    if (comparison) check(!filter && count == 2 && (!mask || mask == 3),
+                          "Comparison requires FL FR stereo");
+    const auto frames = comparison ? std::min(bytes / stride, 30u * rate) : bytes / stride;
     check(filter ? frames <= 65536 : std::uint64_t(frames)*count <= 64000000,
           "Input too large. Use a shorter excerpt or FIR.");
     File result{Audio(count, Signal(frames)), rate, mask};

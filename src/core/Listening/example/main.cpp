@@ -7,33 +7,6 @@ using namespace sparc::listening;
 
 namespace
 {
-// Deliberately simple audition model. An explicit preview never replaces
-// measured responses or generates a cancellation filter.
-Audio preview(std::size_t count, unsigned rate)
-{
-    wave::check(count == 2 || count == 5, "Preview requires stereo or FL FR C SL SR");
-    Audio h(2 * count, Signal(rate / 1000 + 1));
-    for (std::size_t ch = 0; ch < count; ++ch)
-    {
-        auto& left = h[2 * ch];
-        auto& right = h[2 * ch + 1];
-        if (ch == 2)
-        {
-            left[0] = right[0] = .70710678f;
-            continue;
-        }
-        const bool onLeft = ch == 0 || ch == 3;
-        const bool side = ch >= 3;
-        (onLeft ? left : right)[0] = 1;
-        auto& far = onLeft ? right : left;
-        const std::size_t delay = std::lround(rate * (side ? .00062 : .00030));
-        const double pole = std::exp(-6.283185307179586 * (side ? 1800. : 3400.) / rate);
-        for (std::size_t i = delay; i < far.size(); ++i)
-            far[i] = float((side ? .4 : .68) * (1. - pole) * std::pow(pole, double(i - delay)));
-    }
-    return h;
-}
-
 float number(std::string_view arg)
 {
     float value = 0;
@@ -58,24 +31,8 @@ int main(int argc, char** argv) try
     if (mode == "compare")
     {
         wave::check(argc == 4, "Comparison uses fixed defaults");
-        auto clip = wave::read(argv[1]);
-        wave::check(clip.channels.size() == 2 && (!clip.mask || clip.mask == 3),
-                    "Comparison requires FL FR stereo");
-        const auto length = std::min<std::size_t>(clip.rate * 30, clip.channels.front().size());
-        for (auto& ch : clip.channels) ch.resize(length);
-        std::array<Audio,4> tracks;
-        for (int k = 0; k < 4; ++k)
-        {
-            Settings option;
-            option.output = Output::headphones;
-            option.image = k < 2 ? Image::original : Image::surround;
-            option.room = k % 2 ? .65f : 0.f;
-            Filters ir;
-            ir.playbackBrir = preview(k < 2 ? 2 : 5, clip.rate);
-            tracks[k] = render(clip.channels, clip.rate, option, ir);
-        }
-        audition::write(argv[2], std::move(tracks), clip.rate);
-        std::cout << "Local comparison contains the first " << double(length) / clip.rate
+        const double seconds = audition::compare(argv[1], argv[2]);
+        std::cout << "Local comparison contains the first " << seconds
                   << " seconds of audio. Do not share private clips.\n";
         return 0;
     }
@@ -121,7 +78,7 @@ int main(int argc, char** argv) try
     {
         if (route.sourceChannels == 5 && !route.needsXtc)
             wave::check(input.mask == 0x607, "Five-channel preview expects a FL FR C SL SR mask");
-        f.playbackBrir = preview(route.needsXtc ? 2 : route.sceneChannels, input.rate);
+        f.playbackBrir = ::audition::preview(route.needsXtc ? 2 : route.sceneChannels, input.rate);
     }
     const auto result = render(input.channels, input.rate, s, f);
     float peak = 0;

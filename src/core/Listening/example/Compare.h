@@ -1,6 +1,7 @@
 #pragma once
 #include "Wave.h"
 #include <array>
+#include <functional>
 
 namespace audition
 {
@@ -163,5 +164,54 @@ draw();
 </script></html>
 )HTML");
     file.finish();
+}
+
+// Deliberately simple audition model. An explicit preview never replaces
+// measured responses or generates a cancellation filter.
+inline Audio preview(std::size_t count, unsigned rate)
+{
+    wave::check(count == 2 || count == 5, "Preview requires stereo or FL FR C SL SR");
+    Audio h(2 * count, Signal(rate / 1000 + 1));
+    for (std::size_t ch = 0; ch < count; ++ch)
+    {
+        auto& left = h[2 * ch];
+        auto& right = h[2 * ch + 1];
+        if (ch == 2)
+        {
+            left[0] = right[0] = .70710678f;
+            continue;
+        }
+        const bool onLeft = ch == 0 || ch == 3;
+        const bool side = ch >= 3;
+        (onLeft ? left : right)[0] = 1;
+        auto& far = onLeft ? right : left;
+        const std::size_t delay = std::lround(rate * (side ? .00062 : .00030));
+        const double pole = std::exp(-6.283185307179586 * (side ? 1800. : 3400.) / rate);
+        for (std::size_t i = delay; i < far.size(); ++i)
+            far[i] = float((side ? .4 : .68) * (1. - pole) * std::pow(pole, double(i - delay)));
+    }
+    return h;
+}
+
+inline double compare(const std::filesystem::path& input, const std::filesystem::path& output,
+                      const std::function<void(unsigned)>& progress = {})
+{
+    const auto clip = wave::read(input, false, true);
+    const auto length = clip.channels.front().size();
+    std::array<Audio,4> tracks;
+    for (int k = 0; k < 4; ++k)
+    {
+        if (progress) progress(k);
+        Settings option;
+        option.output = Output::headphones;
+        option.image = k < 2 ? Image::original : Image::surround;
+        option.room = k % 2 ? .65f : 0.f;
+        Filters ir;
+        ir.playbackBrir = preview(k < 2 ? 2 : 5, clip.rate);
+        tracks[k] = render(clip.channels, clip.rate, option, ir);
+    }
+    if (progress) progress(4);
+    write(output, std::move(tracks), clip.rate);
+    return double(length) / clip.rate;
 }
 }

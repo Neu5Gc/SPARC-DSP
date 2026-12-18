@@ -1,15 +1,32 @@
 # 원본 배치와 업믹싱을 같은 구간에서 비교하기
 
-[Listening.h](../src/core/Listening/Listening.h)는 C++20 오프라인 렌더러의 진입점입니다. 입력 음상, 스피커 신호를 만드는 방법, 최종 출력, 초기 반사를 따로 선택합니다. 오디오 장치를 열거나 운영체제의 입력 형식을 바꾸지 않습니다.
+익숙한 곡에서 보컬이 어디에 맺히는지, 악기가 양옆으로 얼마나 퍼지는지 비교해 보세요. 헤드폰과 직접 준비한 스테레오 WAV 한 개가 필요합니다. 가상 오디오 드라이버를 설치하거나 Windows 소리 설정을 바꿀 필요가 없습니다.
 
-## 먼저 들어 보기
+## Windows에서 먼저 들어 보기
 
-저장소 루트에서 청취 예제만 빌드할 수 있습니다. Windows PowerShell의 예입니다.
+1. `sparc_compare.exe`를 두 번 클릭하고 WAV 파일을 고릅니다. 32~96 kHz의 PCM 16·24·32비트 또는 32비트 부동소수점 WAV를 사용할 수 있습니다.
+2. 내 PC에 비교 페이지를 저장할 위치와 새 파일 이름을 고릅니다. 기본 이름은 `SPARC 비교.html`입니다. 기존 파일은 덮어쓰지 않습니다. 파일 선택이나 저장 창에서 취소하면 그대로 종료됩니다.
+3. 계산이 끝나면 HTML 파일이 기본 연결 앱에서 열립니다. 자동으로 열리지 않으면 저장한 파일을 브라우저로 열어 주세요.
+4. 헤드폰 음량을 낮추고 **재생**을 누릅니다. **1**과 **3**으로 전면과 업믹싱 배치를 비교하고, **3**과 **4**로 같은 배치에서 초기 반사의 차이를 들어 보세요.
+
+**비교 페이지 안에 원곡의 첫 30초까지가 네 가지 방식으로 저장됩니다.** 이 도구는 파일을 업로드하지 않습니다. 개인 녹음은 공유 폴더나 자동 동기화 폴더를 피해 저장하세요. 나중에 같은 HTML을 열면 다시 계산하지 않고 들을 수 있습니다.
+
+## 소스에서 빌드하거나 명령줄로 실행하기
+
+[Listening.h](../src/core/Listening/Listening.h)는 C++20 오프라인 렌더러의 진입점입니다. 입력 음상, 스피커 신호를 만드는 방법, 최종 출력, 초기 반사를 따로 선택합니다.
+
+저장소 루트에서 청취 예제만 빌드할 수 있습니다. Windows PowerShell에서 아래 명령을 실행하면 `build\listening\Release`에 파일 선택용 `sparc_compare.exe`와 명령줄용 `sparc_listen.exe`가 생깁니다.
 
 ```powershell
-cmake -S src/core/Listening -B build/listening
+cmake -S src/core/Listening -B build/listening -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build/listening --config Release --parallel 2
 ctest --test-dir build/listening -C Release --output-on-failure
+cmake -DPROGRAM=build/listening/Release/sparc_compare.exe -P src/core/Listening/package.cmake
+```
+
+명령줄에서 같은 비교 페이지를 만들려면 아래처럼 입력합니다. 이 경우에는 저장한 파일을 직접 여세요.
+
+```powershell
 $listen = ".\build\listening\Release\sparc_listen.exe"
 & $listen stereo.wav compare.html compare
 ```
@@ -25,7 +42,7 @@ Linux 단일 구성 빌드에서는 `cmake -S src/core/Listening -B build/listen
 | 3 | 전면·중앙·측면 다섯 가상 스피커 | 끔 |
 | 4 | 전면·중앙·측면 다섯 가상 스피커 | 65% |
 
-비교 파일에는 첫 30초 이내의 오디오 네 벌이 담깁니다. 개인 녹음이 든 파일은 공유하거나 저장소에 추가하지 마세요. 네 결과의 전체 RMS를 가장 작은 값에 맞추고 필요하면 공통 피크가 0.8 이하가 되도록 줄인 후 16비트로 저장합니다. 지각 음량은 다를 수 있습니다. 미리 듣기는 양쪽 귀 사이의 시간차와 반대 귀의 고역 감쇠를 단순화한 합성 모델입니다. 개인별 정위나 실제 방의 XTC 성능을 판단하는 용도로는 적합하지 않습니다.
+네 결과의 전체 RMS를 가장 작은 값에 맞추고 필요하면 공통 피크가 0.8 이하가 되도록 줄인 후 16비트로 저장합니다. 지각 음량은 다를 수 있습니다. 미리 듣기는 양쪽 귀 사이의 시간차와 반대 귀의 고역 감쇠를 단순화한 합성 모델입니다. 개인별 정위나 실제 방의 XTC 성능을 판단하는 용도로는 적합하지 않습니다.
 
 ## WAV로 출력하기
 

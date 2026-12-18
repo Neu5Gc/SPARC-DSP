@@ -44,6 +44,15 @@ int main(int argc, char** argv) try
     corrupt(44,4);  // unknown subtype
     wave::check(wave::read(path).channels == input, "Restored samples differ");
     std::filesystem::remove(path);
+
+    wave::Audio stereo(2, wave::Signal(32000 * 30 + 1, .125f));
+    stereo[1].back() = .75f;
+    wave::write(path,stereo,32000,3);
+    const auto comparison = wave::read(path,false,true);
+    wave::check(comparison.channels[0].size() == 32000 * 30
+                && comparison.channels[1].back() == .125f, "Comparison duration");
+    wave::check(wave::read(path).channels[1].back() == .75f, "Export was shortened");
+    std::filesystem::remove(path);
 }
 catch(const std::exception& e)
 {
