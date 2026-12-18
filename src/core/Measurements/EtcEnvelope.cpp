@@ -4,6 +4,8 @@
 #include <complex>
 #include <sstream>
 #include <limits>
+#include <map>
+#include <iterator>
 namespace acoustic { namespace {
 constexpr double pi=3.14159265358979323846;
 constexpr int fftSize=4096,hop=256,bins=fftSize/2+1;
@@ -22,6 +24,32 @@ double analyticTargetDb(double frequency, double timeMs, const EtcSettings& sett
     const double t60 = std::clamp(90.0 * std::pow(std::max(20.0, frequency) / 250.0, -.35), 18.0, 210.0);
     return std::clamp(-60 * std::max(0.0, timeMs - settings.protectMs) / t60, -150.0, 0.0);
 }
+struct Envelope
+{
+    std::map<double, std::vector<EtcKnot>> bands;
+
+    static double atTime(const std::vector<EtcKnot>& curve, double time)
+    {
+        if(time <= curve.front().timeMs) return curve.front().levelDb;
+        if(time >= curve.back().timeMs) return curve.back().levelDb;
+        const auto b = std::upper_bound(curve.begin(), curve.end(), time,
+            [](double t, const EtcKnot& k){ return t < k.timeMs; });
+        const auto& a = *std::prev(b);
+        return a.levelDb + (b->levelDb - a.levelDb) * (time - a.timeMs) / (b->timeMs - a.timeMs);
+    }
+
+    double db(double hz, double time, const EtcSettings& settings) const
+    {
+        if(bands.empty()) return analyticTargetDb(hz, time, settings);
+        const auto hi = bands.lower_bound(hz);
+        if(hi == bands.begin()) return atTime(hi->second, time);
+        const auto lo = std::prev(hi);
+        if(hi == bands.end()) return atTime(lo->second, time);
+        const double mix = std::log(hz / lo->first) / std::log(hi->first / lo->first);
+        return (1 - mix) * atTime(lo->second, time) + mix * atTime(hi->second, time);
+    }
+};
+
 double energy(const std::vector<std::vector<float>>& c,int start){double sum=0;for(const auto& x:c)for(size_t n=(size_t)std::max(0,start);n<x.size();++n)sum+=(double)x[n]*x[n];return sum;}
 double ratioDb(double a,double b){return 10*std::log10(std::max(a,1e-30)/std::max(b,1e-30));}
 }
@@ -34,6 +62,23 @@ EtcResult matchEtcEnvelope(const std::vector<std::vector<float>>& channels,doubl
  for(const auto& channel:channels){if(channel.size()!=count)return fail("ETC linked channels must have equal lengths.");for(float x:channel)if(!std::isfinite(x))return fail("ETC input contains non-finite samples.");}
  if(direct<0||direct>=(int)count||!std::isfinite(s.strength)||s.strength<0||s.strength>1||!std::isfinite(s.protectMs)||s.protectMs<1||s.protectMs>80||!std::isfinite(s.transitionMs)||s.transitionMs<1||s.transitionMs>100||!std::isfinite(s.maximumCutDb)||s.maximumCutDb<0||s.maximumCutDb>60)return fail("Invalid ETC strength, protection, transition or attenuation.");
  if(!std::isfinite(s.targetMinimumHz)||!std::isfinite(s.targetMaximumHz)||s.targetMinimumHz<0||s.targetMaximumHz<0||s.targetMinimumHz>=rate/2||(s.targetMaximumHz>0&&(s.targetMaximumHz<=s.targetMinimumHz||s.targetMaximumHz>rate/2)))return fail("Invalid ETC processing band.");
+ Envelope target;
+ if(s.target.size() > 4096) return fail("ETC target exceeds 4096 points.");
+ for(const auto& k : s.target){
+    if(!std::isfinite(k.frequencyHz) || k.frequencyHz < 20 || k.frequencyHz > rate/2
+        || !std::isfinite(k.timeMs) || k.timeMs < 0 || k.timeMs > 10000
+        || !std::isfinite(k.levelDb) || k.levelDb < -180 || k.levelDb > 0)
+        return fail("Invalid ETC target frequency, time or relative level.");
+    target.bands[k.frequencyHz].push_back(k);
+ }
+ for(auto& entry : target.bands){
+    auto& curve = entry.second;
+    std::sort(curve.begin(), curve.end(), [](const auto& a, const auto& b){ return a.timeMs < b.timeMs; });
+    if(curve.size() < 2 || curve.front().timeMs != 0)
+        return fail("Each ETC frequency needs at least two samples starting at 0 ms.");
+    for(size_t i = 1; i < curve.size(); ++i)
+        if(curve[i].timeMs == curve[i-1].timeMs) return fail("Duplicate ETC time.");
+ }
  result.channels=channels;result.protectedSamples=std::min((int)count,direct+(int)std::ceil(rate*s.protectMs/1000)+1);
  const int frames=((int)count+fftSize-1)/hop+1;const int first=-fftSize+hop;
  Transform fft;std::vector<double> window(fftSize);for(int n=0;n<fftSize;++n)window[n]=.5-.5*std::cos(2*pi*n/fftSize);
@@ -49,7 +94,7 @@ EtcResult matchEtcEnvelope(const std::vector<std::vector<float>>& channels,doubl
  std::vector<double> frequencies;for(double f:{63.,125.,250.,500.,1000.,2000.,4000.,8000.,16000.})if(f<rate/2)frequencies.push_back(f);
  const auto traces=[&](const std::vector<double>& p,bool after){
   for(size_t band=0;band<frequencies.size();++band){double f=frequencies[band];int lo=std::clamp((int)std::floor(f/std::pow(2.,1./6)*fftSize/rate),1,bins-1),hi=std::clamp((int)std::ceil(f*std::pow(2.,1./6)*fftSize/rate),lo+1,bins);double ref=0;for(int k=lo;k<hi;++k)ref+=reference[k];auto& t=result.traces[band];t.frequencyHz=f;
-   for(int frame=0;frame<frames;++frame){double time=(first+frame*hop+fftSize/2-direct)*1000/rate;if(time<0||time>(count-direct)*1000/rate)continue;double sum=0;for(int k=lo;k<hi;++k)sum+=p[(size_t)frame*bins+k];double db=std::clamp(ratioDb(sum,ref),-180.,60.);if(after)t.afterDb.push_back(db);else{t.timeMs.push_back(time);t.beforeDb.push_back(db);t.targetDb.push_back(analyticTargetDb(f,time,s));}}
+   for(int frame=0;frame<frames;++frame){double time=(first+frame*hop+fftSize/2-direct)*1000/rate;if(time<0||time>(count-direct)*1000/rate)continue;double sum=0;for(int k=lo;k<hi;++k)sum+=p[(size_t)frame*bins+k];double db=std::clamp(ratioDb(sum,ref),-180.,60.);if(after)t.afterDb.push_back(db);else{t.timeMs.push_back(time);t.beforeDb.push_back(db);t.targetDb.push_back(target.db(f,time,s));}}
   }
  };
  result.traces.resize(frequencies.size());traces(powers,false);
@@ -66,7 +111,7 @@ EtcResult matchEtcEnvelope(const std::vector<std::vector<float>>& channels,doubl
    if(s.targetMinimumHz>0)bandWeight*=std::clamp(6*std::log2(std::max(frequency,1e-30)/s.targetMinimumHz),0.,1.);
    if(s.targetMaximumHz>0)bandWeight*=std::clamp(6*std::log2(s.targetMaximumHz/std::max(frequency,1e-30)),0.,1.);
    double cut=0;if(time>s.protectMs&&observed>1e-30&&bandWeight>0){
-       const double excess=std::max(0.,ratioDb(observed,ref)-analyticTargetDb(std::max(20.,k*rate/fftSize),time,s));
+       const double excess=std::max(0.,ratioDb(observed,ref)-target.db(std::max(20.,k*rate/fftSize),time,s));
        cut=(s.limitAttenuation?std::min(excess,s.maximumCutDb):excess)*s.strength*bandWeight;
    }
    result.maximumAppliedCutDb=std::max(result.maximumAppliedCutDb,cut);powers[(size_t)frame*bins+k]=std::pow(10.,-cut/20);
@@ -79,7 +124,7 @@ EtcResult matchEtcEnvelope(const std::vector<std::vector<float>>& channels,doubl
  if(after>before*(1+1e-5)+1e-20||lateAfter>lateBefore*(1+1e-5)+1e-20){result.channels=channels;result.maximumAppliedCutDb=0;for(auto& t:result.traces)t.afterDb=t.beforeDb;result.report="ETC candidate rejected: overlap-add increased total or late energy; original retained without gain normalization.";return result;}
  result.energyChangeDb=ratioDb(after,before);result.lateEnergyChangeDb=ratioDb(lateAfter,lateBefore);result.applied=result.maximumAppliedCutDb>0;
  if(!analyse(result.channels,powers))return result;traces(powers,true);
- std::ostringstream report;report<<"Linked-ear frequency-dependent ETC match; STFT4096/hop256; protected through sample "<<result.protectedSamples-1<<"; max mask cut "<<result.maximumAppliedCutDb<<" dB; attenuation limit "<<(s.limitAttenuation?"ON":"OFF (target following)")<<"; late energy "<<result.lateEnergyChangeDb<<" dB. "<<"Analytic anechoic-like target."<<" Early support restored exactly; no reflection synthesis or output gain normalization. Target is a goal, not a guarantee of anechoic reconstruction.";result.report=report.str();return result;
+ std::ostringstream report;report<<"Linked-ear frequency-dependent ETC match; STFT4096/hop256; protected through sample "<<result.protectedSamples-1<<"; max mask cut "<<result.maximumAppliedCutDb<<" dB; attenuation limit "<<(s.limitAttenuation?"ON":"OFF (target following)")<<"; late energy "<<result.lateEnergyChangeDb<<" dB. "<<(s.target.empty() ? "Analytic anechoic-like target." : "Supplied frequency/time target.")<<" Early support restored exactly; no reflection synthesis or output gain normalization. Target is a goal, not a guarantee of anechoic reconstruction.";result.report=report.str();return result;
 }
 
 MeasuredEtcTarget measureEtcTarget(const std::vector<std::vector<float>>& channels,
