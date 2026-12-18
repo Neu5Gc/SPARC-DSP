@@ -35,6 +35,7 @@ add_executable(sparc_decay tools/decay/main.cpp)
 target_link_libraries(sparc_decay PRIVATE sparc_dsp)
 
 include(CTest)
+add_subdirectory(apps/game)
 if(BUILD_TESTING)
     add_executable(object_scene_test tests/object_scene.cpp)
     target_link_libraries(object_scene_test PRIVATE sparc_dsp)

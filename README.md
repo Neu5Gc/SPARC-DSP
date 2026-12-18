@@ -1,6 +1,27 @@
-# SPARC DSP Open
+# SPARC DSP
 
-**Spatial Processing and Room Correction** · [English quick start](#english-quick-start) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
+**게임의 공간 음향을 헤드폰으로 듣고, 스피커와 방이 소리에 미치는 영향을 분석하는 오픈소스 프로젝트입니다.**
+
+Spatial Processing and Room Correction · [English quick start](#english-quick-start) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
+
+## 헤드폰으로 게임 소리 듣기
+
+[**Windows x64용 게임 오디오 ZIP 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218/SPARC-DSP-Game-Windows-x64.zip) · [설정과 문제 해결](docs/game.ko.md) · [사전 출시 정보](https://github.com/Neu5Gc/SPARC-DSP/releases/tag/game-preview-20261218)
+
+게임에서 들리는 발소리나 차량 소리가 좌우로 이동하는 장면에서 **헤드폰 공간 효과**를 켰다 꺼 보세요. 5.1이나 7.1로 들어오는 소리를 두 귀에 전달할 때, 방향마다 도착 시간과 음색을 다르게 처리합니다. 게임 도중에 효과와 음량을 바로 바꿀 수 있습니다.
+
+| 어떤 환경인가요? | 선택할 입력 | 준비할 것 |
+| --- | --- | --- |
+| 일반 Windows 게임 | Windows PCM | 게임을 보낼 별도 재생 장치와 헤드폰. 가상 오디오 케이블 등을 사용합니다. |
+| MAT 2.1을 출력하는 게임 | MAT 2.1 실험 모드 | 동작 중인 호환 SPARC Virtual AVR과 Windows 공간 음향 설정이 필요합니다. |
+
+1. ZIP을 풀고 `sparc_game.exe`를 실행하세요. 설치 프로그램이나 관리자 권한은 필요 없습니다.
+2. 일반 게임은 게임의 출력과 앱의 입력을 같은 **별도 장치**로 지정하세요. 헤드폰은 앱의 출력으로 선택합니다.
+3. 낮은 음량에서 **재생 시작**을 누르세요. 사용을 마치면 게임 출력을 원래 장치로 돌려놓으세요.
+
+**사전 출시판**에는 장치 드라이버가 없습니다. 헤드폰 하나만 연결한 상태에서 게임 소리를 자동으로 분리하지 않습니다. MAT 2.1은 고정 채널 녹음과 합성 이동 음원으로 시험했으며 실제 게임의 객체 방향과 청취 품질은 아직 확인 중입니다. [MAT 입력 관련 개발 문서](docs/development/mat21.ko.md)
+
+## 스피커와 방의 소리 분석하기
 
 측정한 임펄스 응답을 분석하고 룸 보정 목표곡선을 설계하는 C++20 라이브러리입니다. 오디오 장치나 외부 DSP 라이브러리 없이 목표곡선을 계산하고, 동봉된 실측 자료로 주파수별 에너지 감쇠를 확인할 수 있습니다.
 
@@ -9,9 +30,9 @@
 | `sparc_curve` | 기울기와 저역 셸프 이득 | 주파수별 목표 레벨 121개 |
 | `sparc_decay` | 동봉된 DTU·Surrey 응답 | 각 주파수 대역에서 직접음 대비 시간별 에너지 목표 |
 
-초기 공개 범위는 오프라인 분석 코드와 예제입니다. 데스크톱 앱, 장치 드라이버, 실시간 필터 설치 기능은 포함하지 않습니다.
-
 ## 시작하기
+
+Windows에서 게임 수신기만 빌드하려면 아래 구성 단계 뒤에 `cmake --build build --config Release --target sparc_game`을 실행하세요. 실행 파일은 `build/apps/game/Release/sparc_game.exe`입니다.
 
 64비트 Windows 또는 Linux에서 CMake 3.20 이상과 C++20 컴파일러를 준비합니다. 예제는 리틀 엔디언 환경을 사용합니다. 소스와 측정 파일을 내려받은 뒤 저장소 루트에서 실행하세요. 빌드 도중 네트워크를 사용하지 않습니다.
 
@@ -81,7 +102,9 @@ int main()
 
 ## English quick start
 
-SPARC DSP Open is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
+[Download the Windows x64 game preview](https://github.com/Neu5Gc/SPARC-DSP/releases/download/game-preview-20261218/SPARC-DSP-Game-Windows-x64.zip). Route the game to a separate 48 kHz playback endpoint and select your headphones as output. The experimental MAT 2.1 mode needs a compatible SPARC Virtual AVR. No driver is included. Live game objects have not been verified.
+
+SPARC DSP includes a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
 
 To use the library alone, add this directory with CMake's `add_subdirectory` and link `SPARC::dsp`. Run analysis outside the audio callback. Code and examples use [Apache-2.0](LICENSE). Measurement data use [CC BY 4.0](THIRD_PARTY_NOTICES.md) with separate credits and change notices.
 
