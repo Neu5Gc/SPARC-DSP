@@ -1,0 +1,47 @@
+#include "trace.h"
+#include "transition.h"
+#include <memory>
+#include <iostream>
+#include <stdexcept>
+using NTSTATUS=long;using BOOLEAN=bool;
+constexpr NTSTATUS STATUS_SUCCESS=0,STATUS_ACCESS_DENIED=-1,STATUS_INVALID_DEVICE_STATE=-2,STATUS_DEVICE_NOT_READY=-3;
+constexpr bool TRUE=true,FALSE=false,WdfTrue=true;
+constexpr int WdfExecutionLevelDispatch=2;
+#define NT_SUCCESS(s) ((s)>=0)
+#define CHECK(call) do{const auto s=(call);if(!NT_SUCCESS(s))return s;}while(0)
+struct StreamContext;
+using ACXSTREAM=StreamContext*;
+struct TimerContext {ACXSTREAM stream=nullptr;};
+using WDFTIMER=TimerContext*;
+struct CaptureState {AcxTraceBuffer trace;AcxTransitionBuffer transition;unsigned begins=0;};
+struct StreamContext {BOOLEAN prepared=false,blocked=false,allocated=true;WDFTIMER timer=nullptr;SparcFormat format{};unsigned bytes=30720;CaptureState* capture;uint64_t traceEpoch=0;};
+StreamContext* StreamCtx(ACXSTREAM s){return s;}
+TimerContext* TimerCtx(WDFTIMER t){return t;}
+struct WDF_TIMER_CONFIG {bool AutomaticSerialization=false,UseHighResolutionTimer=false;};
+struct WDF_OBJECT_ATTRIBUTES {ACXSTREAM ParentObject=nullptr;int ExecutionLevel=0;};
+#define WDF_TIMER_CONFIG_INIT(c,callback) (*(c)={})
+#define WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(a,t) (*(a)={})
+bool timerFail=false,beginFail=false;
+unsigned deleted=0;
+void need(bool v,const char* why){if(!v)throw std::runtime_error(why);}
+NTSTATUS WdfTimerCreate(WDF_TIMER_CONFIG*,WDF_OBJECT_ATTRIBUTES*,WDFTIMER* out){if(timerFail)return -4;*out=new TimerContext;return 0;}
+void WdfObjectDelete(WDFTIMER t){delete t;++deleted;}
+bool CaptureBegin(CaptureState* c,const void*,const SparcFormat& f){need(f.period_bytes==30720&&f.dma_bytes==61440,"capture geometry");if(beginFail)return false;++c->begins;return true;}
+uint64_t CaptureTraceReset(CaptureState* c){auto epoch=c->trace.reset();c->transition.reset(epoch);return epoch;}
+@PREPARE_CALLBACK@
+int main(){try{
+ auto capture=std::make_unique<CaptureState>();StreamContext s;s.capture=capture.get();
+ need(PrepareStream(&s)==0&&s.prepared&&s.traceEpoch==1&&capture->begins==1,"first prepare epoch");
+ const auto first=s.traceEpoch;capture->transition.snapshot.first_missing=1;capture->transition.snapshot.records[2].slots[1][100]=0xab;
+ need(PrepareStream(&s)==0&&s.traceEpoch==first&&capture->transition.snapshot.first_missing==1&&capture->begins==1,"idempotent prepare erases evidence");
+ // Apply ReleaseStream's output state; test the exact production Prepare path.
+ WdfObjectDelete(s.timer);s.timer=nullptr;s.prepared=false;
+ beginFail=true;need(PrepareStream(&s)==STATUS_DEVICE_NOT_READY&&!s.prepared&&!s.timer&&s.traceEpoch==first,"failed begin retagged evidence or leaked timer");
+ beginFail=false;timerFail=true;need(PrepareStream(&s)==-4&&!s.prepared&&s.traceEpoch==first,"failed timer retagged evidence");
+ timerFail=false;need(PrepareStream(&s)==0&&s.traceEpoch==first+1&&capture->begins==2,"same stream reprepare epoch");
+ need(!capture->transition.snapshot.first_missing&&capture->transition.snapshot.records[2].slots[1][100]==0,"old first fault survives generation change");
+ WdfObjectDelete(s.timer);s.timer=nullptr;s.prepared=false;s.blocked=true;
+ need(PrepareStream(&s)==STATUS_ACCESS_DENIED&&capture->begins==2,"blocked prepare begins capture");
+ need(deleted==3,"timer lifecycle");
+ std::cout<<"PASS exact Prepare resets diagnostics on each successful hardware preparation, preserves failed/idempotent evidence\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

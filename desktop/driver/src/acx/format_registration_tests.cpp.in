@@ -1,0 +1,33 @@
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+using ULONG=uint32_t;using NTSTATUS=int32_t;using WDFDEVICE=int;
+constexpr NTSTATUS STATUS_SUCCESS=0,STATUS_INSUFFICIENT_RESOURCES=-1;
+#define NT_SUCCESS(s) ((s)>=0)
+struct Format {unsigned equivalent;bool deleted=false;};
+using ACXDATAFORMAT=Format*;using ACXDATAFORMATLIST=int;
+unsigned rawAdds,logged;NTSTATUS failRaw;
+bool AcxDataFormatIsEqual(ACXDATAFORMAT a,ACXDATAFORMAT b){return a->equivalent==b->equivalent;}
+void WdfObjectDelete(ACXDATAFORMAT p){p->deleted=true;}
+int WdfDeviceGetDriver(int d){return d;}
+NTSTATUS InitFailure(int,ULONG stage,NTSTATUS status){logged=stage;return status;}
+NTSTATUS AcxDataFormatListAddDataFormat(int list,ACXDATAFORMAT){
+ if(list!=1)throw std::runtime_error("Unexpected non-RAW list");
+ ++rawAdds;return failRaw;
+}
+@REGISTER_CALLBACK@
+void need(bool b,const char* why){if(!b)throw std::runtime_error(why);}
+void reset(){rawAdds=logged=0;failRaw=0;}
+int main(){try{
+ ACXDATAFORMAT known[18]{};ULONG count=0;Format a{1},b{1},c{2},d{3};reset();
+ need(RegisterEncodedFormat(1,1,known,count,&a,50000)==0&&count==1&&known[0]==&a&&rawAdds==1&&!a.deleted,"first RAW registration");
+ reset();
+ need(RegisterEncodedFormat(1,1,known,count,&b,50020)==0&&count==1&&b.deleted&&!a.deleted&&rawAdds==0,"equal descriptor must not be re-added or delete registered object");
+ reset();failRaw=-5;
+ need(RegisterEncodedFormat(1,1,known,count,&c,50030)==-5&&count==1&&logged==50032&&!c.deleted,"raw-list errors remain fatal");
+ reset();
+ need(RegisterEncodedFormat(1,1,known,count,&d,50050)==0&&count==2&&known[1]==&d&&rawAdds==1,"distinct formats not suppressed");
+ Format full[18];for(unsigned i=0;i<18;++i){full[i].equivalent=i+10;known[i]=&full[i];}count=18;reset();
+ need(RegisterEncodedFormat(1,1,known,count,&c,50100)==STATUS_INSUFFICIENT_RESOURCES&&count==18&&rawAdds==0,"bounded registry");
+ std::cout<<"PASS extracted production format registration ownership/error gates\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

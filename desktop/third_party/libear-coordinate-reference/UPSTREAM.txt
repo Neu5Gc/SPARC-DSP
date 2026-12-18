@@ -1,0 +1,1 @@
+https://github.com/ebu/libear 2db69f8fcea0bc5db8a78e14a9c2ae6ed4283c15. Coordinate math reference only; not compiled or an alternate renderer.
