@@ -2,14 +2,26 @@
 
 **Spatial Processing and Room Correction** · [English quick start](#english-quick-start) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
 
-측정한 임펄스 응답을 분석하고 룸 보정 목표곡선을 설계하는 C++20 라이브러리입니다. 오디오 장치나 외부 DSP 라이브러리 없이 목표곡선을 계산하고, 동봉된 실측 자료로 주파수별 에너지 감쇠를 확인할 수 있습니다.
+SPARC DSP로 헤드폰에서 악기와 보컬의 위치를 비교하고, 스피커로 들을 때 방 안에 어떤 주파수가 오래 남는지 분석할 수 있습니다. 청취 비교에는 스테레오 WAV 한 곡이 필요합니다. 룸 보정 분석은 동봉한 실측 자료로 시작할 수 있습니다.
+
+## 음악을 먼저 들어 보려면
+
+Windows에서 **`sparc_compare.exe`**를 열고 곡과 저장 위치를 고르세요. 브라우저에서 **1**과 **3**을 번갈아 눌러 같은 구간의 전면 스테레오와 5.0 업믹싱을 비교합니다. **4**를 누르면 5.0 배치에 초기 반사가 더해집니다. 드라이버 설치나 오디오 장치 변경은 필요 없습니다.
+
+[Windows 실행 및 빌드 방법](docs/listening.ko.md) · [릴리스 확인](https://github.com/Neu5Gc/SPARC-DSP/releases)
+
+GitHub의 **Code → Download ZIP**은 소스 코드입니다. 릴리스에 Windows 실행 파일이 없으면 위 빌드 방법을 따라 주세요. 생성한 비교 페이지에는 원곡이 최대 30초 포함되므로 공유할 때 주의하세요.
+
+## 측정값을 분석하려면
+
+C++20으로 만든 두 명령줄 도구를 사용합니다. 두 도구 모두 오디오 장치나 외부 DSP 라이브러리 없이 실행됩니다.
 
 | 예제 | 입력 | CSV에서 확인할 수 있는 값 |
 | --- | --- | --- |
 | `sparc_curve` | 기울기와 저역 셸프 이득 | 주파수별 목표 레벨 121개 |
 | `sparc_decay` | 동봉된 DTU·Surrey 응답 | 각 주파수 대역에서 직접음 대비 시간별 에너지 목표 |
 
-초기 공개 범위는 오프라인 분석 코드와 예제입니다. 데스크톱 앱, 장치 드라이버, 실시간 필터 설치 기능은 포함하지 않습니다.
+청취 도구는 내 PC에서 WAV를 처리합니다. 시스템 오디오 수신기나 가상 오디오 드라이버는 포함하지 않습니다.
 
 ## 시작하기
 
@@ -82,6 +94,8 @@ int main()
 ## English quick start
 
 SPARC DSP Open is a C++20 library for offline impulse response analysis and room correction target design. Run the [Windows](#windows) or [Linux](#linux) commands from the repository root. The examples require a little-endian system and no audio device. Use `sparc_curve -1 0` for a tilt of −1 dB per octave with the bass shelf disabled. The target at 2 kHz is −1 dB. `sparc_decay` reads only the bundled responses. The 10,000 ms endpoint holds the last target level and does not represent ten seconds of recorded audio.
+
+For a local stereo comparison, run `./build/src/core/Listening/sparc_listen stereo.wav compare.html compare` after a single-configuration build. Open the generated HTML locally. It embeds up to 30 seconds of your recording. See the [listening guide](docs/listening.ko.md) for channel order and filter inputs.
 
 To use the library alone, add this directory with CMake's `add_subdirectory` and link `SPARC::dsp`. Run analysis outside the audio callback. Code and examples use [Apache-2.0](LICENSE). Measurement data use [CC BY 4.0](THIRD_PARTY_NOTICES.md) with separate credits and change notices.
 
