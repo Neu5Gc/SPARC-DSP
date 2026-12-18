@@ -14,7 +14,7 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 & $exe
 ```
 
-The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO and dedicated XTC filter design excluded. They do not install drivers or change boot policy.
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO and XTC design and playback excluded. They do not install drivers or change boot policy.
 
 ## Release check
 
@@ -27,3 +27,7 @@ python scripts/package.py $exe $env:JUCE_DIR (git rev-parse HEAD) build/SPARC-DS
 The script checks the extracted executable in processor and measurement modes, renders actual components offscreen with hardware disconnected and checks each required route. It includes source locations, notices and checksums. It cannot confirm actual audio, hardware, native layout, object directions or perceived latency. Report those separately.
 
 For device testing start at low volume, select separate loopback and output devices and check input meters, routing and spatial output. With a compatible SPARC Virtual AVR, verify MAT starts muted, enable it for this session, check the bed and moving objects, then disable it and check for stale output. Report the input format, driver version, device configuration and observed channel positions. Never attach protected content or private recordings.
+
+## Virtual AVR
+
+See [driver build and release checks](driver/README.md). The driver and the named access service must already be working for normal user playback. Packaging a signed driver is optional and does not install or register a device.

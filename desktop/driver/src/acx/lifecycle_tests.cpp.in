@@ -1,0 +1,43 @@
+#include <iostream>
+#include <stdexcept>
+#include <set>
+using NTSTATUS=int;using WDFCMRESLIST=void*;using ACXCIRCUIT=void*;
+constexpr int STATUS_SUCCESS=0;constexpr bool FALSE=false,TRUE=true;
+#define NT_SUCCESS(s) ((s)>=0)
+#define UNREFERENCED_PARAMETER(v) (void)(v)
+#define CHECK(call) do{const auto checkedStatus=(call);if(!NT_SUCCESS(checkedStatus))return checkedStatus;}while(0)
+struct DeviceContext {ACXCIRCUIT circuit=nullptr;bool added=false;void* capture=nullptr;};
+using WDFDEVICE=DeviceContext*;
+void CaptureParentOnline(void*,bool){}
+DeviceContext* DeviceCtx(WDFDEVICE d){return d;}
+std::set<ACXCIRCUIT> live,attached;unsigned long long nextId=0;
+bool failCreate=false,failAdd=false,failRemove=false;
+void need(bool b,const char* why){if(!b)throw std::runtime_error(why);}
+NTSTATUS CreateCircuit(WDFDEVICE d){if(failCreate)return -1;d->circuit=reinterpret_cast<void*>(++nextId);live.insert(d->circuit);return 0;}
+NTSTATUS AcxDeviceAddCircuit(WDFDEVICE,ACXCIRCUIT c){
+ need(live.count(c)==1&&attached.count(c)==0,"added dead/duplicate handle");
+ if(failAdd)return -1;attached.insert(c);return 0;
+}
+NTSTATUS AcxDeviceRemoveCircuit(WDFDEVICE,ACXCIRCUIT c){
+ need(live.count(c)==1&&attached.count(c)==1,"removed dead/unattached handle");
+ attached.erase(c);live.erase(c);return failRemove?-1:0;
+}
+// Exact production callbacks extracted at CMake configure time.
+@DEVICE_CALLBACKS@
+int main(){try{
+ DeviceContext d;
+ need(DevicePrepare(&d,nullptr,nullptr)==0,"initial prepare");auto first=d.circuit;
+ need(DevicePrepare(&d,nullptr,nullptr)==0&&d.circuit==first,"duplicate prepare");
+ need(DeviceRelease(&d,nullptr)==0&&!d.circuit&&!d.added,"release clears deleted handle");
+ need(DeviceRelease(&d,nullptr)==0,"duplicate release");
+ need(DevicePrepare(&d,nullptr,nullptr)==0&&d.circuit!=first,"rebalance creates fresh circuit");
+ DeviceRelease(&d,nullptr);failCreate=true;
+ need(DevicePrepare(&d,nullptr,nullptr)<0&&!d.circuit&&!d.added,"creation failure");failCreate=false;failAdd=true;
+ need(DevicePrepare(&d,nullptr,nullptr)<0&&d.circuit&&!d.added,"add failure");
+ auto pending=d.circuit;failAdd=false;
+ need(DevicePrepare(&d,nullptr,nullptr)==0&&d.circuit==pending,"retry unregistered live object");
+ failRemove=true;need(DeviceRelease(&d,nullptr)<0&&!d.circuit&&!d.added,"failed remove cannot retain suspect handle");failRemove=false;
+ for(int i=0;i<1000;++i){need(DevicePrepare(&d,nullptr,nullptr)==0,"repeat prepare");need(DeviceRelease(&d,nullptr)==0,"repeat release");}
+ need(live.empty()&&attached.empty(),"no unretired mock circuit");
+ std::cout<<"PASS: actual DevicePrepare/DeviceRelease callbacks, restart, failure and handle lifetime.\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -33,3 +33,7 @@ SPARC DSP uses this file for Shared Dummy Head and Shared Spatializer generation
 - [Room coordinate conversion](desktop/apps/processor/Audio/VirtualAvr/RoomCoordinates.h) adapts the scalar math from EBU libear conversion.cpp for SPARC DSP. [Reference revision](desktop/third_party/libear-coordinate-reference/UPSTREAM.txt) and [license](desktop/third_party/libear-coordinate-reference/LICENSE).
 
 The Windows archive includes third-party notices in the licenses directory.
+
+## Virtual AVR driver
+
+The ACX driver uses the [Microsoft AudioCodec sample](https://github.com/microsoft/Windows-driver-samples/tree/2dc3fd3a0cc84a2933f2194e7ec0871584979071/audio/Acx/Samples/AudioCodec) as an API reference. See [Microsoft Public License and copyright notice](desktop/driver/src/acx/LICENSE.Microsoft). The Windows driver and development kits are not bundled.

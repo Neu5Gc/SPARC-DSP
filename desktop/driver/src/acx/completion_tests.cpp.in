@@ -1,0 +1,74 @@
+#include "packet_state.h"
+#include "transition.h"
+#include <iostream>
+#include <stdexcept>
+#include <cstring>
+using ULONG=unsigned long;using UCHAR=unsigned char;using ULONGLONG=unsigned long long;
+using KIRQL=int;using NTSTATUS=int;
+#define NT_SUCCESS(s) ((s)>=0)
+struct StreamContext {
+ sparc_acx::PacketState state;unsigned char storage[8]{};
+ void* pages[2]{};ULONG offsets[2]{};ULONG bytes=4;int lock=0;
+ void* capture=nullptr;NTSTATUS notifyStatus=0;ULONGLONG acceptedBytes=0;
+};
+using ACXSTREAM=StreamContext*;struct TimerContext {ACXSTREAM stream;};
+using WDFTIMER=TimerContext*;
+TimerContext* TimerCtx(WDFTIMER timer){return timer;}
+StreamContext* StreamCtx(ACXSTREAM stream){return stream;}
+bool locked=false,copied=false,notified=false,expectedValid=true,observedMissing=false;unsigned pollReuses=0;
+ULONGLONG expectedIndex=0;
+ULONGLONG fakeNow=100000;NTSTATUS notifyResult=0;
+void need(bool b,const char* why){if(!b)throw std::runtime_error(why);}
+ULONGLONG Now(){return fakeNow;}
+StreamContext* current=nullptr;
+void KeAcquireSpinLock(int*,KIRQL* old){need(!locked,"nested stream lock");locked=true;*old=0;}
+void KeReleaseSpinLock(int*,KIRQL){
+ need(locked,"unheld stream unlock");locked=false;
+ // A direct CurrentPacket poll may observe the advanced counter immediately
+ // on unlock, without waiting for the completion event. Simulate reuse then.
+ if(current->state.count&&!copied){
+  std::memset(current->storage,0xee,sizeof(current->storage));++pollReuses;
+ }
+}
+void CapturePublish(void*,const void*,const void* data,ULONG bytes,ULONGLONG position,ULONGLONG qpc,bool valid,ULONGLONG){
+ need(locked,"packet count observable before capture");
+ need(valid==expectedValid&&bytes==4&&position==expectedIndex*4&&qpc==fakeNow,"unexpected completion metadata");
+ if(!valid)need(observedMissing&&current->state.underruns==1,"forensic snapshot hid real underrun");
+ for(unsigned i=0;i<bytes;++i)need(static_cast<const UCHAR*>(data)[i]==i+1,"client reused packet before copy");
+ copied=true;
+}
+NTSTATUS AcxRtStreamNotifyPacketComplete(ACXSTREAM,ULONGLONG index,ULONGLONG qpc){
+ need(!locked&&copied&&index==expectedIndex&&qpc==fakeNow,"notify before copy or under stream lock");notified=true;return notifyResult;
+}
+void Arm(StreamContext*,ULONGLONG){need(locked,"timer arming without lock");}
+void ObserveTransition(StreamContext* c,ULONG event){
+ need(locked&&!copied&&!notified,"forensic snapshot after reuse");
+ need(event==AcxTransitionMissing&&c->state.count==expectedIndex&&!c->state.ready[expectedIndex%2],"snapshot must precede complete/count advancement");
+ observedMissing=true;
+}
+// Exact production Tick callback, not a reimplementation.
+@TICK_CALLBACK@
+int main(){try{
+ for(int failure=0;failure<2;++failure)for(unsigned preroll:{0u,1u,2u}){
+  StreamContext c;current=&c;TimerContext timer{&c};copied=notified=false;pollReuses=0;notifyResult=failure?-1:0;
+  c.pages[0]=c.storage;c.pages[1]=c.storage+4;
+  for(unsigned i=0;i<8;++i)c.storage[i]=UCHAR(i+1);
+  need(c.state.configure(4,4,48000,4800000),"configure");
+  if(preroll<2)need(c.state.submit(preroll,false,0)==sparc_acx::Submit::ok,"prefill");
+  need(c.state.run(0),"run");
+  if(preroll==2)need(c.state.submit(1,false,0)==sparc_acx::Submit::ok,"spatial first live submission");
+  fakeNow=c.state.due;
+  Tick(&timer);need(copied&&notified&&pollReuses==0&&!locked,"ownership order");
+  need(c.state.running==!failure,"notification error did not stop stream");
+ }
+ {
+  StreamContext c;current=&c;TimerContext timer{&c};copied=notified=false;pollReuses=0;notifyResult=0;
+  expectedValid=false;expectedIndex=45;observedMissing=false;
+  c.pages[0]=c.storage+4;c.pages[1]=c.storage;
+  for(unsigned i=0;i<8;++i)c.storage[i]=UCHAR(i+1);
+  need(c.state.configure(4,4,48000,4800000),"missing configure");c.state.started=true;c.state.count=45;
+  need(c.state.run(0),"missing run");fakeNow=c.state.due;Tick(&timer);
+  need(observedMissing&&copied&&notified&&!locked&&pollReuses==0&&c.state.underruns==1,"missing snapshot order and loss preserved");
+ }
+ std::cout<<"PASS: actual Tick retains packet through copy before poll visibility/event notification; notify failure stops.\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

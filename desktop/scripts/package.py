@@ -86,7 +86,45 @@ def check(program):
             print(mode, "PASS", len(frames), "hardwareConnected=false")
 
 
-def package(program, juce, revision, output):
+def signed_driver(folder, signtool):
+    """Only the exact verified bytes may enter the application archive."""
+    require(signtool and signtool.is_absolute() and signtool.is_file()
+            and signtool.name.lower() == "signtool.exe", "Supply the Windows SDK SignTool path")
+    payload = {}
+    for suffix in ("inf", "sys", "cat"):
+        name = "SPARCACX." + suffix
+        payload[name] = (folder / name).read_bytes()
+        require(payload[name], "Empty driver component: " + name)
+    require(payload["SPARCACX.inf"] == (desktop / "driver/src/acx/SPARCACX.inf").read_bytes(),
+            "Driver INF differs from the reviewed revision")
+    with tempfile.TemporaryDirectory() as temp:
+        stage = Path(temp)
+        for name, data in payload.items():
+            (stage / name).write_bytes(data)
+        catalog = stage / "SPARCACX.cat"
+        # Both kernel policy and the Microsoft hardware publisher are required.
+        # A locally trusted test certificate alone must never qualify.
+        for suffix in ("sys", "inf"):
+            subprocess.run([signtool, "verify", "/kp", "/c", catalog,
+                            stage / ("SPARCACX." + suffix)], check=True, timeout=90)
+        verify = r"""
+$ErrorActionPreference = 'Stop'
+$s = Get-AuthenticodeSignature -LiteralPath $env:SPARC_DRIVER_CATALOG
+if ($s.Status -ne 'Valid' -or
+    $s.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Windows Hardware Compatibility Publisher' -or
+    $s.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { exit 1 }
+"""
+        import os
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", verify],
+                       env=dict(os.environ, SPARC_DRIVER_CATALOG=str(catalog)), check=True, timeout=90)
+    payload["LICENSE.Microsoft"] = (desktop / "driver/src/acx/LICENSE.Microsoft").read_bytes()
+    payload["README.md"] = (desktop / "driver/README.md").read_bytes().replace(
+        b"](src/acx/LICENSE.Microsoft)", b"](LICENSE.Microsoft)")
+    return {"Virtual AVR/" + name: data for name, data in payload.items()}
+
+
+def package(program, juce, revision, output, driver=None, signtool=None):
     require(re.fullmatch("[0-9a-f]{40}", revision), "Specify the full corresponding source revision")
     require(program.name == exe and output.suffix == ".zip", "Expected SPARC DSP.exe and a .zip")
     files = {name: (root / name).read_bytes() for name in ("NOTICE", "LICENSE", "THIRD_PARTY_NOTICES.md")}
@@ -96,6 +134,10 @@ def package(program, juce, revision, output):
         files[key] = (root / key).read_bytes()
     files["THIRD_PARTY_NOTICES.md"] = files["THIRD_PARTY_NOTICES.md"].replace(
         b"](desktop/", f"]({url}/blob/{revision}/desktop/".encode())
+    if driver is not None:
+        files.update(signed_driver(driver, signtool))
+    else:
+        require(signtool is None, "--signtool requires --signed-avr")
     files.update(notices(juce))
     files[exe] = program.read_bytes()
     files[sofa] = (desktop / sofa).read_bytes()
@@ -131,5 +173,8 @@ if __name__ == "__main__":
     parser.add_argument("juce", type=Path)
     parser.add_argument("revision")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--signed-avr", type=Path, help="Microsoft-signed SPARCACX directory")
+    parser.add_argument("--signtool", type=Path, help="Absolute Windows SDK signtool.exe path")
     args = parser.parse_args()
-    package(args.program.resolve(), args.juce, args.revision, args.output.resolve())
+    package(args.program.resolve(), args.juce, args.revision, args.output.resolve(),
+            args.signed_avr, args.signtool)
