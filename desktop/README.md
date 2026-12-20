@@ -1,0 +1,54 @@
+# SPARC DSP for Windows
+
+Build from the **complete repository**. This directory contains the desktop application, real-time engine, device and project UI, measurement window and Virtual AVR client. The app shares the MAT parser with the portable library in the parent directory. The Virtual AVR endpoint and its driver are external prerequisites for that input only.
+
+## Build
+
+Use Windows x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory.
+
+```powershell
+$env:JUCE_DIR = (Resolve-Path '..\..\JUCE').Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-sparc.ps1 -Config Release -Flavor Public -CpuLimitPercent 50 -ParallelJobs 4 -Target sparc_public_check
+ctest --test-dir build -C Release --output-on-failure
+$exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
+& $exe
+```
+
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
+
+## Stereo XTC
+
+In the playback workspace, choose XTC. Load a 48 kHz four-channel BRIR (FLL, FLR, FRL, FRR) or use Shared Dummy Head. New designs default to fixed relative regularization (0.01). The public inverse solves each frequency bin against the direct paths and limits the impulse to 3840 taps before common low-pass processing. Basic RACE fits the two cross paths over 200–3000 Hz. Manual RACE accepts per-path attenuation and delay. These are independent implementations. Coefficients can differ from other solvers.
+
+Each point uses one response. A lateral tracking bank uses five points with a common gain reference and delay. Headphone audition uses the virtual FL/FR pair and can update with listener pose. A yaw sweep alone is not a lateral bank. Begin at low volume and compare with bypass. Exported 4096-tap WAVs use source-first order, including the delay. FDRP, research generators, multi-position optimization and multichannel inverses are unavailable. Unsupported designs require an explicit selection. Hardware, listening and tracking latency still require testing.
+
+## Low-band MIMO
+
+The app build and archive include the schema and worker source. To enable design, use 64-bit Python 3.12 with venv and pip. From the folder containing SPARC DSP.exe run `python -I mimo/setup.py`. This downloads NumPy into an app-local virtual environment on first use. Keep the base interpreter installed. Build a new environment after moving the app. No Python environment is needed for normal playback or XTC.
+
+For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests.
+
+## Installer and optional features
+
+See the [per-user setup guide](installer/README.md). The optional webcam component downloads OpenSeeFace v1.20.4 and two DirectShow fixes from the [upstream release](https://github.com/emilianavt/OpenSeeFace/releases/tag/v1.20.4) on request. Source checksums and 129 unpacked file hashes are pinned. The runtime stays under `%LOCALAPPDATA%/SPARC DSP/Open/HeadTracking`. The installer and settings use the same implementation. Installing the tracker never starts a camera. A damaged copy is retained under an unverified name during repair.
+
+Update checks run only on request. The app reads public release metadata from GitHub, including prereleases, and opens the project's release page in the browser on a separate click. Pass `--release-tag TAG` to package.py only when building a corresponding release. Untagged builds cannot establish update order. The optional developer test `build/Release/desktop_receiver_test.exe --check-online` checks the release feed and downloads the pinned tracker to a temporary folder without running it.
+
+## Release check
+
+Run the portable library tests from the repository root as well. Build from the intended source revision. In the desktop directory, use Python 3.8 or newer on Windows to package a clean checkout.
+
+```powershell
+python scripts/package.py $exe $env:JUCE_DIR (git rev-parse HEAD) build/SPARC-DSP-Windows-x64.zip
+```
+
+The script checks the extracted executable in processor and measurement modes, renders actual components offscreen with hardware disconnected and checks each required route. It includes source locations, notices and checksums. It cannot confirm actual audio, hardware, native layout, object directions or perceived latency. Report those separately.
+
+For device testing start at low volume, select separate loopback and output devices and check input meters, routing and spatial output. With a compatible SPARC Virtual AVR, verify MAT starts muted, enable it for this session, check the bed and moving objects, then disable it and check for stale output. Report the input format, driver version, device configuration and observed channel positions. Never attach protected content or private recordings.
+
+## Virtual AVR
+
+See [driver build and release checks](driver/README.md). The driver and the named access service must already be working for normal user playback. Packaging a signed driver is optional and does not install or register a device.
+
+
+For an isolated test PC, first build the driver. Use `--test-avr --signtool <SDK path> --inf2cat <WDK path>` with an output name ending in `-AVR-Test.zip` and package that archive with the installer script. This creates a fresh short-lived test certificate, signs the driver and its catalog, and discards the signing key. The test package is incompatible with `--signed-avr`. It does not install certificates, register devices, install the access service or reboot. Read [the testing and recovery guide](driver/TESTING.ko.md) before changing a test machine. Leave the normal Windows configuration intact for regular playback.

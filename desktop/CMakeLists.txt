@@ -1,0 +1,141 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(SPARCDSP VERSION 0.7.11 LANGUAGES C CXX)
+
+set(SPARC_VERSION_SUFFIX "" CACHE STRING "Pre-release suffix appended to the numeric project version")
+if (SPARC_VERSION_SUFFIX STREQUAL "")
+    set(SPARC_VERSION_STRING "${PROJECT_VERSION}")
+else()
+    set(SPARC_VERSION_STRING "${PROJECT_VERSION}-${SPARC_VERSION_SUFFIX}")
+endif()
+
+# Smoke executables are regular targets so they can also be run directly during
+# focused debugging. Register them with CTest as well, keeping their working
+# directory at the repository root because several use built-in local fixtures.
+include(CTest)
+
+function(xtc_register_smoke_test target_name)
+    if (BUILD_TESTING)
+        add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>)
+        set_tests_properties(${target_name} PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            # Concurrency regressions must fail instead of holding validation forever.
+            TIMEOUT 180
+            LABELS "smoke"
+        )
+    endif()
+endfunction()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if (MSVC)
+    add_compile_options(/utf-8)
+endif()
+
+option(SPARC_PUBLIC_RELEASE "Build the public SPARC DSP product surface" ON)
+option(SPARC_ENABLE_ASIO "Compile Steinberg ASIO support into SPARC DSP" OFF)
+# Kept only for existing release-script safety checks. No private implementation
+# is built; a stale ON cache must not silently pass the release guard.
+option(XTC_ENABLE_PRIVATE_STATIC "Retired setting; must remain OFF" OFF)
+if (XTC_ENABLE_PRIVATE_STATIC)
+    message(FATAL_ERROR "Private Static has been removed. Set XTC_ENABLE_PRIVATE_STATIC=OFF.")
+endif()
+set(SPARC_REQUIRED_JUCE_VERSION "8.0.12")
+
+if (SPARC_PUBLIC_RELEASE AND SPARC_ENABLE_ASIO)
+    message(FATAL_ERROR
+        "A public release cannot include ASIO support. "
+        "Configure a developer build with SPARC_PUBLIC_RELEASE=OFF instead."
+    )
+endif()
+
+message(STATUS "SPARC DSP version: ${SPARC_VERSION_STRING}")
+message(STATUS "SPARC public release: ${SPARC_PUBLIC_RELEASE}")
+message(STATUS "ASIO support: ${SPARC_ENABLE_ASIO}")
+
+set(_sparc_default_juce_dir "")
+if (DEFINED ENV{JUCE_DIR} AND NOT "$ENV{JUCE_DIR}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{JUCE_DIR}" _sparc_default_juce_dir)
+elseif (EXISTS "${CMAKE_SOURCE_DIR}/third_party/JUCE/CMakeLists.txt")
+    set(_sparc_default_juce_dir "${CMAKE_SOURCE_DIR}/third_party/JUCE")
+endif()
+set(JUCE_DIR "${_sparc_default_juce_dir}" CACHE PATH "Path to the JUCE root or JUCE CMake package")
+unset(_sparc_default_juce_dir)
+
+if (JUCE_DIR AND EXISTS "${JUCE_DIR}/CMakeLists.txt")
+    file(STRINGS "${JUCE_DIR}/CMakeLists.txt" _sparc_juce_project_line
+        REGEX "^[ \t]*project\\(JUCE[ \t]+VERSION[ \t]+[0-9]+\\.[0-9]+\\.[0-9]+")
+    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" SPARC_JUCE_VERSION "${_sparc_juce_project_line}")
+    unset(_sparc_juce_project_line)
+    if (NOT SPARC_JUCE_VERSION STREQUAL SPARC_REQUIRED_JUCE_VERSION)
+        message(FATAL_ERROR
+            "SPARC DSP requires JUCE ${SPARC_REQUIRED_JUCE_VERSION}; "
+            "JUCE_DIR provides '${SPARC_JUCE_VERSION}'."
+        )
+    endif()
+    add_subdirectory("${JUCE_DIR}" JUCE)
+elseif (JUCE_DIR)
+    list(APPEND CMAKE_PREFIX_PATH "${JUCE_DIR}")
+    find_package(JUCE ${SPARC_REQUIRED_JUCE_VERSION} EXACT CONFIG REQUIRED)
+    set(SPARC_JUCE_VERSION "${JUCE_VERSION}")
+else()
+    find_package(JUCE ${SPARC_REQUIRED_JUCE_VERSION} EXACT CONFIG QUIET)
+    if (NOT JUCE_FOUND)
+        message(FATAL_ERROR
+            "JUCE ${SPARC_REQUIRED_JUCE_VERSION} was not found. Set the JUCE_DIR "
+            "environment variable, pass -DJUCE_DIR=<path>, or vendor JUCE under "
+            "third_party/JUCE."
+        )
+    endif()
+    set(SPARC_JUCE_VERSION "${JUCE_VERSION}")
+endif()
+
+set(SPARC_JUCE_VERSION "${SPARC_JUCE_VERSION}" CACHE INTERNAL "JUCE version verified for this build" FORCE)
+message(STATUS "JUCE version: ${SPARC_JUCE_VERSION}")
+
+if(NOT WIN32 OR NOT SPARC_PUBLIC_RELEASE)
+    message(FATAL_ERROR "This target is the Windows public application.")
+endif()
+set(XTC_COMMON_JUCE_LIBS
+    juce::juce_audio_basics
+    juce::juce_audio_devices
+    juce::juce_audio_formats
+    juce::juce_audio_utils
+    juce::juce_dsp
+    juce::juce_events
+    juce::juce_gui_basics
+    juce::juce_gui_extra
+    juce::juce_cryptography
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags
+)
+
+function(xtc_apply_common_definitions target_name)
+    target_compile_definitions(${target_name}
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_PLUGINHOST_VST3=1
+            JUCE_ASIO=$<IF:$<BOOL:${SPARC_ENABLE_ASIO}>,1,0>
+            JUCE_STRICT_REFCOUNTEDPOINTER=1
+            SPARC_DSP_VERSION_STRING="${SPARC_VERSION_STRING}"
+            SPARC_PUBLIC_RELEASE=$<IF:$<BOOL:${SPARC_PUBLIC_RELEASE}>,1,0>
+    )
+endfunction()
+
+add_subdirectory(src/core)
+add_subdirectory(apps/processor/Audio/VirtualAvr)
+add_subdirectory(apps/processor)
+
+if(BUILD_TESTING)
+    add_executable(desktop_receiver_test tests/ReceiverTest.cpp tests/RenderTest.cpp tests/XtcTest.cpp tests/TrackerInstallTest.cpp)
+    target_link_libraries(desktop_receiver_test PRIVATE sparc_virtual_avr sparc_spatial_runtime)
+    xtc_apply_common_definitions(desktop_receiver_test)
+    target_include_directories(desktop_receiver_test PRIVATE ../src/core ../tests)
+    add_test(NAME desktop_receiver COMMAND desktop_receiver_test)
+    add_test(NAME desktop_tracker_install COMMAND desktop_receiver_test --tracker)
+    add_test(NAME desktop_xtc COMMAND desktop_receiver_test --xtc)
+    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test)
+endif()

@@ -1,0 +1,12 @@
+.OPTION EXPLICIT
+.Set CabinetNameTemplate=SPARCACX.cab
+.Set DiskDirectoryTemplate=.
+.Set Cabinet=on
+.Set Compress=on
+.Set CompressionType=MSZIP
+.Set MaxDiskSize=0
+.Set DestinationDir=SPARCACX
+"..\unsigned\SPARCACX.inf" SPARCACX.inf
+"..\unsigned\SPARCACX.sys" SPARCACX.sys
+"..\unsigned\SPARCACX.cat" SPARCACX.cat
+"..\driver\SPARCACX.pdb" SPARCACX.pdb

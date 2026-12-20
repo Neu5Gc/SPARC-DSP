@@ -1,0 +1,45 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "vs2026",
+      "displayName": "Visual Studio 2026 x64",
+      "description": "Main SPARC DSP build tree. Keep this as the single build preset to avoid mixed CMake generators.",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "SPARC_ENABLE_ASIO": "OFF",
+        "SPARC_PUBLIC_RELEASE": "ON",
+        "XTC_ENABLE_PRIVATE_STATIC": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "displayName": "Build SPARC DSP Release",
+      "configurePreset": "vs2026",
+      "configuration": "Release",
+      "targets": [
+        "SPARCDSP"
+      ],
+      "jobs": 1
+    },
+    {
+      "name": "debug",
+      "displayName": "Build SPARC DSP Debug",
+      "configurePreset": "vs2026",
+      "configuration": "Debug",
+      "targets": [
+        "SPARCDSP"
+      ],
+      "jobs": 1
+    }
+  ]
+}

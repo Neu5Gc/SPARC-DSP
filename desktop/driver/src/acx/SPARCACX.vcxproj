@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{FB32C947-F394-4494-BB53-8F407FDE44DF}</ProjectGuid>
+    <Configuration>Release</Configuration><Platform>x64</Platform>
+    <WindowsTargetPlatformVersion>10.0.28000.0</WindowsTargetPlatformVersion>
+    <SparcKitRoot Condition="'$(SparcKitRoot)'==''">$(MSBuildThisFileDirectory)..\..\packages</SparcKitRoot>
+    <Wdk>$(SparcKitRoot)\Microsoft.Windows.WDK.x64.10.0.28000.2526\c</Wdk>
+    <Sdk>$(SparcKitRoot)\Microsoft.Windows.SDK.CPP.10.0.28000.1721\c</Sdk>
+  </PropertyGroup>
+  <Import Project="$(SparcKitRoot)\Microsoft.Windows.WDK.x64.10.0.28000.2526\build\native\Microsoft.Windows.WDK.x64.props" />
+  <Import Project="$(SparcKitRoot)\Microsoft.Windows.SDK.CPP.x64.10.0.28000.1721\build\native\Microsoft.Windows.SDK.cpp.x64.props" />
+  <Import Project="$(SparcKitRoot)\Microsoft.Windows.SDK.CPP.10.0.28000.1721\build\native\Microsoft.Windows.SDK.cpp.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType><DriverType>KMDF</DriverType>
+    <DriverTargetPlatform>Desktop</DriverTargetPlatform><TargetVersion>Windows10</TargetVersion>
+    <PlatformToolset>v145</PlatformToolset><UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>SPARCACX</TargetName>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\..\build\virtual-avr\driver\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\..\..\build\virtual-avr\obj\</IntDir>
+    <TargetExt>.sys</TargetExt><GenerateManifest>false</GenerateManifest>
+    <SignMode>Off</SignMode><EnableInf2cat>false</EnableInf2cat>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard><WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError><DisableSpecificWarnings>4595;4127;4324</DisableSpecificWarnings>
+      <PreprocessorDefinitions>ACX_VERSION_MAJOR=1;ACX_VERSION_MINOR=1;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=31;_WIN32;_WIN64;_AMD64_;AMD64;WINVER=0x0A00;_WIN32_WINNT=0x0A00;NTDDI_VERSION=0x0A00000C;DBG=0;DEPRECATE_DDK_FUNCTIONS=1;UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(Wdk)\Include\10.0.28000.0\km;$(Wdk)\Include\10.0.28000.0\km\crt;$(Wdk)\Include\wdf\kmdf\1.31;$(Sdk)\Include\10.0.28000.0\shared;$(MSBuildThisFileDirectory);$(Wdk)\Include\10.0.28000.0\km\acx\km\1.1;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo><BufferSecurityCheck>true</BufferSecurityCheck>
+      <AdditionalOptions>/kernel /Zl %(AdditionalOptions)</AdditionalOptions>
+      <Optimization>MaxSpeed</Optimization>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>ntoskrnl.lib;hal.lib;wmilib.lib;BufferOverflowFastFailK.lib;acxstub.lib;wpprecorder.lib;libcntpr.lib;wdmsec.lib;WdfLdr.lib;WdfDriverEntry.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(Wdk)\Lib\10.0.28000.0\km\x64;$(Wdk)\Lib\wdf\kmdf\x64\1.31;$(Wdk)\Lib\10.0.28000.0\km\x64\acx\km\1.1</AdditionalLibraryDirectories>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries><EntryPointSymbol>FxDriverEntry</EntryPointSymbol>
+      <SubSystem>Native</SubSystem><GenerateManifest>false</GenerateManifest>
+      <AdditionalOptions>/DRIVER /PDBALTPATH:%25_PDB%25 /INTEGRITYCHECK /SECTION:INIT,d %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="driver.cpp" />
+    <ClCompile Include="capture.cpp" />
+    <None Include="SPARCACX.inf" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -1,0 +1,101 @@
+// Compile the production write/protect/read paths with a deterministic DDI shim.
+// These tests exercise race gates; they do not establish Windows ACL enforcement.
+#include "trace.h"
+#include "transition.h"
+#include <memory>
+#include <vector>
+#include <stdexcept>
+#include <iostream>
+#include <cstring>
+using LONG=long;using LONG64=long long;using ULONG=unsigned long;
+using ULONGLONG=unsigned long long;using KIRQL=int;using NTSTATUS=long;
+constexpr NTSTATUS STATUS_SUCCESS=0,STATUS_INVALID_PARAMETER=-1,STATUS_INVALID_DEVICE_REQUEST=-2,
+ STATUS_BUFFER_TOO_SMALL=-3,STATUS_ACCESS_DENIED=-4,STATUS_DEVICE_NOT_READY=-5,STATUS_NO_MORE_ENTRIES=-6;
+constexpr int DISPATCH_LEVEL=2;
+#define NT_SUCCESS(s) ((s)>=0)
+void need(bool v,const char* why){if(!v)throw std::runtime_error(why);}
+#define NT_ASSERT(v) need(v,"production assertion")
+struct Core {
+ bool protectedSeen=false;
+ struct Queue {const SparcPacket* front(){return nullptr;}void consume(){}} queue;
+ void protect(const void*){protectedSeen=true;}
+ SparcStatus status(){return {};}
+};
+struct CaptureState {
+ LONG protectedLatch=0,online=1;LONG64 transitionMissed=0,traceMissed=0;
+ int traceLock=0,reader=0;AcxTraceBuffer trace;AcxTransitionBuffer transition;Core core;
+};
+CaptureState* target=nullptr;
+bool tryBusy=false,latchAfterAcquire=false,latchAfterCopy=false,traceLocked=false;
+LONG ReadAtomic(LONG* p){return *p;}
+LONG InterlockedExchange(LONG* p,LONG v){const auto old=*p;*p=v;return old;}
+LONG64 InterlockedIncrement64(LONG64* p){return ++*p;}
+LONG64 InterlockedCompareExchange64(LONG64* p,LONG64 exchange,LONG64 expected){auto old=*p;if(old==expected)*p=exchange;return old;}
+struct LARGE_INTEGER {long long QuadPart;};
+LARGE_INTEGER KeQueryPerformanceCounter(void*){return {999};}
+int KeGetCurrentIrql(){return DISPATCH_LEVEL;}
+bool KeTryToAcquireSpinLockAtDpcLevel(int*){
+ if(tryBusy)return false;need(!traceLocked,"recursive trace gate");traceLocked=true;
+ if(latchAfterAcquire)target->protectedLatch=1;return true;
+}
+void KeAcquireSpinLock(int*,KIRQL* old){need(!traceLocked,"recursive read gate");traceLocked=true;*old=0;}
+void KeReleaseSpinLock(int*,KIRQL){traceLocked=false;}
+void KeReleaseSpinLockFromDpcLevel(int*){traceLocked=false;}
+void ExAcquireFastMutex(int*){}
+void ExReleaseFastMutex(int*){}
+struct Gates {explicit Gates(CaptureState*){}};
+void Collect(CaptureState*){}
+void RtlCopyMemory(void* dst,const void* src,size_t n){std::memcpy(dst,src,n);if(latchAfterCopy)target->protectedLatch=1;}
+void RtlZeroMemory(void* dst,size_t n){std::memset(dst,0,n);}
+struct Request {std::vector<unsigned char> bytes;NTSTATUS status=123;size_t used=0;explicit Request(size_t n):bytes(n,0xa5){}};
+using WDFREQUEST=Request*;using WDFQUEUE=CaptureState*;
+struct ChildContext{CaptureState* state;};
+ChildContext child;
+ChildContext* ChildCtx(CaptureState* p){child.state=p;return &child;}
+CaptureState* WdfIoQueueGetDevice(WDFQUEUE q){return q;}
+void WdfRequestComplete(WDFREQUEST r,NTSTATUS s){r->status=s;r->used=0;}
+void WdfRequestCompleteWithInformation(WDFREQUEST r,NTSTATUS s,size_t n){r->status=s;r->used=n;}
+NTSTATUS WdfRequestRetrieveOutputBuffer(WDFREQUEST r,size_t n,void** p,void*){
+ if(r->bytes.size()<n)return STATUS_BUFFER_TOO_SMALL;*p=r->bytes.data();return STATUS_SUCCESS;
+}
+@TRANSITION_WRITE@
+@TRANSITION_PROTECT@
+@TRANSITION_READ@
+int main(){try{
+ auto s=std::make_unique<CaptureState>();target=s.get();auto epoch=s->trace.reset();s->transition.reset(epoch);
+ unsigned char left[64],right[64];std::memset(left,0x12,sizeof(left));std::memset(right,0x34,sizeof(right));
+ AcxTransitionMetadata m{};m.event=AcxTransitionMissing;m.packet_bytes=64;m.frequency=10000000;m.period=100000;
+ // If either protection check fires, no raw observation is stored.
+ s->protectedLatch=1;CaptureTransition(s.get(),epoch,m,left,right);need(!s->transition.snapshot.first_missing,"protected write");
+ s->protectedLatch=0;latchAfterAcquire=true;CaptureTransition(s.get(),epoch,m,left,right);
+ need(!s->transition.snapshot.first_missing&&!traceLocked,"write race bypassed protection");
+ latchAfterAcquire=false;s->protectedLatch=0;tryBusy=true;CaptureTransition(s.get(),epoch,m,left,right);
+ need(s->transitionMissed==1&&!s->transition.snapshot.first_missing,"producer blocked instead of counting contention");
+ tryBusy=false;CaptureTransition(s.get(),epoch,m,left,right);need(s->transition.snapshot.first_missing==1,"forensic write missing");
+ Request good(sizeof(AcxTransitionSnapshot));ChildControl(s.get(),&good,good.bytes.size(),0,SPARC_ACX_IOCTL_TRANSITION);
+ need(good.status==0&&good.used==sizeof(AcxTransitionSnapshot),"unprotected read");
+ auto output=std::make_unique<AcxTransitionSnapshot>();std::memcpy(output.get(),good.bytes.data(),sizeof(*output));
+ need(AcxTransitionValid(*output)&&output->contentions==1&&output->records[2].metadata.end_qpc==999&&output->records[2].slots[1][63]==0x34,"wrong data or loss metadata");
+ Request raced(sizeof(AcxTransitionSnapshot));latchAfterCopy=true;
+ ChildControl(s.get(),&raced,raced.bytes.size(),0,SPARC_ACX_IOCTL_TRANSITION);latchAfterCopy=false;
+ need(raced.status==STATUS_ACCESS_DENIED&&raced.used==0,"read race did not fail closed");
+ for(auto byte:raced.bytes)need(byte==0,"protected bytes survived already-started copy");
+ CaptureProtect(s.get(),nullptr);
+ need(s->core.protectedSeen&&s->protectedLatch==1&&!s->transition.snapshot.first_missing&&s->transition.snapshot.epoch==epoch+1,"protection purge/epoch");
+ need(s->transition.snapshot.records[2].slots[0][0]==0&&s->transition.snapshot.records[2].slots[1][63]==0,"forensic payload retained after protection");
+ Request denied(sizeof(AcxTransitionSnapshot));ChildControl(s.get(),&denied,denied.bytes.size(),0,SPARC_ACX_IOCTL_TRANSITION);
+ need(denied.status==STATUS_ACCESS_DENIED&&denied.used==0,"protected read allowed");
+ s->protectedLatch=0;CaptureTransition(s.get(),epoch,m,left,right);need(!s->transition.snapshot.first_missing,"stale stream after purge");
+ Request small(sizeof(AcxTransitionSnapshot)-1);ChildControl(s.get(),&small,small.bytes.size(),0,SPARC_ACX_IOCTL_TRANSITION);
+ need(small.status==STATUS_BUFFER_TOO_SMALL,"short output accepted");
+ ChildControl(s.get(),&good,good.bytes.size(),1,SPARC_ACX_IOCTL_TRANSITION);need(good.status==STATUS_INVALID_PARAMETER,"unexpected input accepted");
+ ChildControl(s.get(),&good,good.bytes.size(),0,0xffffffffu);need(good.status==STATUS_INVALID_DEVICE_REQUEST,"unknown IOCTL accepted");
+ Request old(sizeof(AcxTraceSnapshot));ChildControl(s.get(),&old,old.bytes.size(),0,SPARC_ACX_IOCTL_TRACE);
+ need(old.status==0&&old.used==sizeof(AcxTraceSnapshot),"existing trace ABI changed");
+ for(auto op:{SPARC_ACX_IOCTL_TRANSITION,SPARC_ACX_IOCTL_TRACE}){
+  Request blocked(sizeof(AcxTransitionSnapshot));
+  PlaybackControl(s.get(),&blocked,blocked.bytes.size(),0,op);
+  need(blocked.status==STATUS_INVALID_DEVICE_REQUEST&&blocked.used==0,"Playback exposed diagnostic capture");
+ }
+ std::cout<<"PASS production forensic write/read protection races, purge, stale epoch, contention and old trace ABI\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
