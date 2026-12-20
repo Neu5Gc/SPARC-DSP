@@ -1,5 +1,6 @@
 #include "Persistence/UxLabProfile.h"
 #include "HeadTrackingPreferencesComponent.h"
+#include "HeadTracking/PackagedTrackingRuntime.h"
 
 #include "HeadTracking/HeadTrackingService.h"
 #include "Persistence/AppStateStore.h"
@@ -28,14 +29,14 @@ juce::String deviceFacingError (const juce::String& message, bool legacyExternal
     {
         return legacyExternalTracker
             ? juce::String::fromUTF8("저장된 외부 추적기를 사용할 수 없습니다. 기존 설정은 유지했습니다.")
-            : juce::String::fromUTF8("내장 카메라 추적을 사용할 수 없습니다. SPARC DSP 전체 폴더를 다시 풀고 HeadTracking 폴더를 앱 옆에 두세요.");
+            : juce::String::fromUTF8("내장 카메라 추적을 사용할 수 없습니다. 설정에서 트래커를 다시 설치하세요.");
     }
     if (message.containsIgnoreCase ("OpenSeeFace model directory")
         || message.containsIgnoreCase ("OpenSeeFace model file"))
     {
         return legacyExternalTracker
             ? juce::String::fromUTF8("저장된 외부 추적기의 모델이 없습니다. 기존 설정은 유지했습니다.")
-            : juce::String::fromUTF8("카메라 추적 모델이 없습니다. SPARC DSP 전체 폴더를 다시 풀고 HeadTracking 폴더를 앱 옆에 두세요.");
+            : juce::String::fromUTF8("카메라 추적 모델이 없습니다. 설정에서 트래커를 다시 설치하세요.");
     }
     return message;
 }
@@ -81,11 +82,11 @@ public:
     CameraEnumerationJob (
                           juce::Component::SafePointer<HeadTrackingPreferencesComponent> ownerToUse,
                           int generationToUse,
-                          juce::String helperOverrideToUse)
+                          juce::String helperOverrideToUse, std::shared_ptr<std::atomic<bool>> cancellation)
         : juce::ThreadPoolJob ("head-tracking-camera-enumeration"),
           owner (std::move (ownerToUse)),
           generation (generationToUse),
-          helperOverride (std::move (helperOverrideToUse))
+          helperOverride (std::move (helperOverrideToUse)), cancel (std::move (cancellation))
     {
     }
 
@@ -94,6 +95,34 @@ public:
         if (shouldExit())
             return jobHasFinished;
 
+        if (cancel)
+        {
+            const auto stopped = [this] { return shouldExit() || cancel->load(); };
+            int last = -1;
+            const auto progress = [this, &last] (int percent)
+            {
+                if (last == percent) return;
+                last = percent;
+                juce::MessageManager::callAsync ([safe = owner, id = generation, percent]
+                {
+                    if (safe == nullptr || id != safe->cameraEnumerationGeneration || !safe->installing) return;
+                    safe->setStatus (percent >= 100 ? juce::String::fromUTF8 ("설치 완료 · 카메라 검색 중")
+                        : juce::String::fromUTF8 (percent < 85 ? "트래커 다운로드 " : "압축 해제 및 검증 ")
+                            + juce::String (percent) + "%", false);
+                });
+            };
+            const auto installed = head_tracking::installer::install (
+                head_tracking::trackingRuntimeRoot(), stopped, progress);
+            if (installed.failed())
+            {
+                juce::MessageManager::callAsync ([safe = owner, id = generation, message = installed.getErrorMessage()]
+                {
+                    if (safe != nullptr) safe->finishCameraEnumerationFromWorker (id, {}, "install:" + message);
+                });
+                return jobHasFinished;
+            }
+        }
+        if (shouldExit()) return jobHasFinished;
         auto result = head_tracking::HeadTrackingService::listManagedWebcamCameras (
             helperOverride, cameraEnumerationTimeoutMs);
         if (shouldExit())
@@ -123,6 +152,7 @@ private:
     juce::Component::SafePointer<HeadTrackingPreferencesComponent> owner;
     int generation = 0;
     juce::String helperOverride;
+    std::shared_ptr<std::atomic<bool>> cancel;
 };
 
 class HeadTrackingPreferencesComponent::ConfigApplyJob final
@@ -267,7 +297,7 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     qualityBox.setSelectedId (comboFromQuality (quality), juce::dontSendNotification);
     persistedCameraName = persisted.headTrackingWebcamCameraName;
     persistedCameraIndex = persisted.headTrackingWebcamCameraIndex;
-    // Product builds always resolve their private helper relative to this executable.
+    // Resolve the verified per-user runtime for this release.
     // A saved absolute path into an older release must not redirect the new build.
     helperExecutableOverride.clear();
 
@@ -277,6 +307,7 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
         rebuildCameraChoices();
         updateSourceControls (true);
     };
+    enabledToggle.onClick = [this] { updateSourceControls (false); };
     cameraBox.onChange = [this]
     {
         const auto choiceIndex = cameraBox.getSelectedId() - 1;
@@ -289,7 +320,17 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
         }
     };
     qualityBox.onChange = [this] { updateHelperStatus(); };
-    refreshCamerasButton.onClick = [this] { beginCameraEnumeration(); };
+    refreshCamerasButton.onClick = [this]
+    {
+        if (installing && cancelInstall)
+        {
+            cancelInstall->store (true);
+            refreshCamerasButton.setEnabled (false);
+            setStatus (juce::String::fromUTF8 ("설치를 취소하고 있습니다."), false);
+            return;
+        }
+        beginCameraEnumeration (trackerMissing);
+    };
     applyButton.onClick = [this] { applySettings(); };
 
     for (auto* combo : { &sourceBox, &cameraBox, &qualityBox })
@@ -304,9 +345,10 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     helperStatus.setColour (juce::Label::textColourId,
                             ui::mutedTextColour());
 
+    trackerMissing = !head_tracking::ManagedOpenSeeFaceSource::resolveInstallation().executable.existsAsFile();
     updateHelperStatus();
     updateSourceControls (false);
-    setStatus (juce::String::fromUTF8("저장된 웹캠 설정"), false);
+    setStatus (juce::String::fromUTF8("웹캠 설정"), false);
 }
 
 HeadTrackingPreferencesComponent::~HeadTrackingPreferencesComponent()
@@ -484,11 +526,15 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
     sourceBox.setEnabled (! configApplyBusy);
     portEditor.setEnabled (! configApplyBusy);
     cameraBox.setEnabled (! controlBusy && ! cameraChoices.empty());
-    refreshCamerasButton.setEnabled (! controlBusy);
+    refreshCamerasButton.setButtonText (juce::String::fromUTF8 (installing ? "설치 취소"
+        : trackerMissing ? "트래커 설치" : "새로 고침"));
+    refreshCamerasButton.setEnabled ((! controlBusy || installing) && !ux_lab::isReviewMode());
+    cameraBox.setTextWhenNothingSelected (juce::String::fromUTF8 (trackerMissing ? "설치 후 자동 검색"
+        : cameraChoices.empty() ? "발견된 카메라 없음" : "카메라 선택"));
     qualityBox.setEnabled (! configApplyBusy);
     targetFpsEditor.setEnabled (! configApplyBusy);
     staleTimeoutEditor.setEnabled (! configApplyBusy);
-    applyButton.setEnabled (! controlBusy);
+    applyButton.setEnabled (! controlBusy && (!trackerMissing || !enabledToggle.getToggleState()));
 
     if (webcam && isShowing() && ! controlBusy && ! cameraEnumerationAttempted)
         beginCameraEnumeration();
@@ -498,23 +544,31 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
         preferredHeightChangedCallback();
 }
 
-void HeadTrackingPreferencesComponent::beginCameraEnumeration()
+void HeadTrackingPreferencesComponent::beginCameraEnumeration (bool installRequested)
 {
     if (ux_lab::isReviewMode()) {setStatus(ux_lab::disconnectedReason(),false);return;}
     if (! isWebcamSourceSelected() || ! isShowing()
         || cameraEnumerationBusy || configApplyBusy)
         return;
 
+    if (trackerMissing && !installRequested)
+    {
+        cameraEnumerationAttempted = true;
+        setStatus (juce::String::fromUTF8 ("먼저 트래커를 설치하세요. 설치 후 카메라 목록이 열립니다."), false);
+        return;
+    }
+    installing = installRequested;
+    cancelInstall = installing ? std::make_shared<std::atomic<bool>> (false) : nullptr;
     cameraEnumerationBusy = true;
     cameraExplicitlySelected = false;
     cameraEnumerationAttempted = true;
     const auto generation = ++cameraEnumerationGeneration;
-    setStatus (juce::String::fromUTF8("로컬 카메라 검색 중..."), false);
+    setStatus (juce::String::fromUTF8(installing ? "OpenSeeFace 다운로드 준비 중" : "카메라 검색 중"), false);
     updateSourceControls (false);
     controlPool.addJob (
         new CameraEnumerationJob (
             juce::Component::SafePointer<HeadTrackingPreferencesComponent> (this),
-            generation, helperExecutableOverride),
+            generation, helperExecutableOverride, cancelInstall),
         true);
 }
 
@@ -558,12 +612,20 @@ void HeadTrackingPreferencesComponent::consumePendingCameraEnumeration()
         return;
 
     cameraEnumerationBusy = false;
+    installing = false;
+    cancelInstall.reset();
+    trackerMissing = error.startsWith ("install:") || error.startsWith ("Built-in camera tracking files");
+    updateHelperStatus();
     cameraChoices = std::move (choices);
     rebuildCameraChoices();
     updateSourceControls (false);
 
-    if (error.isNotEmpty())
-        setStatus (juce::String::fromUTF8("카메라 확인 실패: ") + error, true);
+    if (error.startsWith ("install:"))
+        setStatus (error.fromFirstOccurrenceOf ("install:", false, false), true);
+    else if (trackerMissing)
+        setStatus (juce::String::fromUTF8 ("트래커 파일이 없거나 변경됐습니다. 다시 설치하세요."), true);
+    else if (error.isNotEmpty())
+        setStatus (juce::String::fromUTF8("카메라 확인 실패 · ") + error, true);
     else if (cameraChoices.empty())
         setStatus (juce::String::fromUTF8("카메라를 찾지 못했습니다. 카메라 접근을 확인하고 새로 고침하세요."), true);
     else
@@ -605,6 +667,7 @@ void HeadTrackingPreferencesComponent::rebuildCameraChoices()
             selectedId = itemId;
     }
 
+    if (selectedId == 0 && previousName.isEmpty() && cameraChoices.size() == 1) selectedId = 1;
     if (selectedId == 0 && previousName.isEmpty() && previousIndex >= 0)
     {
         for (size_t choiceIndex = 0; choiceIndex < cameraChoices.size(); ++choiceIndex)
@@ -619,31 +682,9 @@ void HeadTrackingPreferencesComponent::rebuildCameraChoices()
 
 void HeadTrackingPreferencesComponent::updateHelperStatus()
 {
-    const auto custom = helperExecutableOverride.isNotEmpty();
-    const auto installation = head_tracking::ManagedOpenSeeFaceSource::resolveInstallation (
-        custom ? juce::File (helperExecutableOverride) : juce::File {});
-    const auto modelFile = qualityBox.getSelectedId() == performanceQualityId
-        ? juce::String ("lm_model0_opt.onnx")
-        : qualityBox.getSelectedId() == accuracyQualityId
-            ? juce::String ("lm_model3_opt.onnx")
-            : juce::String ("lm_model2_opt.onnx");
-    const auto executableReady = installation.executable.existsAsFile()
-                              && installation.executable.getFileName()
-                                     .equalsIgnoreCase ("facetracker.exe");
-    const auto modelReady = installation.modelDirectory.isDirectory()
-                         && installation.modelDirectory.getChildFile (modelFile).existsAsFile();
-
-    juce::String text;
-    if (! executableReady)
-        text = custom ? juce::String::fromUTF8("저장된 외부 추적기 없음 · 기존 설정 유지")
-                      : juce::String::fromUTF8("내장 카메라 추적이 없습니다. SPARC DSP 전체 폴더를 다시 풀고 HeadTracking 폴더를 앱 옆에 두세요.");
-    else if (! modelReady)
-        text = custom ? juce::String::fromUTF8("외부 추적기에서 선택한 품질을 사용할 수 없습니다. 기존 설정은 유지했습니다.")
-                      : juce::String::fromUTF8("선택한 품질의 카메라 추적 모델이 없습니다. 전체 폴더를 다시 풀고 HeadTracking 폴더를 앱 옆에 두세요.");
-    else
-        text = custom ? juce::String::fromUTF8("저장된 외부 추적기 준비됨 · 기존 설정")
-                      : juce::String::fromUTF8("내장 카메라 추적 준비 완료.");
-    helperStatus.setText (text, juce::dontSendNotification);
+    helperStatus.setText (juce::String::fromUTF8 (trackerMissing
+        ? "OpenSeeFace · GitHub에서 약 121 MB 다운로드. 영상은 이 PC에서 처리합니다."
+        : "카메라와 품질을 선택하고 사용을 켠 뒤 적용하세요."), juce::dontSendNotification);
 }
 
 void HeadTrackingPreferencesComponent::applySettings()

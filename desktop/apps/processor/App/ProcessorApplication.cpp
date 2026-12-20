@@ -1,4 +1,6 @@
 #include "ProcessorApplication.h"
+#include "Ui/Settings/BootModePanel.h"
+#include "HeadTracking/PackagedTrackingRuntime.h"
 #include "Persistence/UxLabProfile.h"
 #include <iostream>
 #include <cstdint>
@@ -668,6 +670,33 @@ struct ProcessorApplication::ReviewCapture final : private juce::Timer
     bool finished = false;
 };
 
+struct ProcessorApplication::TrackerSetup final : juce::ThreadWithProgressWindow
+{
+    TrackerSetup() : ThreadWithProgressWindow (juce::String::fromUTF8 ("SPARC DSP · 웹캠 트래커 설치"),
+        true, true, -1, juce::String::fromUTF8 ("취소")) {}
+    ~TrackerSetup() override { stopThread (-1); }
+    bool installed = false;
+    void run() override
+    {
+        setStatusMessage (juce::String::fromUTF8 ("OpenSeeFace 확인 중"));
+        installed = head_tracking::installer::install (head_tracking::trackingRuntimeRoot(),
+            [this] { return threadShouldExit(); },
+            [this] (int percent) {
+                setProgress (percent / 100.0);
+                setStatusMessage (juce::String::fromUTF8 (percent < 85 ? "OpenSeeFace 다운로드 " : "압축 해제 및 검증 ")
+                                  + juce::String (percent) + "%");
+            }).wasOk();
+    }
+    void threadComplete (bool cancelled) override
+    {
+        if (auto* app = juce::JUCEApplication::getInstance())
+        {
+            app->setApplicationReturnValue (!cancelled && installed ? 0 : 1);
+            app->quit();
+        }
+    }
+};
+
 ProcessorApplication::ProcessorApplication() = default;
 ProcessorApplication::~ProcessorApplication() = default;
 
@@ -735,6 +764,19 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
         reviewOutputDirectory=juce::File(arguments[reviewArgument+1]);
         if (! reviewOutputAllowed (reviewOutputDirectory, launchMode == LaunchMode::capture))
         { setApplicationReturnValue (2); quit(); return; }
+    }
+    if (commandLine.trim() == "--setup-webcam")
+    {
+        setApplicationReturnValue (1);
+        trackerSetup = std::make_unique<TrackerSetup>();
+        trackerSetup->launchThread();
+        return;
+    }
+    if (commandLine.startsWith ("--boot-policy ") && !ux_lab::isReviewMode())
+    {
+        setApplicationReturnValue (bootPolicyHelperMain (commandLine));
+        quit();
+        return;
     }
     if (commandLine.startsWith ("--boot-policy") || commandLine.startsWith ("--avr-"))
     {
@@ -827,6 +869,7 @@ void ProcessorApplication::captureReview()
 
 void ProcessorApplication::shutdown()
 {
+    trackerSetup.reset();
     reviewCapture.reset();
     mainWindow.reset();
     appStateStore.reset();

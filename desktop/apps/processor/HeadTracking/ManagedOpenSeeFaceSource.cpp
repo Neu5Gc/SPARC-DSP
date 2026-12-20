@@ -19,18 +19,14 @@ OpenSeeFaceCameraListResult ManagedOpenSeeFaceSource::listCameras (
         if(!verifyPackagedTrackingRuntime(bundled.executable.getParentDirectory().getParentDirectory(),result.error))return result;
     }
     return ManagedOpenSeeFaceProcess::listCameras (
-        resolveInstallation (executable).executable, timeoutMs);
+        executable == juce::File{} ? bundled.executable : executable, timeoutMs);
 }
 
 OpenSeeFaceInstallation ManagedOpenSeeFaceSource::resolveInstallation (
     const juce::File& executableOverride,
     const juce::File& modelDirectoryOverride)
 {
-    const auto helperRoot = juce::File::getSpecialLocation (
-                                juce::File::currentExecutableFile)
-                                .getParentDirectory()
-                                .getChildFile ("HeadTracking")
-                                .getChildFile ("OpenSeeFace");
+    const auto helperRoot = trackingRuntimeRoot();
     return {
         executableOverride.getFullPathName().isNotEmpty()
             ? executableOverride
@@ -71,8 +67,8 @@ bool ManagedOpenSeeFaceSource::start (
     }
 
     auto effectiveConfig = config;
-    const auto installation = resolveInstallation (config.executable,
-                                                   config.modelDirectory);
+    const auto installation = config.executable == juce::File{} ? bundled
+        : resolveInstallation (config.executable, config.modelDirectory);
     effectiveConfig.executable = installation.executable;
     effectiveConfig.modelDirectory = installation.modelDirectory;
 

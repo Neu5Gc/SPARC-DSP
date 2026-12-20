@@ -53,7 +53,9 @@ private:
     void consumePendingConfigApply();
     void persistAppliedConfig (const head_tracking::HeadTrackingConfig&);
     void updateSourceControls (bool notifyHeightChange);
-    void beginCameraEnumeration();
+    void beginCameraEnumeration (bool installRequested = false);
+    bool trackerMissing = true, installing = false;
+    std::shared_ptr<std::atomic<bool>> cancelInstall;
     void finishCameraEnumerationFromWorker (int generation,
                                             std::vector<CameraChoice>,
                                             juce::String error);

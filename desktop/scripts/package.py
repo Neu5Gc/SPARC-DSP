@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -115,17 +116,39 @@ if ($s.Status -ne 'Valid' -or
     $s.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Windows Hardware Compatibility Publisher' -or
     $s.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { exit 1 }
 """
-        import os
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", verify],
                        env=dict(os.environ, SPARC_DRIVER_CATALOG=str(catalog)), check=True, timeout=90)
     payload["LICENSE.Microsoft"] = (desktop / "driver/src/acx/LICENSE.Microsoft").read_bytes()
     payload["README.md"] = (desktop / "driver/README.md").read_bytes().replace(
         b"](src/acx/LICENSE.Microsoft)", b"](LICENSE.Microsoft)")
+    payload["TESTING.ko.md"] = (desktop / "driver/TESTING.ko.md").read_bytes()
     return {"Virtual AVR/" + name: data for name, data in payload.items()}
 
 
-def package(program, juce, revision, output, driver=None, signtool=None):
+def trial_driver(signtool, inf2cat):
+    # Never accept an externally supplied test payload. Sign the current local
+    # build in isolation. Production driver verification remains a separate path.
+    require(signtool and signtool.is_absolute() and inf2cat and inf2cat.is_absolute(),
+            "Test build needs absolute SDK and WDK tool paths")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    names = {"SPARCACX.sys", "SPARCACX.cat", "SPARCACX.inf", "SPARCACX-Test.cer",
+             "TESTING.ko.md", "LICENSE.Microsoft"}
+    with tempfile.TemporaryDirectory() as scratch:
+        stage = Path(scratch) / "test"
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File",
+                        desktop / "driver/build-test-package.ps1", "-SignTool", signtool,
+                        "-Inf2Cat", inf2cat, "-Destination", stage], check=True, timeout=180)
+        # Inf2Cat lowercases the catalog name on some WDK releases.
+        entries = list(stage.iterdir())
+        require(len(entries) == len(names) and all(f.is_file() for f in entries)
+                and {f.name.casefold() for f in entries} == {n.casefold() for n in names},
+                "Unexpected test driver inventory")
+        return {"Virtual AVR Test/" + n: (stage / n).read_bytes() for n in sorted(names)}
+
+
+def package(program, juce, revision, output, driver=None, signtool=None,
+            test_avr=False, inf2cat=None, release_tag=None):
     require(re.fullmatch("[0-9a-f]{40}", revision), "Specify the full corresponding source revision")
     require(program.name == exe and output.suffix == ".zip", "Expected SPARC DSP.exe and a .zip")
     files = {name: (root / name).read_bytes() for name in ("NOTICE", "LICENSE", "THIRD_PARTY_NOTICES.md")}
@@ -135,10 +158,18 @@ def package(program, juce, revision, output, driver=None, signtool=None):
         files[key] = (root / key).read_bytes()
     files["THIRD_PARTY_NOTICES.md"] = files["THIRD_PARTY_NOTICES.md"].replace(
         b"](desktop/", f"]({url}/blob/{revision}/desktop/".encode())
-    if driver is not None:
+    require(not (test_avr and driver), "Do not mix test and Microsoft-signed drivers")
+    require(test_avr or not inf2cat, "--inf2cat requires --test-avr")
+    if test_avr:
+        require(output.name.endswith("-AVR-Test.zip"), "Use an explicit -AVR-Test.zip name")
+        files.update(trial_driver(signtool, inf2cat))
+    elif driver is not None:
         files.update(signed_driver(driver, signtool))
     else:
-        require(signtool is None, "--signtool requires --signed-avr")
+        require(signtool is None, "--signtool requires --signed-avr or --test-avr")
+    if release_tag:
+        require(re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}", release_tag), "Invalid release tag")
+        files["RELEASE-TAG.txt"] = release_tag.encode("ascii")
     files.update(notices(juce))
     source = desktop / "tools/lowband_mimo_generator"
     worker = {"setup.py": desktop / "scripts/mimo-setup.py", "app_schema.json": source / "app_schema.json"}
@@ -184,6 +215,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--signed-avr", type=Path, help="Microsoft-signed SPARCACX directory")
     parser.add_argument("--signtool", type=Path, help="Absolute Windows SDK signtool.exe path")
+    parser.add_argument("--test-avr", action="store_true", help="Isolated Windows test PC only")
+    parser.add_argument("--inf2cat", type=Path, help="Absolute WDK Inf2Cat.exe path")
+    parser.add_argument("--release-tag", help="GitHub release tag for a published build")
     args = parser.parse_args()
     package(args.program.resolve(), args.juce, args.revision, args.output.resolve(),
-            args.signed_avr, args.signtool)
+            args.signed_avr, args.signtool, args.test_avr, args.inf2cat, args.release_tag)
