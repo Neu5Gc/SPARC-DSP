@@ -3,9 +3,14 @@
 #include <juce_cryptography/juce_cryptography.h>
 #include <set>
 #include <array>
+#if JUCE_WINDOWS
 #include <windows.h>
 #include <shlobj.h>
 #include <winhttp.h>
+#else
+#include <cstdio>
+#include <sys/stat.h>
+#endif
 
 namespace xtc::head_tracking
 {
@@ -29,8 +34,12 @@ bool matches (const File& path, const Asset& item)
 
 bool cleanDirectory (const File& dir, const File& root, const std::set<String>& paths)
 {
+#if JUCE_WINDOWS
     const auto attrs = GetFileAttributesW (dir.getFullPathName().toWideCharPointer());
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+#else
+    if (!dir.isDirectory() || dir.isSymbolicLink()) return false;
+#endif
     for (const auto& entry : dir.findChildFiles (File::findFilesAndDirectories, false))
     {
         const auto rel = entry.getRelativePathFrom (root).replaceCharacter ('\\', '/');
@@ -47,13 +56,20 @@ bool cleanDirectory (const File& dir, const File& root, const std::set<String>& 
 
 bool renameDirectory (const File& from, const File& to)
 {
+#if JUCE_WINDOWS
     return MoveFileW (from.getFullPathName().toWideCharPointer(),
                       to.getFullPathName().toWideCharPointer()) != FALSE;
+#else
+    if (to.exists()) return false;
+    return std::rename (from.getFullPathName().toRawUTF8(),
+                        to.getFullPathName().toRawUTF8()) == 0;
+#endif
 }
 }
 
 File trackingRuntimeRoot()
 {
+#if JUCE_WINDOWS
     PWSTR raw = nullptr;
     const auto ok = SHGetKnownFolderPath (FOLDERID_LocalAppData, 0, nullptr, &raw);
     File root;
@@ -66,6 +82,10 @@ File trackingRuntimeRoot()
     }
     CoTaskMemFree (raw);
     return root;
+#else
+    return File::getSpecialLocation (File::userApplicationDataDirectory)
+        .getChildFile ("SPARC DSP/Open/HeadTracking/OpenSeeFace-1.20.4");
+#endif
 }
 
 bool verifyPackagedTrackingRuntime (const File& root, String& error)
@@ -84,6 +104,7 @@ bool verifyPackagedTrackingRuntime (const File& root, String& error)
 
 namespace installer
 {
+#if JUCE_WINDOWS
 struct Internet
 {
     HINTERNET handle;
@@ -129,6 +150,12 @@ bool fetchReleaseAsset (const String& name, const File& target, juce::int64 limi
     out.flush();
     return !stop() && out.getStatus().wasOk() && total == limit;
 }
+#else
+bool fetchReleaseAsset (const String&, const File&, juce::int64, const Stop&, const Progress&)
+{
+    return false;
+}
+#endif
 
 juce::Result install (const File& dest, const Stop& stop, const Progress& progress, const Fetch& fetch)
 {
@@ -146,7 +173,11 @@ juce::Result install (const File& dest, const Stop& stop, const Progress& progre
     if (verifyPackagedTrackingRuntime (dest, error)) return R::ok();
 
     const auto work = dest.getSiblingFile ("download-" + juce::Uuid().toString());
+#if JUCE_WINDOWS
     if (!CreateDirectoryW (work.getFullPathName().toWideCharPointer(), nullptr)) return disk;
+#else
+    if (::mkdir (work.getFullPathName().toRawUTF8(), 0700) != 0) return disk;
+#endif
     struct Cleanup { File dir; ~Cleanup() { dir.deleteRecursively(); } } cleanup {work};
     const auto runtime = work.getChildFile ("runtime");
     const auto zip = work.getChildFile (archive.name);
