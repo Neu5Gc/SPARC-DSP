@@ -1,6 +1,7 @@
 #pragma once
 #include "SpatialConfiguration.h"
 #include "SourceOrirMimo.h"
+#include "BinauralBrirPreparation.h"
 #include "BrirSourcePreparation.h"
 #include "HeadphoneRoomSimulation.h"
 #include "ResponseDefaults.h"
@@ -15,6 +16,8 @@ namespace xtc::spatial
 {
 inline juce::String sourceOrirMimoUnavailable(const SpatialConfiguration& c)
 {
+    if(c.brirPreparation.binauralMimo&&c.correctionMode!=0)
+        return juce::String::fromUTF8("양귀 저역 MIMO와 가상 소스 ORIR 보정 중 하나만 선택하세요.");
     if(!c.sharedModel&&(c.correctionMode==1||c.correctionMode==2))return "Independent SISO ORIR correction has been retired. Select source MIMO explicitly; no audible settings were automatically converted.";
     if(c.correctionMode!=3&&c.correctionMode!=4)return {};
     if(c.sharedModel)return "Source ORIR MIMO requires measured BRIRs, not the shared synthetic source model.";
@@ -215,10 +218,18 @@ inline BrirSourcePreparationResult prepareProcessedBrirSource(const std::vector<
     const std::function<bool()>& cancel={},
     const std::function<void(const std::vector<StereoBrir>&)>& observeEffective={})
 {
+    if(c.brirPreparation.binauralMimo&&c.correctionMode!=0)
+    {
+        BrirSourcePreparationResult failure;
+        failure.error=sourceOrirMimoUnavailable(c);
+        return failure;
+    }
     auto result=prepareEffectiveBrirSource(source,c,target,report,cancel,c.correctionMode==3||c.correctionMode==4);
     if(!result)return result;
     if(observeEffective)observeEffective(result.responses);
     if(cancel&&cancel()){result.responses.clear();result.error="Source preparation superseded.";return result;}
+    if(c.brirPreparation.binauralMimo)
+        return prepareBinauralBrirs(std::move(result),cancel);
     if(c.correctionMode!=0)
     {
         int reference=0;auto processed=prepareSourceOrirMimo(result.responses,c,report,cancel,&reference);

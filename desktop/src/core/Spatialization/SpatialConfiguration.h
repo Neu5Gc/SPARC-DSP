@@ -235,7 +235,7 @@ inline bool isVirtualXtc(const SpatialConfiguration& c) noexcept
 inline bool usesPreparedHeadphoneRoom(const SpatialConfiguration& c)
 {
     return c.rawBrirPlayback&&c.destination==RenderDestination::headphones
-        &&(c.headphoneRoom.mode!=0||c.headphoneRoom.decayEnabled||c.brirPreparation.bassEnabled||c.brirPreparation.alignDirectSound);
+        &&(c.headphoneRoom.mode!=0||c.headphoneRoom.decayEnabled||c.brirPreparation.bassEnabled||c.brirPreparation.alignDirectSound||c.brirPreparation.binauralMimo);
 }
 inline juce::var serialise(const SpatialConfiguration& c)
 {
@@ -305,12 +305,13 @@ inline juce::var serialise(const SpatialConfiguration& c)
         t->setProperty("targetPrePeakMs",timing.targetPrePeakMs);t->setProperty("manualBrirTrimMs",timing.manualBrirTrimMs);
         t->setProperty("manualTargetTrimMs",timing.manualTargetTrimMs);o->setProperty("filterLatency",t);
     }
-    if(prep.bassEnabled||prep.alignDirectSound||prep.crossoverLowHz!=180||prep.crossoverHighHz!=360
+    if(prep.binauralMimo||prep.bassEnabled||prep.alignDirectSound||prep.crossoverLowHz!=180||prep.crossoverHighHz!=360
         ||prep.bassTargetFile.isNotEmpty()||prep.bassTargetChannel!=0)
     {
         auto* p=new juce::DynamicObject;
         p->setProperty("bassEnabled",prep.bassEnabled);
         p->setProperty("alignDirectSound",prep.alignDirectSound);
+        if(prep.binauralMimo)p->setProperty("binauralMimo",true);
         p->setProperty("crossoverLowHz",prep.crossoverLowHz);
         p->setProperty("crossoverHighHz",prep.crossoverHighHz);p->setProperty("bassTargetFile",prep.bassTargetFile);
         p->setProperty("bassTargetChannel",prep.bassTargetChannel);o->setProperty("brirPreparation",p);
@@ -548,6 +549,7 @@ inline bool deserialise(const juce::var& v,SpatialConfiguration& result,juce::St
         const auto p=v["brirPreparation"];auto& prep=c.brirPreparation;
         if(p.hasProperty("systemEqEnabled")&&(bool)p["systemEqEnabled"]){error="The retired ORIR system PEQ recipe must be replaced with source ORIR direct-response correction.";return false;}
         if(!p.isObject()||!p["bassEnabled"].isBool()
+            ||(p.hasProperty("binauralMimo")&&!p["binauralMimo"].isBool())
             ||(p.hasProperty("alignDirectSound")&&!p["alignDirectSound"].isBool())
             ||(!p["bassTargetChannel"].isInt()&&!p["bassTargetChannel"].isInt64())||!p["bassTargetFile"].isString()
             ||(juce::int64)p["bassTargetChannel"]<0||(juce::int64)p["bassTargetChannel"]>=1024)
@@ -556,6 +558,7 @@ inline bool deserialise(const juce::var& v,SpatialConfiguration& result,juce::St
             if((!p[key].isInt()&&!p[key].isInt64()&&!p[key].isDouble())||!std::isfinite((double)p[key]))
             {error="Invalid BRIR preparation number.";return false;}
         prep.bassEnabled=(bool)p["bassEnabled"];
+        prep.binauralMimo=p.hasProperty("binauralMimo")&&(bool)p["binauralMimo"];
         prep.alignDirectSound=p.hasProperty("alignDirectSound")&&(bool)p["alignDirectSound"];
         prep.crossoverLowHz=(double)p["crossoverLowHz"];
         prep.crossoverHighHz=(double)p["crossoverHighHz"];prep.bassTargetFile=p["bassTargetFile"].toString();

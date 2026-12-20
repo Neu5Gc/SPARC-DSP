@@ -49,6 +49,7 @@ static void advance(SparcPacketHeader& h)
 void checkRender(const std::vector<avr::Frame>&);
 
 void checkPublicXtc();
+void checkBinauralBrir();
 void checkTrackerInstall (const juce::File&);
 
 int main(int argc, char** argv) try
@@ -75,6 +76,7 @@ int main(int argc, char** argv) try
         puts ("Tracker installer PASS");
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--binaural-brir") == 0) { checkBinauralBrir(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;

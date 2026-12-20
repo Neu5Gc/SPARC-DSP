@@ -129,7 +129,7 @@ bool configureRendererPreset(const SpatialConfiguration& original, const Rendere
     next.measuredYawPoses.clear();
     next.brirPlaybackTaps = 8192;
     while (next.brirPlaybackTaps < preset.taps) next.brirPlaybackTaps *= 2;
-    next.brirPreparation.bassEnabled = next.brirPreparation.alignDirectSound = false;
+    next.brirPreparation.binauralMimo = next.brirPreparation.bassEnabled = next.brirPreparation.alignDirectSound = false;
     next.correctionMode = 0; // A prepared comparison already contains its source correction.
     next.filterLatency.mode = 0; next.headphoneRoom.mode = 0; next.headphoneRoom.decayEnabled = false;
     next.spatialAutoGain = false; next.spatialGainTrimDb = 0;

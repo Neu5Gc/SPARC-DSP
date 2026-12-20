@@ -229,7 +229,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     ui::stylePrimaryButton(prepareBrirButton);
     prepareBrirButton.onClick=[this]{if(isEnabled()&&onPrepareBrirSource)onPrepareBrirSource(originalBrirButton.getToggleState());};
     originalBrirButton.onClick=[this]{resized();};
-    originalBrirButton.setTooltip(juce::String::fromUTF8("정렬·저역 교체·기록 앞부분 제거·소스 감쇠·소스 MIMO를 해제한 원본을 Arm합니다. 프로젝트 파일 저장과 공간 구성의 실제 재생 적용은 별도입니다."));
+    originalBrirButton.setTooltip(juce::String::fromUTF8("정렬·저역 교체·양귀 저역 MIMO·기록 앞부분 제거·소스 감쇠·소스 MIMO를 해제한 원본을 준비합니다. 프로젝트 파일 저장과 공간 구성의 실제 재생 적용은 별도입니다."));
     prepareBrirButton.setTooltip(juce::String::fromUTF8("반영된 처리 설정으로 현재 원본 응답을 처리합니다. 완료된 최신 응답만 Armed로 표시하며 실제 재생 필터는 바꾸지 않습니다."));
     responseListModel=std::make_unique<ResponseListModel>(*this);responseList.setModel(responseListModel.get());
     responseList.setRowHeight(48);responseList.setMultipleSelectionEnabled(false);

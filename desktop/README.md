@@ -22,6 +22,16 @@ In the playback workspace, choose XTC. Load a 48 kHz four-channel BRIR (FLL, FLR
 
 Each point uses one response. A lateral tracking bank uses five points with a common gain reference and delay. Headphone audition uses the virtual FL/FR pair and can update with listener pose. A yaw sweep alone is not a lateral bank. Begin at low volume and compare with bypass. Exported 4096-tap WAVs use source-first order, including the delay. FDRP, research generators, multi-position optimization and multichannel inverses are unavailable. Unsupported designs require an explicit selection. Hardware, listening and tracking latency still require testing.
 
+## Binaural BRIR
+
+헤드폰에서 측정한 공간의 저역 잔향이 길게 들릴 때 사용할 수 있는 실험 기능입니다. 기본값은 꺼짐입니다. 별도의 Python 설치나 무지향성 응답(ORIR)은 필요 없습니다.
+
+1. **입력·응답 파일**에서 실제 좌우 귀가 들어 있는 48 kHz BRIR을 연결하세요. LFE를 제외한 2~16방향을 지원합니다.
+2. **헤드폰 BRIR 전처리**에서 **처리 없이 원본 준비**를 해제하고 **양귀 저역 MIMO**를 켜세요. 가상 소스 ORIR 보정이 연결돼 있다면 먼저 꺼 주세요.
+3. **현재 설정으로 BRIR 준비**를 누르고 완료 메시지를 확인하세요. **공간 구성**에서 적용한 뒤 음량을 낮춰 비교하세요. 이 옵션만 해제하고 다시 준비·적용하면 다른 전처리를 유지한 채 비교할 수 있습니다.
+
+The offline [binaural solver](https://github.com/Neu5Gc/SPARC-DSP/pull/14) jointly fits the two ears over 20–150 Hz after the selected source edits. It protects the first 4 ms after each detected direct peak, adds no bulk delay and leaves LFE untouched. The prepared responses feed the existing renderer. Original WAVs are unchanged. The physical output filter designer remains separate. Room-specific improvements and listening quality require measurement.
+
 ## Low-band MIMO
 
 The app build and archive include the schema and worker source. To enable design, use 64-bit Python 3.12 with venv and pip. From the folder containing SPARC DSP.exe run `python -I mimo/setup.py`. This downloads NumPy into an app-local virtual environment on first use. Keep the base interpreter installed. Build a new environment after moving the app. No Python environment is needed for normal playback or XTC.

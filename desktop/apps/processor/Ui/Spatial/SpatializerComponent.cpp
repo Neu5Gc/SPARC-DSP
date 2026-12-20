@@ -618,12 +618,15 @@ public:
         {addAndMakeVisible(*label);labelStyle(*label);}
         heading.setText(juce::String::fromUTF8("BRIR 소스 전처리"),juce::dontSendNotification);heading.setFont(juce::FontOptions(22.0f,juce::Font::bold));
         chain.setText(juce::String::fromUTF8("BRIR 전처리 → 가상 소스 MIMO → HRIR·공간 재구성"),juce::dontSendNotification);
-        for(auto* toggle:{&align,&bass})
+        for(auto* toggle:{&align,&bass,&binaural})
         {
             addAndMakeVisible(*toggle);toggle->setColour(juce::ToggleButton::textColourId,ui::textColour());
             toggle->setColour(juce::ToggleButton::tickColourId,ui::textColour());
             toggle->setColour(juce::ToggleButton::tickDisabledColourId,ui::textColour().withAlpha(.4f));
         }
+        binaural.setComponentID("spatial.preparation.binauralMimo");
+        binaural.setTooltip(juce::String::fromUTF8("48 kHz 측정 BRIR 2~16방향의 양쪽 귀를 함께 계산해 저역 잔향을 줄입니다. LFE는 유지합니다. 가상 소스 ORIR 보정과 함께 쓸 수 없습니다."));
+        binaural.onClick=[this]{updateAvailability();};
         align.setComponentID("spatial.preparation.align");
         align.setTooltip(juce::String::fromUTF8("부호를 포함한 초기 파형 특징과 동측 에너지를 맞추고 반대쪽 타이밍을 평균합니다. 게인과 전체 잔향은 유지하며 불확실한 대응은 상세 보고서에 표시합니다. 정렬된 파일은 끄세요. 저역 교체와 가상 소스 MIMO 전에 적용됩니다."));
         bass.setComponentID("spatial.preparation.bass");
@@ -671,14 +674,14 @@ public:
             if(owner->setBrirPreparationOptions(settings))close();
             else status.setText(juce::String::fromUTF8("적용 전에 목표 채널과 크로스오버 주파수를 확인하세요."),juce::dontSendNotification);
         };
-        cancel.onClick=[this]{if(inlinePanel){configKey.clear();syncFromConfiguration();}else close();};updateAvailability();setSize(820,682);
-        if(inlinePanel){heading.setText(juce::String::fromUTF8("정렬·저역 교체"),juce::dontSendNotification);for(auto* b:{&attach,&latency,&cancel})b->setVisible(false);chain.setVisible(false);sourceNote.setVisible(false);decay.setVisible(!separateDecayPanel);decay.setButtonText(juce::String::fromUTF8("직접음 추출..."));accept.setVisible(false);}
+        cancel.onClick=[this]{if(inlinePanel){configKey.clear();syncFromConfiguration();}else close();};updateAvailability();setSize(820,714);
+        if(inlinePanel){heading.setText(juce::String::fromUTF8("정렬·저역 교체·양귀 MIMO"),juce::dontSendNotification);for(auto* b:{&attach,&latency,&cancel})b->setVisible(false);chain.setVisible(false);sourceNote.setVisible(false);decay.setVisible(!separateDecayPanel);decay.setButtonText(juce::String::fromUTF8("직접음 추출..."));accept.setVisible(false);}
         syncFromConfiguration();
     }
     spatial::BrirSourcePreparationSettings draftSettings() const
     {
         auto settings=owner->configuration.brirPreparation;
-        settings.alignDirectSound=align.getToggleState();settings.bassEnabled=bass.getToggleState();
+        settings.binauralMimo=binaural.getToggleState();settings.alignDirectSound=align.getToggleState();settings.bassEnabled=bass.getToggleState();
         settings.crossoverLowHz=low.getValue();settings.crossoverHighHz=high.getValue();
         settings.bassTargetFile=targetSpecification();settings.bassTargetChannel=targetSource.getSelectedId()==1?0:(int)channel.getValue()-1;
         return settings;
@@ -687,15 +690,16 @@ public:
     {
         if(owner==nullptr)return;
         const auto& t=owner->configuration.brirPreparation;
-        const auto key=juce::String((int)t.alignDirectSound)+"|"+juce::String((int)t.bassEnabled)+"|"+juce::String(t.crossoverLowHz,17)+"|"+juce::String(t.crossoverHighHz,17)+"|"+t.bassTargetFile+"|"+juce::String(t.bassTargetChannel)+"|"+juce::String(owner->configuration.correctionMode)+"|"+juce::String(owner->configuration.correctionUpperHz,17)+"|"+juce::String(owner->configuration.fdwCycles,17)+"|"+juce::String((int)owner->configuration.sourceMimoSharedReference)+"|"+owner->configuration.sourceMimoFile+"|"+owner->configuration.sourceMimoSha256;
+        const auto key=juce::String((int)t.binauralMimo)+"|"+juce::String((int)t.alignDirectSound)+"|"+juce::String((int)t.bassEnabled)+"|"+juce::String(t.crossoverLowHz,17)+"|"+juce::String(t.crossoverHighHz,17)+"|"+t.bassTargetFile+"|"+juce::String(t.bassTargetChannel)+"|"+juce::String(owner->configuration.correctionMode)+"|"+juce::String(owner->configuration.correctionUpperHz,17)+"|"+juce::String(owner->configuration.fdwCycles,17)+"|"+juce::String((int)owner->configuration.sourceMimoSharedReference)+"|"+owner->configuration.sourceMimoFile+"|"+owner->configuration.sourceMimoSha256;
         if(key==configKey)return;configKey=key;
+        binaural.setToggleState(t.binauralMimo,juce::dontSendNotification);
         align.setToggleState(t.alignDirectSound,juce::dontSendNotification);bass.setToggleState(t.bassEnabled,juce::dontSendNotification);
         low.setValue(t.crossoverLowHz,juce::dontSendNotification);high.setValue(t.crossoverHighHz,juce::dontSendNotification);channel.setValue(t.bassTargetChannel+1,juce::dontSendNotification);setTargetSource(t.bassTargetFile);updateAvailability();
     }
     int preferredHeight(int width) const
     {
         const auto font=status.getFont().withHeight(std::max(ui::secondaryFontSize,status.getFont().getHeight()));
-        return 338+(status.getText().isEmpty()?0:(int)std::ceil(ui::calculateTextHeight(status.getText(),(float)std::max(1,width-44),font))+10);
+        return 370+(status.getText().isEmpty()?0:(int)std::ceil(ui::calculateTextHeight(status.getText(),(float)std::max(1,width-44),font))+10);
     }
     void paint(juce::Graphics& g)override{if(inlinePanel)ui::paintCard(g,getLocalBounds());else g.fillAll(ui::bodyColour());}
     void resized()override
@@ -703,7 +707,7 @@ public:
         auto area=getLocalBounds().reduced(18);heading.setBounds(area.removeFromTop(30));chain.setBounds(inlinePanel?juce::Rectangle<int>{}:area.removeFromTop(28));
         const auto row=[&](juce::Label& label,juce::Slider& slider){auto line=area.removeFromTop(32);label.setBounds(line.removeFromLeft(240));slider.setBounds(line.removeFromLeft(210).reduced(2));};
         sourceNote.setBounds(inlinePanel?juce::Rectangle<int>{}:area.removeFromTop(72));
-        align.setBounds(area.removeFromTop(32));bass.setBounds(area.removeFromTop(32));
+        align.setBounds(area.removeFromTop(32));binaural.setBounds(area.removeFromTop(32));bass.setBounds(area.removeFromTop(32));
         auto crossover=area.removeFromTop(34);
         auto lower=crossover.removeFromLeft((crossover.getWidth()-14)/2);crossover.removeFromLeft(14);
         lowLabel.setBounds(lower.removeFromLeft(125));low.setBounds(lower.reduced(2));
@@ -726,6 +730,7 @@ private:
         // MIMO owns its own editor and apply operation. This page never edits
         // its recipe, artifact identity, mode, or shared-reference admission.
         align.setEnabled(true);bass.setEnabled(true);
+        binaural.setEnabled(binaural.getToggleState()||(!mimo&&!retired));
         chain.setText(juce::String::fromUTF8("BRIR 전처리 → 가상 소스 MIMO → HRIR·공간 재구성"),juce::dontSendNotification);
         sourceNote.setText(mimo
             ?juce::String::fromUTF8("전처리한 BRIR에 가상 소스 MIMO를 적용합니다. 전처리를 바꾸면 해당 응답으로 MIMO를 다시 생성·검토·적용하세요. 재검증이 끝날 때까지 마지막 정상 재생을 유지합니다.")
@@ -737,11 +742,11 @@ private:
         channel.setEnabled(on&&user);targetSource.setEnabled(on);
         target.setEnabled(on&&user);target.setReadOnly(!user);browse.setEnabled(on&&user);clear.setEnabled(on);
         const bool valid=!on||(low.getValue()<high.getValue()&&targetSpecification().isNotEmpty());
-        accept.setEnabled(!retired&&valid);
+        accept.setEnabled(!retired&&valid&&!(mimo&&binaural.getToggleState()));
         status.setText(retired
             ?juce::String::fromUTF8("저장된 소스 보정은 지원 종료 상태입니다. 마지막 정상 재생 결과를 유지합니다.")
             :mimo
-            ?juce::String::fromUTF8("소스 MIMO 연결됨 · 전처리 변경 시 기준 일치 재검증 필요")
+            ?juce::String::fromUTF8("가상 소스 MIMO 연결됨 · 양귀 저역 MIMO를 쓰려면 가상 소스 보정을 먼저 끄세요.")
             :valid?(inlinePanel?juce::String{}:juce::String::fromUTF8("설정 반영 뒤 원본을 준비합니다. 재생 적용과 프로젝트 저장은 별도입니다."))
             :juce::String::fromUTF8("목표 WAV를 선택하고 크로스오버 시작 주파수를 끝 주파수보다 낮게 설정하세요."),juce::dontSendNotification);
         resized();
@@ -752,6 +757,7 @@ private:
     juce::Component::SafePointer<SpatializerComponent> owner;bool inlinePanel=false,hideDecay=false;juce::String configKey,customTarget;juce::ComboBox targetSource;
     juce::Label heading,chain,
         lowLabel{{},juce::String::fromUTF8("크로스오버 시작")},highLabel{{},juce::String::fromUTF8("크로스오버 끝")},channelLabel{{},juce::String::fromUTF8("목표 WAV 채널")},sourceNote,status;
+    juce::ToggleButton binaural{juce::String::fromUTF8("양귀 저역 MIMO · 20–150 Hz 잔향 보정")};
     juce::ToggleButton align{juce::String::fromUTF8("대응 피크·귀 쌍 ITD 정렬")},bass{juce::String::fromUTF8("저역을 목표 공간 응답으로 교체")};
     juce::Slider low,high,channel;juce::TextEditor target;
     juce::TextButton attach{juce::String::fromUTF8("BRIR·ORIR 연결...")},decay{juce::String::fromUTF8("감쇠...")},latency{juce::String::fromUTF8("지연...")},browse{juce::String::fromUTF8("찾아보기...")},clear{juce::String::fromUTF8("지우기")},accept{juce::String::fromUTF8("설정 반영")},cancel{juce::String::fromUTF8("취소")};
@@ -863,6 +869,11 @@ public:
     bool acceptDraft(SpatializerComponent& owner)
     {
         auto settings=source.draftSettings();
+        if(settings.binauralMimo&&owner.configuration.correctionMode!=0)
+        {
+            setResult(juce::String::fromUTF8("양귀 저역 MIMO와 가상 소스 ORIR 보정 중 하나만 선택하세요."));
+            return false;
+        }
         settings.bassTargetFile=settings.bassTargetFile.trim();
         spatial::FilterLatencySettings timing;
         spatial::HeadphoneRoomSettings room;
@@ -1716,7 +1727,7 @@ void SpatializerComponent::updateControls()
         }
         {const juce::ScopedValueSetter<bool> guard(updating,true);autoGain.setToggleState(configuration.spatialAutoGain,juce::dontSendNotification);gainTrim.setValue(configuration.spatialGainTrimDb,juce::dontSendNotification);}
         etcButton.setVisible(false);etcButton.setEnabled(true);
-        const bool preparation=configuration.headphoneRoom.decayEnabled||configuration.brirPreparation.bassEnabled||configuration.brirPreparation.alignDirectSound;
+        const bool preparation=configuration.headphoneRoom.decayEnabled||configuration.brirPreparation.binauralMimo||configuration.brirPreparation.bassEnabled||configuration.brirPreparation.alignDirectSound;
         etcButton.setButtonText(preparation?"BRIR prep: ON...":"BRIR prep: OFF...");
         etcButton.setTooltip("ORIR direct-response correction, target-room low-band replacement, linked-ear room decay. Choose Use these settings to prepare changes.");
         postEqButton.setVisible(true);postEqButton.setEnabled(true);postEqButton.setButtonText("Headphone EQ...");

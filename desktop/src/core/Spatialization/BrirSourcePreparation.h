@@ -11,6 +11,7 @@ struct BrirSourcePreparationSettings
     double crossoverLowHz = 180.0, crossoverHighHz = 360.0;
     juce::String bassTargetFile;
     int bassTargetChannel = 0;
+    bool binauralMimo = false; // Optional offline correction of the two measured ears per direction.
 };
 
 bool validBrirSourcePreparationSettings (const BrirSourcePreparationSettings&) noexcept;
