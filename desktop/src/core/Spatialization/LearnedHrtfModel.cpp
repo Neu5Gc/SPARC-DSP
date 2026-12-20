@@ -9,16 +9,30 @@
 #include <map>
 #include <numeric>
 #include <stdexcept>
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#else
+#include <juce_cryptography/juce_cryptography.h>
+#endif
 
 namespace xtc::spatial { namespace {
 using Z=std::complex<double>;using V=std::vector<double>;constexpr double pi=3.14159265358979323846;constexpr int N=2048,K=1025;
 void need(bool b,const char* s){if(!b)throw std::runtime_error(s);}
-std::array<unsigned char,32> hash(const unsigned char* p,std::size_t n){BCRYPT_ALG_HANDLE a{};need(BCryptOpenAlgorithmProvider(&a,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"SHA256 provider failed");std::array<unsigned char,32> h{};auto status=BCryptHash(a,nullptr,0,const_cast<PUCHAR>(p),(ULONG)n,h.data(),32);BCryptCloseAlgorithmProvider(a,0);need(status>=0,"SHA256 failed");return h;}
+std::array<unsigned char,32> hash(const unsigned char* p,std::size_t n){
+#ifdef _WIN32
+BCRYPT_ALG_HANDLE a{};need(BCryptOpenAlgorithmProvider(&a,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"SHA256 provider failed");std::array<unsigned char,32> h{};auto status=BCryptHash(a,nullptr,0,const_cast<PUCHAR>(p),(ULONG)n,h.data(),32);BCryptCloseAlgorithmProvider(a,0);need(status>=0,"SHA256 failed");return h;
+#elif defined(__APPLE__)
+std::array<unsigned char,32> h{};CC_SHA256(p,(CC_LONG)n,h.data());return h;
+#else
+const auto raw=juce::SHA256(p,n).getRawData();need(raw.getSize()==32,"SHA256 failed");std::array<unsigned char,32> h{};std::memcpy(h.data(),raw.getData(),32);return h;
+#endif
+}
 std::string hex(const std::array<unsigned char,32>& h){const char* d="0123456789abcdef";std::string s;for(auto v:h){s+=d[v>>4];s+=d[v&15];}return s;}
 // Double-precision scalar variant of the repository PreparedWorkerFft radix-2
 // path. Prepared bit reversal/twiddles, identical forward and 1/N inverse signs.

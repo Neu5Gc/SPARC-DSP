@@ -397,13 +397,20 @@ bool AudioEngine::initialise (juce::String& error,
                               int auxOutputDeviceCountToRestore)
 {
     if (ux_lab::isReviewMode()) {error=ux_lab::disconnectedReason();return false;}
-    auto initialiseWithWindowsAudioFallback = [&]() -> juce::String
+    auto initialiseWithDefaultAudioFallback = [&]() -> juce::String
     {
+#if JUCE_WINDOWS
         auto initialiseError = deviceManager.initialise (0, 256, nullptr, true, {}, nullptr);
+#else
+        auto initialiseError = deviceManager.initialise (2, 256, nullptr, true, {}, nullptr);
+        if (initialiseError.isNotEmpty())
+            initialiseError = deviceManager.initialise (0, 256, nullptr, true, {}, nullptr);
+#endif
 
         if (initialiseError.isNotEmpty())
             return initialiseError;
 
+#if JUCE_WINDOWS
         auto& deviceTypes = deviceManager.getAvailableDeviceTypes();
 
         for (auto* deviceType : deviceTypes)
@@ -416,6 +423,7 @@ bool AudioEngine::initialise (juce::String& error,
             if (deviceType->getTypeName().containsIgnoreCase ("Windows Audio"))
                 deviceManager.setCurrentAudioDeviceType (deviceType->getTypeName(), true);
         }
+#endif
 
         return {};
     };
@@ -446,7 +454,7 @@ bool AudioEngine::initialise (juce::String& error,
     }
 
     if (savedDeviceStateXml.isEmpty())
-        initialiseError = initialiseWithWindowsAudioFallback();
+        initialiseError = initialiseWithDefaultAudioFallback();
 
     // Initial callback registration and auxiliary restoration are one setup
     // transaction. Starting recovery earlier makes deviceStarting() gate the
@@ -659,6 +667,16 @@ void AudioEngine::restoreInputDeviceSelections(juce::String loopback,juce::Strin
 void AudioEngine::setInputSourceMode (ProcessorInputSourceMode mode, const juce::String& loopbackDeviceId,bool authorizeAvr)
 {
     if (measurementSession.isMeasurementWorkflowBusy()) return;
+#if ! JUCE_WINDOWS
+#if JUCE_MAC
+    if (mode != ProcessorInputSourceMode::wasapiSystemLoopback || ! WasapiLoopbackCapture::isSupported())
+        mode = ProcessorInputSourceMode::physicalInput;
+    authorizeAvr = false;
+#else
+    mode = ProcessorInputSourceMode::physicalInput;
+    authorizeAvr = false;
+#endif
+#endif
     if(getInputSourceMode()==mode
         &&(mode!=ProcessorInputSourceMode::wasapiSystemLoopback||getLoopbackDeviceId()==loopbackDeviceId)
         &&(mode!=ProcessorInputSourceMode::wasapiPhysicalInput||getPhysicalCaptureDeviceId()==loopbackDeviceId))return;

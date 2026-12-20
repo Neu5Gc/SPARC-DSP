@@ -15,6 +15,8 @@
 #include <propkeydef.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <propidl.h>
+#elif JUCE_MAC
+#include "Audio/Loopback/CoreAudioProcessTap.h"
 #endif
 
 namespace xtc
@@ -189,6 +191,8 @@ bool WasapiLoopbackCapture::isSupported() noexcept
 {
 #if JUCE_WINDOWS
     return true;
+#elif JUCE_MAC
+    return CoreAudioProcessTap::isSupported();
 #else
     return false;
 #endif
@@ -242,6 +246,11 @@ std::vector<LoopbackCaptureDevice> WasapiLoopbackCapture::enumerateDevices(Wasap
     }
 
     enumerator->Release();
+#elif JUCE_MAC
+    if (kind == WasapiSourceKind::renderLoopback)
+        devices = CoreAudioProcessTap::enumerateOutputDevices();
+#else
+    juce::ignoreUnused (kind);
 #endif
 
     return devices;
@@ -264,10 +273,19 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
 
     if (! isSupported() && ! (workerTestHooks != nullptr && workerTestHooks->run != nullptr))
     {
-        error = "WASAPI input is only available on Windows.";
+        error = "System audio loopback is not supported on this operating system.";
         setLastError (error);
         return false;
     }
+
+#if JUCE_MAC
+    if (kind != WasapiSourceKind::renderLoopback && ! (workerTestHooks != nullptr && workerTestHooks->run != nullptr))
+    {
+        error = "Core Audio system loopback only supports render loopback mode on macOS.";
+        setLastError (error);
+        return false;
+    }
+#endif
 
     if (expectedSampleRate <= 0.0)
     {
@@ -294,6 +312,9 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
     resyncCounter.store (0, std::memory_order_release);
     priming.store (true, std::memory_order_release);
     idle.store (false, std::memory_order_release);
+    selfProcessExcluded.store (false, std::memory_order_release);
+    externalPeakLeft = 0.0f;
+    externalPeakRight = 0.0f;
     latestPeakLeft.store (0.0f, std::memory_order_release);
     latestPeakRight.store (0.0f, std::memory_order_release);
     latestBufferFillMs.store (0.0, std::memory_order_release);
@@ -649,6 +670,7 @@ LoopbackCaptureDiagnostics WasapiLoopbackCapture::getDiagnostics() const
     diagnostics.resyncCount = resyncCounter.load (std::memory_order_acquire);
     diagnostics.priming = priming.load (std::memory_order_acquire);
     diagnostics.idle = idle.load (std::memory_order_acquire);
+    diagnostics.selfProcessExcluded = selfProcessExcluded.load (std::memory_order_acquire);
     diagnostics.latestPeakAbs = { latestPeakLeft.load (std::memory_order_acquire),
                                   latestPeakRight.load (std::memory_order_acquire) };
 
@@ -911,6 +933,58 @@ void WasapiLoopbackCapture::run()
     releaseCom (audioClient);
     releaseCom (device);
     releaseCom (enumerator);
+#elif JUCE_MAC
+    if (requestedKind.load (std::memory_order_acquire) != WasapiSourceKind::renderLoopback)
+    {
+        setLastError ("Core Audio system loopback only supports render loopback mode on macOS.");
+        return;
+    }
+
+    CoreAudioProcessTap tap;
+    CoreAudioTapStartConfig config;
+    config.deviceUid = requestedDeviceId;
+    config.expectedSampleRate = requestedSampleRate;
+    config.muteTappedProcesses = true;
+
+    CoreAudioTapSessionCallbacks callbacks;
+    callbacks.context = this;
+    callbacks.onAudioBlock = [] (void* ctx,
+                                 const float* const* channelData,
+                                 int numChannels,
+                                 int numFrames,
+                                 bool interleaved,
+                                 const float* interleavedData) noexcept
+    {
+        if (auto* self = static_cast<WasapiLoopbackCapture*> (ctx))
+            self->pushExternalAudioBlock (channelData, numChannels, numFrames, interleaved, interleavedData);
+    };
+
+    const auto startResult = tap.start (config, callbacks);
+    if (! startResult.started)
+    {
+        setLastError (startResult.error.isNotEmpty()
+                          ? startResult.error
+                          : "Could not start macOS Core Audio process tap.");
+        return;
+    }
+
+    {
+        const juce::ScopedLock lock (diagnosticsLock);
+        currentDeviceName = startResult.resolvedDeviceName;
+    }
+
+    runningSampleRate.store (startResult.sampleRate, std::memory_order_release);
+    const auto capturedChannels = juce::jlimit (1, maximumCapturedChannels, startResult.channelCount);
+    sourceChannelCount.store (capturedChannels, std::memory_order_release);
+    lastKnownSourceChannelCount.store (capturedChannels, std::memory_order_release);
+    selfProcessExcluded.store (startResult.selfProcessExcluded, std::memory_order_release);
+    running.store (true, std::memory_order_release);
+
+    while (! threadShouldExit())
+        wait (20);
+
+    running.store (false, std::memory_order_release);
+    tap.stop();
 #else
     setLastError ("WASAPI input is only available on Windows.");
 #endif
@@ -981,6 +1055,52 @@ void WasapiLoopbackCapture::writeFrame (const std::array<float, maximumCapturedC
         ring[(size_t) channel][slot] = samples[(size_t) channel];
     writeFrameIndex.store (index + 1, std::memory_order_release);
     capturedFrameCount.fetch_add (1, std::memory_order_acq_rel);
+}
+
+void WasapiLoopbackCapture::pushExternalAudioBlock (const float* const* channelData,
+                                                    int numChannels,
+                                                    int numFrames,
+                                                    bool interleaved,
+                                                    const float* interleavedData) noexcept
+{
+    if (numFrames <= 0 || numChannels <= 0)
+        return;
+
+    const auto capturedChannels = juce::jlimit (1, maximumCapturedChannels, numChannels);
+    maximumPlaybackPacketFrames.store (std::max (maximumPlaybackPacketFrames.load (std::memory_order_relaxed),
+                                                 static_cast<unsigned> (numFrames)),
+                                       std::memory_order_release);
+
+    for (int frame = 0; frame < numFrames; ++frame)
+    {
+        std::array<float, maximumCapturedChannels> samples {};
+        if (interleaved)
+        {
+            if (interleavedData != nullptr)
+            {
+                const auto base = static_cast<size_t> (frame) * static_cast<size_t> (numChannels);
+                for (int ch = 0; ch < capturedChannels; ++ch)
+                    samples[static_cast<size_t> (ch)] = sanitiseInput (interleavedData[base + static_cast<size_t> (ch)]);
+            }
+        }
+        else if (channelData != nullptr)
+        {
+            for (int ch = 0; ch < capturedChannels; ++ch)
+            {
+                const auto* ptr = channelData[ch];
+                samples[static_cast<size_t> (ch)] = ptr != nullptr ? sanitiseInput (ptr[frame]) : 0.0f;
+            }
+        }
+
+        const auto left = samples[0];
+        const auto right = capturedChannels > 1 ? samples[1] : left;
+        externalPeakLeft = juce::jmax (externalPeakLeft * 0.9995f, std::abs (left));
+        externalPeakRight = juce::jmax (externalPeakRight * 0.9995f, std::abs (right));
+        writeFrame (samples, capturedChannels);
+    }
+
+    latestPeakLeft.store (externalPeakLeft, std::memory_order_release);
+    latestPeakRight.store (externalPeakRight, std::memory_order_release);
 }
 
 float WasapiLoopbackCapture::readInterpolatedSample (int channel, double position) const noexcept

@@ -39,6 +39,7 @@ struct LoopbackCaptureDiagnostics
     std::uint64_t resyncCount = 0;
     bool priming = false;
     bool idle = false;
+    bool selfProcessExcluded = false;
     std::array<float, 2> latestPeakAbs { 0.0f, 0.0f };
 };
 
@@ -104,6 +105,11 @@ private:
     void recordCaptureDiscontinuity() noexcept;
     void writeFrame (const std::array<float, maximumCapturedChannels>& samples,
                      int channelCount) noexcept;
+    void pushExternalAudioBlock (const float* const* channelData,
+                                 int numChannels,
+                                 int numFrames,
+                                 bool interleaved,
+                                 const float* interleavedData) noexcept;
     float readInterpolatedSample (int channel, double position) const noexcept;
     void setLastError (const juce::String& error);
     juce::String getLastError() const;
@@ -149,8 +155,11 @@ private:
     std::atomic<std::uint64_t> resyncCounter { 0 };
     std::atomic<bool> priming { false };
     std::atomic<bool> idle { false };
+    std::atomic<bool> selfProcessExcluded { false };
     std::atomic<float> latestPeakLeft { 0.0f };
     std::atomic<float> latestPeakRight { 0.0f };
+    float externalPeakLeft = 0.0f;
+    float externalPeakRight = 0.0f;
     std::atomic<double> latestBufferFillMs { 0.0 };
     std::atomic<double> latestPlaybackTargetLatencyMs { 0.0 };
     std::atomic<double> latestReadRatio { 1.0 };

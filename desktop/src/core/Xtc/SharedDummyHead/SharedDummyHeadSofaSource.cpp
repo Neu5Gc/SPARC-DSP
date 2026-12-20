@@ -110,7 +110,9 @@ std::vector<juce::File> builtInSourceCandidates()
     };
 
     addSearchRoots (juce::File::getCurrentWorkingDirectory());
-    addSearchRoots (juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory());
+    const auto exeDir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+    addSearchRoots (exeDir.getSiblingFile ("Resources"));
+    addSearchRoots (exeDir);
 
     std::sort (candidates.begin(), candidates.end(),
                [] (const juce::File& a, const juce::File& b) { return a.getFullPathName() < b.getFullPathName(); });

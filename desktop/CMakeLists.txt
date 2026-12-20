@@ -95,8 +95,8 @@ endif()
 set(SPARC_JUCE_VERSION "${SPARC_JUCE_VERSION}" CACHE INTERNAL "JUCE version verified for this build" FORCE)
 message(STATUS "JUCE version: ${SPARC_JUCE_VERSION}")
 
-if(NOT WIN32 OR NOT SPARC_PUBLIC_RELEASE)
-    message(FATAL_ERROR "This target is the Windows public application.")
+if((NOT WIN32 AND NOT APPLE) OR NOT SPARC_PUBLIC_RELEASE)
+    message(FATAL_ERROR "This target supports the Windows and macOS public application.")
 endif()
 set(XTC_COMMON_JUCE_LIBS
     juce::juce_audio_basics
@@ -144,5 +144,20 @@ if(BUILD_TESTING)
     add_test(NAME desktop_native_mimo COMMAND desktop_receiver_test --native-mimo)
     set_tests_properties(desktop_native_mimo PROPERTIES TIMEOUT 240)
     add_test(NAME desktop_xtc COMMAND desktop_receiver_test --xtc)
-    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test)
+    if(APPLE)
+        add_executable(desktop_macos_port_test
+            tests/MacOsPortTest.cpp
+            apps/processor/Audio/Loopback/WasapiLoopbackCapture.cpp
+            apps/processor/Audio/Loopback/CoreAudioProcessTap.mm)
+        set_source_files_properties(apps/processor/Audio/Loopback/CoreAudioProcessTap.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_include_directories(desktop_macos_port_test PRIVATE apps/processor)
+        target_link_libraries(desktop_macos_port_test PRIVATE xtc_core ${XTC_COMMON_JUCE_LIBS})
+        xtc_apply_common_definitions(desktop_macos_port_test)
+        add_test(NAME desktop_macos_port COMMAND desktop_macos_port_test --bundle-resources "$<TARGET_BUNDLE_CONTENT_DIR:SPARCDSP>/Resources")
+        set_tests_properties(desktop_macos_port PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test desktop_macos_port_test)
+    else()
+        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test)
+    endif()
 endif()
