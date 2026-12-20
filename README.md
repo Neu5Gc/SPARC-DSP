@@ -1,36 +1,50 @@
 # SPARC DSP
 
-**게임과 음악을 듣는 자리에서 입력과 출력을 연결하고, 가상 스피커를 배치하고, 직접 측정한 응답으로 소리를 조정하는 Windows 오디오 앱입니다.**
+**SPARC DSP는 게임과 음악의 공간감을 조절하고, 내 방과 스피커를 측정해 소리를 보정하는 Windows 앱입니다.** 헤드폰으로 게임을 들으면서 가상 스피커를 앞뒤로 옮겨 보세요. 같은 장면에서 일반 재생과 공간 재생을 바꿔 가며 방향감이 어떻게 달라지는지 비교할 수 있습니다.
 
-[**Windows x64 사전 출시판 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases/download/desktop-preview-20261218/SPARC-DSP-Windows-x64.zip) · [설정 안내](desktop/START.ko.txt) · [English](#english-quick-start)
+[**Windows x64 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases) · [처음 소리 내기](docs/first-playback.ko.md) · [English](#english-quick-start)
 
-ZIP을 전부 풀고 **SPARC DSP.exe**를 실행하세요. 설치 프로그램과 드라이버는 들어 있지 않습니다. GitHub의 *Code → Download ZIP*은 개발용 소스입니다.
+첫 Windows 릴리스의 **Assets**에서 파일 하나를 고르세요. 현재 공개판은 서명되지 않은 사전 출시판입니다.
 
-[출시 파일 보기](https://github.com/Neu5Gc/SPARC-DSP/releases)에서 `SPARC-DSP-Setup-x64.exe`가 첨부된 버전은 설치기로도 사용할 수 있습니다. macOS용 앱은 [이식 작업](https://github.com/Neu5Gc/SPARC-DSP/pull/18)과 실기 검증이 진행 중입니다. [유지관리자용 패키지 제작 안내](docs/development/desktop-release.ko.md)
+| 원하는 방식 | 받을 파일 | 시작 방법 |
+| --- | --- | --- |
+| 설치해서 사용하기 | `SPARC-DSP-Setup-x64.exe` | 현재 Windows 계정에 설치합니다. 웹캠 트래커는 나중에 설정에서 추가할 수 있습니다. |
+| 설치 없이 사용하기 | `SPARC-DSP-Windows-x64.zip` | 새 폴더에 전부 풀고 **SPARC DSP.exe**를 실행합니다. |
+
+**Code → Download ZIP**은 개발용 소스입니다. 예전 ZIP 사용자는 새 파일을 따로 받으세요. 이후에는 **장치 설정 → 장치·환경 설정 → 업데이트 확인**에서 새 버전을 확인할 수 있습니다. [설치·업데이트·제거 안내](desktop/installer/README.md)
+
+## 처음 듣는다면
+
+게임이나 음악이 재생되는 장치와 실제로 들을 장치를 따로 준비하세요. 예를 들어 게임 소리를 HDMI 모니터로 보내고, SPARC DSP가 그 소리를 받아 USB 헤드폰으로 내보내게 할 수 있습니다. **음량을 낮추고** [입력과 출력을 연결](docs/first-playback.ko.md)한 뒤 일반 재생부터 확인하세요.
+
+![재생의 공간 구성 화면. 위에서 본 가상 스피커를 드래그하고 방위각과 고도를 조절합니다.](docs/images/spatial.png)
+
+*장치를 연결하지 않고 실행한 공개판 화면입니다. 위쪽 미터는 입력을 기다리고 있습니다.*
 
 | 하고 싶은 일 | 앱에서 시작할 곳 |
 | --- | --- |
-| 게임이나 음악 듣기 | **장치 설정 → 장치·환경 설정**에서 소리가 나오는 장치의 루프백 입력과 별도 출력을 고르고 **재생**에서 채널을 확인합니다. 처음에는 음량을 낮추세요. |
-| 헤드폰으로 공간감 조절하기 | **재생 → 공간 구성**에서 가상 스피커를 배치하고 기본 응답이나 측정한 응답으로 비교합니다. |
-| 내 방과 스피커 측정하기 | 앱의 측정 창에서 측정하고 룸 보정에 쓸 응답을 확인합니다. 측정 창도 같은 실행 파일로 열립니다. |
-| MAT 2.1 게임 입력 시험하기 | 호환 **SPARC Virtual AVR**을 입력으로 선택하고 **재생 → 재생 환경·출력 배정 → MAT 2.1 실험**을 켭니다. |
+| 어느 채널에 소리가 들어오는지 보기 | **재생 → 입력 모니터**에서 채널별 레벨을 확인합니다. |
+| 헤드폰에서 가상 스피커 듣기 | **재생 → 공간 구성**에서 소스를 추가하고 위치를 바꿉니다. |
+| 내 방과 스피커 측정하기 | **측정**에서 마이크와 출력을 고르고 레벨을 확인한 다음 스윕을 녹음합니다. |
+| 좌우 스피커의 소리가 반대편 귀로 새는 정도 줄이기 | **재생 → 물리 스피커 XTC → 설계·적용**에서 청취 위치의 48 kHz 4채널 응답이나 공유 더미 헤드를 선택합니다. [XTC와 머리 추적](desktop/README.md#stereo-xtc) |
+| 저역 잔향 조절하기 | [양귀 BRIR 전처리](desktop/README.md#binaural-brir)는 앱에서 바로 쓸 수 있습니다. 물리 출력·가상 소스 MIMO 설계에는 [추가 설치](desktop/README.md#low-band-mimo)가 필요합니다. |
 
-MAT 2.1은 호환 수신 장치가 이미 작동하는 환경에서만 사용할 수 있습니다. 7.1.4 고정 채널과 최대 20개 동적 객체를 처리합니다. 객체 좌표는 추정값이며 실제 게임에서의 방향과 음질은 검증 중입니다. [입력 형식과 시험 범위](docs/development/mat21.ko.md)
+<details>
+<summary>스피커 XTC와 양 귀 측정 화면 보기</summary>
 
-[가상 AVR 드라이버 소스와 빌드 방법](desktop/driver/README.md)을 공개합니다. 현재 사전 출시 ZIP은 새 가상 장치를 설치하지 않습니다. 일반 Windows용 서명과 접근 서비스 설치 검증이 남아 있습니다.
+![물리 스피커 XTC의 BRIR 가져오기와 필터 설계 화면](docs/images/xtc.png)
 
-### 이 소스에서 빌드하면 추가로 쓸 수 있는 기능
+![양 귀 측정의 마이크 채널과 스윕 설정 화면](docs/images/measurement.png)
 
-아래 기능은 위의 **12월 18일 사전 출시 ZIP에는 없습니다**.
+</details>
 
-- **[Windows 설치기](desktop/installer/README.md)** — 기본 앱을 설치하고 웹캠 트래커를 선택할 수 있습니다. 나중에 설정에서 트래커를 받아도 됩니다. 업데이트 확인은 GitHub의 새 출시 정보를 확인하며 앱을 종료하거나 자동 설치하지 않습니다.
-- **[가상 AVR 시험 옵션](desktop/driver/TESTING.ko.md)** — 전용 시험 PC용 설치기에 드라이버 파일을 선택 사항으로 포함할 수 있습니다. 장치 등록과 관리자 승인이 필요한 부팅 설정은 직접 선택합니다. 일반 재생에는 필요 없습니다.
+## 게임 공간 음향과 지원 범위
 
-- **스피커와 헤드폰에서 XTC 비교** — 재생 화면에서 XTC를 열고 48 kHz 전면 스피커 쌍의 4채널 BRIR이나 공유 더미 헤드를 선택합니다. 고정 정규화 역필터와 RACE 기본·수동을 지원합니다. 스피커는 실제 청취 위치의 응답을 쓰고 헤드폰은 가상 스피커를 통해 결과를 듣습니다. [설계와 추적 범위](desktop/README.md#stereo-xtc)
-- **양귀 저역 MIMO** — [헤드폰 BRIR 전처리](desktop/README.md#binaural-brir)에서 좌우 귀에 함께 남는 저역 잔향을 줄입니다. 48 kHz 측정 BRIR과 앱만 있으면 됩니다.
-- **물리 출력·가상 소스 MIMO 설계** — 물리 출력 또는 가상 소스의 무지향성 응답으로 필터를 계산합니다. [선택 설치](desktop/README.md#low-band-mimo) 후 앱에서 결과를 검토하고 적용합니다.
+일반 Windows 오디오 재생에는 가상 AVR이 필요 없습니다. **MAT 2.1은 실험 기능**입니다. 호환 [SPARC Virtual AVR](desktop/driver/README.md)이 이미 동작하는 PC에서 입력을 선택하고 **재생 → 재생 환경·출력 배정 → MAT 2.1 실험**을 켭니다. 고정 7.1.4 채널과 최대 20개 동적 슬롯을 처리합니다. 실제 게임에서의 객체 위치와 음질은 검증 중입니다. [시험 범위](docs/development/mat21.ko.md)
 
-FDRP와 연구용 생성기, ASIO는 포함하지 않습니다. 웹캠 트래커는 선택 시 공식 배포처에서 받습니다. [앱 빌드 및 검증](desktop/README.md) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
+일반 설치기와 ZIP에는 가상 AVR 드라이버, ASIO, FDRP가 없습니다. [드라이버 시험](desktop/driver/TESTING.ko.md)은 전용 시험 PC용입니다. [macOS 이식](https://github.com/Neu5Gc/SPARC-DSP/pull/18)은 진행 중입니다.
+
+[앱 빌드 및 검증](desktop/README.md) · [출시 절차](docs/development/desktop-release.ko.md) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
 
 ## 개발용 오프라인 음악 비교 예제
 
@@ -161,9 +175,11 @@ if (!result) throw std::runtime_error(result.error);
 
 ## English quick start
 
-[Download SPARC DSP for Windows x64](https://github.com/Neu5Gc/SPARC-DSP/releases/download/desktop-preview-20261218/SPARC-DSP-Windows-x64.zip), extract the entire archive and launch **SPARC DSP.exe**. Start at low volume. Select a loopback source and a different playback device, check the input channels, then set up spatial processing. Run the same executable with `--capture` for measurement. The interface is primarily in Korean.
+[Windows x64 downloads](https://github.com/Neu5Gc/SPARC-DSP/releases) · [Setup and portable ZIP](docs/first-playback.ko.md)
 
-Experimental MAT 2.1 input needs a working SPARC Virtual AVR. The package includes no driver. Moving objects have been tested with synthetic signals. Live game coordinates and listening quality remain unverified. See [desktop build instructions](desktop/README.md) and the [library examples](#시작하기).
+In the newest Windows release, choose **SPARC-DSP-Setup-x64.exe** for a per-user install or extract **SPARC-DSP-Windows-x64.zip** and run **SPARC DSP.exe**. Both are unsigned previews. The interface is primarily in Korean. Start at low volume. Select a WASAPI loopback source and a different output device, check the input meters, then assign the playback channels. The same app handles measurement, virtual speakers and stereo crosstalk cancellation.
+
+Experimental MAT 2.1 needs a working SPARC Virtual AVR. No driver is bundled. Live game coordinates and listening quality remain unverified. See the [desktop build instructions](desktop/README.md) and [library examples](#시작하기).
 
 ## 라이선스
 

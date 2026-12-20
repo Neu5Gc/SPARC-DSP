@@ -44,3 +44,18 @@ shasum -a 256 "/path/SPARC-DSP-macOS-arm64.zip"
 - [ ] 시험한 OS, 서명 상태, 미검증 기능을 릴리스 설명에 적었다. 실제 게임의 MAT 2.1 객체 위치와 청취 결과를 자동 시험과 구분했다.
 - [ ] 각 플랫폼에서 검증한 파일만 첨부했다. Windows와 Mac을 한 릴리스에 제공할 경우 최종 해시 목록에 양쪽 파일을 모두 넣었다.
 - [ ] 게시 뒤 내려받은 바이트를 해시와 대조하고, README의 다운로드 링크 및 설치된 앱의 업데이트 확인을 검증했다.
+
+## Windows 다운로드가 뒤처지지 않도록 관리하기
+
+재생·측정·설치 동작이 바뀐 PR을 병합하면, 새 Windows 배포가 필요한지 같은 작업에서 확인합니다. [Releases](https://github.com/Neu5Gc/SPARC-DSP/releases)에서 가장 최근에 공개한 Windows 설치기와 ZIP의 태그를 찾습니다. 사전 출시판도 포함합니다. GitHub의 기본 소스 ZIP과 초안은 제외합니다.
+
+1. 태그가 가리키는 커밋과 현재 공개 main을 대조합니다. `git diff --stat <태그> origin/main -- desktop src assets CMakeLists.txt`로 시작하고, 패키지 스크립트가 읽는 공용 파일과 의존성도 확인합니다. PR을 미리 배포한 경우 태그 쪽에만 있는 기능이 사라지지 않는지 확인합니다. 문서만 바뀌거나 이미 배포한 내용과 같으면 재빌드하지 않습니다.
+2. 변경이 있으면 공개 커밋과 고유 태그로 위의 Windows 절차를 수행합니다. 기존 태그의 파일을 교체하지 않습니다. 지원 범위, 달라진 점과 미검증 항목을 적고 승인된 범위에서 설치기·ZIP·SHA256SUMS를 함께 게시합니다. 검증이 막히면 원인과 다음 확인 항목을 PR에 남깁니다.
+3. 게시 전과 게시 후 각각 아래 명령을 실행합니다. 게시 후에는 빈 폴더로 세 파일을 다시 내려받고, **게시 전 보관한 SHA256SUMS와 다시 받은 목록이 같은지도** 확인합니다. 검증기는 설치기 안의 ZIP, ZIP 내부 파일별 체크섬, 대응 소스 커밋과 앱의 업데이트 태그를 검사합니다. 파일 서명이나 장치 동작을 검증하는 명령은 아닙니다.
+
+```powershell
+python -I -B desktop/scripts/verify_windows_release.py $directory $revision $tag
+if ($LASTEXITCODE -ne 0) { throw 'Windows release verification failed' }
+```
+
+README의 공통 다운로드 링크는 릴리스 목록을 가리킵니다. 릴리스별 설치기와 ZIP 링크에는 그 릴리스의 태그를 씁니다. 앱의 **업데이트 확인**은 공개된 Windows 파일의 게시 시각과 설치 폴더의 `RELEASE-TAG.txt`를 사용합니다. 게시 뒤 새 태그가 표시되는지 확인하세요.
