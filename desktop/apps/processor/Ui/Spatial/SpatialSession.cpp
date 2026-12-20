@@ -558,7 +558,9 @@ struct SpatialSession::Impl
             }
             else forgetListeningSources();
             brirSourceDetail=brirSourceFailed?juce::String::fromUTF8("BRIR 준비 실패 · ")+result.error
-                :juce::String::fromUTF8("BRIR 준비 완료 · ")+(state.correctionMode==0
+                :juce::String::fromUTF8("BRIR 준비 완료 · ")+(state.brirPreparation.binauralMimo
+                    ?juce::String::fromUTF8("양귀 저역 MIMO 보정 완료 · 공간 구성에서 적용하세요.")
+                    :state.correctionMode==0
                     ?juce::String::fromUTF8("선택한 원본 준비 결과를 사용합니다. 소스 MIMO는 사용하지 않습니다.")
                     :juce::String::fromUTF8("원본 준비 → 소스 MIMO 결과를 공간 재구성에 한 번 사용합니다."));
             if(owner.onConfigurationChanged)owner.onConfigurationChanged();
@@ -569,7 +571,7 @@ struct SpatialSession::Impl
     {
         const auto& b=c.brirPreparation;const auto& t=c.filterLatency;const auto& h=c.headphoneRoom;const auto& e=c.headphoneEtc;
         juce::String key=juce::String((int)c.destination)+"|"+juce::String((int)c.listeningLayout)+"|"+juce::String(c.secondaryListeningLayout?(int)*c.secondaryListeningLayout:-1)+"|"+juce::String(c.brirPlaybackTaps);
-        for(const auto v:{(double)t.mode,(double)t.targetPrefixPolicy,t.brirPrePeakMs,t.targetPrePeakMs,t.manualBrirTrimMs,t.manualTargetTrimMs,(double)h.mode,(double)h.designPreparation,h.designWindowMs,(double)h.decayEnabled,h.relativeRegularization,h.designDelayMs,(double)h.automaticDelay,(double)h.matchReferenceLevel,(double)h.physicalReferencePlayback,(double)b.bassEnabled,(double)b.alignDirectSound,b.crossoverLowHz,b.crossoverHighHz,(double)b.bassTargetChannel,e.strength,e.protectMs,e.transitionMs,e.maximumCutDb,(double)e.limitAttenuation})key+="|"+juce::String(v,17);
+        for(const auto v:{(double)t.mode,(double)t.targetPrefixPolicy,t.brirPrePeakMs,t.targetPrePeakMs,t.manualBrirTrimMs,t.manualTargetTrimMs,(double)h.mode,(double)h.designPreparation,h.designWindowMs,(double)h.decayEnabled,h.relativeRegularization,h.designDelayMs,(double)h.automaticDelay,(double)h.matchReferenceLevel,(double)h.physicalReferencePlayback,(double)b.bassEnabled,(double)b.alignDirectSound,(double)b.binauralMimo,b.crossoverLowHz,b.crossoverHighHz,(double)b.bassTargetChannel,e.strength,e.protectMs,e.transitionMs,e.maximumCutDb,(double)e.limitAttenuation})key+="|"+juce::String(v,17);
         key+="|"+juce::String(c.correctionMode)+"|"+juce::String(c.correctionUpperHz,17)+"|"+juce::String(c.fdwCycles,17)+"|"+juce::String((int)c.sourceMimoSharedReference)+"|"+c.sourceMimoFile+"|"+c.sourceMimoSha256+"|"+juce::String((int)c.learnedHrtfEnabled);
         key+="|"+b.bassTargetFile+"|"+c.headphoneEtcTargetCsv+"|"+juce::String((int)h.useSpeakerGenerator)+"|"+juce::JSON::toString(persistence::serialiseGeneratorSettings(h.generator));
         for(const auto& a:c.virtualBrirs)key+="|"+juce::String(a.channelId)+"|"+a.stereoFile+"|"+a.stereoSha256+"|"+juce::String(a.leftChannel)+"|"+juce::String(a.rightChannel)+"|"+a.omniFile+"|"+juce::String(a.omniChannel);
@@ -1627,7 +1629,7 @@ void SpatialSession::prepareBrirSource(bool useUnchangedOriginal)
     {
         auto& c=impl->state;
         const auto prior=spatial::brirSourceRecipe(c);
-        c.brirPreparation.alignDirectSound=false;c.brirPreparation.bassEnabled=false;
+        c.brirPreparation.binauralMimo=false;c.brirPreparation.alignDirectSound=false;c.brirPreparation.bassEnabled=false;
         c.filterLatency.mode=0;c.headphoneRoom.decayEnabled=false;c.correctionMode=0;
         // Confirming already unprocessed originals for a second listening
         // mode must not discard verification of the first. Re-read either way.

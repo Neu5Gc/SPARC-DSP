@@ -439,7 +439,7 @@ SpatialGraphDesign designSpatialBasis(const SpatialConfiguration& request,const 
     {
         auto roomSettings=sourceRoomSettings(request);
         auto sourceSettings=request.brirPreparation;
-        const bool sourceActive=sourceSettings.bassEnabled||sourceSettings.alignDirectSound;
+        const bool sourceActive=sourceSettings.bassEnabled||sourceSettings.alignDirectSound||sourceSettings.binauralMimo;
         const bool roomActive=recordingLatencyOnly||sourceActive||request.correctionMode!=0||roomSettings.mode!=0||roomSettings.decayEnabled
             ||(request.field.enabled&&request.filterLatency.mode!=0);
         DownmixOptions options;options.missingLfe=MissingLfePolicy::retainSeparately;

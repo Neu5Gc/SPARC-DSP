@@ -114,6 +114,9 @@ set(XTC_CORE_SOURCES
  Spatialization/SpatialSweepImport.cpp
  Measurements/BrirVoicing.cpp
  Spatialization/SpatialBrirVoicing.cpp
+ Spatialization/BinauralBrirPreparation.cpp
+ ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Measurements/BinauralLowBandMimo.cpp
+ ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Measurements/BinauralMimoMetrics.cpp
  Spatialization/SpatialBrir.cpp
  Spatialization/SpatialBrirExport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Xtc/Generation/GeneratorMath.cpp
