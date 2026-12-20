@@ -176,6 +176,8 @@ HeadphoneRoomResult prepareHeadphoneRoom (const std::vector<StereoBrir>& source,
     {
         checkCancelled (cancelled);
         require (validHeadphoneRoomSettings (settings), "Invalid headphone room mode, regularization (1e-8 to 1), or modelling delay (0 to 64 ms).");
+        require(settings.mode == 0 || (settings.mode == 1 && settings.useSpeakerGenerator
+                && generation::publicStereoSupported(settings.generator)), "Unsupported virtual XTC settings.");
         const bool monoRequested=settings.mode!=0&&settings.generator.monoCorrection!=generation::MonoCorrectionMode::off;
         require(!monoRequested||(settings.mode==1&&settings.useSpeakerGenerator),
             "Mono correction requires fixed stereo audition with the selected Speaker generator; multichannel and legacy ear-target modes are unsupported.");

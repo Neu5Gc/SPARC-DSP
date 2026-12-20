@@ -718,8 +718,6 @@ private:
     }
     juce::String unavailableReason(WorkbenchPage page) const
     {
-        if(page==WorkbenchPage::xtc||page==WorkbenchPage::analysis)
-            return juce::String::fromUTF8("공개판에는 XTC 필터 설계와 결과 보고서가 포함되지 않습니다.");
         const auto& state=controller.state();const bool headphones=state.selected==PlaybackOutputType::headphones;
         if((page==WorkbenchPage::source||page==WorkbenchPage::timing)&&!headphones&&measuredBrirRequired&&measuredBrirRequired())return {};
         if((page==WorkbenchPage::headphone||page==WorkbenchPage::source||page==WorkbenchPage::timing||page==WorkbenchPage::sourceMimo)&&!headphones)return juce::String::fromUTF8("헤드폰 청취 환경에서 사용");

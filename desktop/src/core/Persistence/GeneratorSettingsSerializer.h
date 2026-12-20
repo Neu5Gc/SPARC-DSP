@@ -10,6 +10,8 @@ inline generation::Settings legacyGeneratorSettings() noexcept
 {
     generation::Settings settings;
     settings.kind = generation::GeneratorKind::fdrpLegacy;
+    settings.raceModel = generation::RaceModel::smooth;
+    settings.regularization = generation::RegularizationPolicy::spectralEnergy;
     return settings;
 }
 
