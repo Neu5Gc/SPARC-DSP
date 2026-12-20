@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "VirtualAvr/AvrDecode.h"
 #include "MatFixture.h"
+#include "JuceIncludes.h"
+#include "HeadTracking/PackagedTrackingRuntime.h"
+#include "Ui/Settings/ReleaseCheck.h"
 #include <cstring>
+#include <iostream>
 #include <cstdio>
 #include <stdexcept>
 
@@ -45,9 +49,32 @@ static void advance(SparcPacketHeader& h)
 void checkRender(const std::vector<avr::Frame>&);
 
 void checkPublicXtc();
+void checkTrackerInstall (const juce::File&);
 
 int main(int argc, char** argv) try
 {
+    // Opt-in developer check. No camera, helper process or persistent install.
+    if (argc == 2 && std::strcmp(argv[1], "--check-online") == 0)
+    {
+        const auto releases = xtc::releases::query();
+        std::cout << juce::JSON::toString (releases, true) << std::endl;
+        if (releases["tag"].toString().isEmpty()) return 2;
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("sparc-online-" + juce::Uuid().toString());
+        if (folder.exists() || folder.createDirectory().failed()) return 3;
+        struct Cleanup { juce::File path; ~Cleanup() { path.deleteRecursively(); } } cleanup {folder};
+        auto installed = xtc::head_tracking::installer::install (folder.getChildFile ("tracker"), [] {return false;},
+            [] (int p) { if (p % 20 == 0) std::cout << p << std::endl; });
+        if (installed.failed()) throw std::runtime_error (installed.getErrorMessage().toStdString());
+        puts ("Online tracker verification PASS");
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--tracker") == 0)
+    {
+        checkTrackerInstall (argc > 2 ? juce::File (juce::String::fromUTF8 (argv[2])) : juce::File{});
+        puts ("Tracker installer PASS");
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;

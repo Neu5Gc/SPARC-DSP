@@ -8,6 +8,7 @@ if(WIN32)
 endif()
 
 add_library(sparc_spatial_runtime STATIC
+    HeadTracking/PackagedTrackingRuntime.cpp
     Audio/Spatial/MimoPluginHost.cpp
     Audio/Spatial/PreparedBusStage.cpp
     Audio/Spatial/PreparedOutputMatrices.cpp
@@ -21,6 +22,7 @@ add_library(sparc_spatial_runtime STATIC
     Audio/Spatial/IrExport.cpp)
 target_include_directories(sparc_spatial_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sparc_spatial_runtime PUBLIC sparc_mimo_ui xtc_core ${XTC_COMMON_JUCE_LIBS})
+target_link_libraries(sparc_spatial_runtime PRIVATE winhttp shell32 ole32 uuid)
 xtc_apply_common_definitions(sparc_spatial_runtime)
 
 set(SPARC_MEASUREMENT_SOURCES

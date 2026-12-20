@@ -14,7 +14,7 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 & $exe
 ```
 
-The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. They do not install drivers or change boot policy.
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
 
 ## Stereo XTC
 
@@ -27,6 +27,12 @@ Each point uses one response. A lateral tracking bank uses five points with a co
 The app build and archive include the schema and worker source. To enable design, use 64-bit Python 3.12 with venv and pip. From the folder containing SPARC DSP.exe run `python -I mimo/setup.py`. This downloads NumPy into an app-local virtual environment on first use. Keep the base interpreter installed. Build a new environment after moving the app. No Python environment is needed for normal playback or XTC.
 
 For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests.
+
+## Installer and optional features
+
+See the [per-user setup guide](installer/README.md). The optional webcam component downloads OpenSeeFace v1.20.4 and two DirectShow fixes from the [upstream release](https://github.com/emilianavt/OpenSeeFace/releases/tag/v1.20.4) on request. Source checksums and 129 unpacked file hashes are pinned. The runtime stays under `%LOCALAPPDATA%/SPARC DSP/Open/HeadTracking`. The installer and settings use the same implementation. Installing the tracker never starts a camera. A damaged copy is retained under an unverified name during repair.
+
+Update checks run only on request. The app reads public release metadata from GitHub, including prereleases, and opens the project's release page in the browser on a separate click. Pass `--release-tag TAG` to package.py only when building a corresponding release. Untagged builds cannot establish update order. The optional developer test `build/Release/desktop_receiver_test.exe --check-online` checks the release feed and downloads the pinned tracker to a temporary folder without running it.
 
 ## Release check
 
@@ -43,3 +49,6 @@ For device testing start at low volume, select separate loopback and output devi
 ## Virtual AVR
 
 See [driver build and release checks](driver/README.md). The driver and the named access service must already be working for normal user playback. Packaging a signed driver is optional and does not install or register a device.
+
+
+For an isolated test PC, first build the driver. Use `--test-avr --signtool <SDK path> --inf2cat <WDK path>` with an output name ending in `-AVR-Test.zip` and package that archive with the installer script. This creates a fresh short-lived test certificate, signs the driver and its catalog, and discards the signing key. The test package is incompatible with `--signed-avr`. It does not install certificates, register devices, install the access service or reboot. Read [the testing and recovery guide](driver/TESTING.ko.md) before changing a test machine. Leave the normal Windows configuration intact for regular playback.

@@ -1227,9 +1227,9 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
     const bool accessChanged=refreshLoopbackDevicesButton.isVisible()!=(loopbackEnabled||showAccess);
     refreshLoopbackDevicesButton.setVisible(loopbackEnabled||showAccess);
     refreshLoopbackDevicesButton.setEnabled ((loopbackEnabled||(showAccess&&!avr.connecting))&&!isDeviceEditingBlocked());
-    refreshLoopbackDevicesButton.setButtonText (audioEngine.isUsingVirtualAvrInput() ? (avr.connecting?juce::String::fromUTF8("연결 중..."):juce::String::fromUTF8("자동 입력 접근 설정")) : juce::String::fromUTF8("새로 고침"));
+    refreshLoopbackDevicesButton.setButtonText (audioEngine.isUsingVirtualAvrInput() ? (avr.connecting?juce::String::fromUTF8("연결 중..."):juce::String::fromUTF8("AVR 다시 연결")) : juce::String::fromUTF8("새로 고침"));
     refreshLoopbackDevicesButton.setTooltip (audioEngine.isUsingVirtualAvrInput()
-        ? juce::String::fromUTF8("SPARC 입력을 읽을 수 있도록 허용합니다. Windows에서 관리자 승인을 요청할 수 있습니다. 설치된 SPARC 장치만 활성화합니다.")
+        ? juce::String::fromUTF8("설치된 가상 AVR에 다시 연결합니다. 시험용 드라이버 파일과 안내는 아래 가상 AVR 설정에서 확인하세요.")
         : mode==ProcessorInputSourceMode::wasapiSystemLoopback ? juce::String::fromUTF8("루프백 소스 새로 고침") : juce::String::fromUTF8("입력 장치 새로 고침"));
     const auto statusText = buildLoopbackStatusText();
     // Long driver errors must remain readable and selectable at narrow widths.
@@ -1484,7 +1484,7 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
         const std::pair<const char*, const char*> inputPhrases[] {
             { "SPARC input unavailable (Windows ", "SPARC 입력 사용 불가 (Windows " },
             { "Waiting for the device; reconnecting automatically.", "장치를 기다리며 자동으로 다시 연결합니다." },
-            { "Choose Set up automatic input access once. Later connections need no administrator prompt.", "‘자동 입력 접근 설정’을 한 번 실행하세요. 이후 연결에는 관리자 확인이 필요하지 않습니다." },
+            { "Choose Set up automatic input access once. Later connections need no administrator prompt.", "‘AVR 다시 연결’을 한 번 실행하세요. 이후 연결에는 관리자 확인이 필요하지 않습니다." },
             { "Connecting to SPARC Virtual AVR...", "SPARC Virtual AVR에 연결 중..." },
             { "Waiting for Windows input authorization...", "Windows 입력 접근 승인을 기다리는 중..." },
             { "Connected; waiting for audio from Windows.", "연결됨. Windows의 오디오 신호를 기다리는 중입니다." },
@@ -1497,6 +1497,8 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
             : d.connected ? juce::String::fromUTF8("자동 입력 연결됨")
             : d.connecting ? juce::String::fromUTF8("자동 입력 연결 중")
                            : juce::String::fromUTF8("자동 입력 미연결");
+        if (!d.connected && !d.connecting)
+            message = juce::String::fromUTF8 ("장치 및 접근 권한을 확인하세요. 아래 가상 AVR 설정에서 시험 드라이버 안내를 열 수 있습니다.") + "\n" + message;
         return state + "\n" + message + "\n" + juce::String (d.channels) + juce::String::fromUTF8("개 디코딩 채널 | 버퍼 ") + juce::String (d.bufferMs, 1)
             + juce::String::fromUTF8(" ms | 패킷 ") + juce::String ((juce::int64) d.packets) + juce::String::fromUTF8(" | 재설정 ") + juce::String ((juce::int64) d.resets)
             + juce::String::fromUTF8(" | 부족/초과 ") + juce::String ((juce::int64) d.underruns) + "/" + juce::String ((juce::int64) d.overruns)

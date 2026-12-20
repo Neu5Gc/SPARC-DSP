@@ -34,6 +34,8 @@ public:
     void anotherInstanceStarted (const juce::String& commandLine) override;
 
 private:
+    struct TrackerSetup;
+    std::unique_ptr<TrackerSetup> trackerSetup;
     struct ReviewCapture;
     std::unique_ptr<ReviewCapture> reviewCapture;
     void captureReview();
