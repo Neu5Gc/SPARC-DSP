@@ -1,5 +1,5 @@
 #include "Persistence/AppPaths.h"
-#include "Persistence/AppPaths.h"
+#include "Native/Design.h"
 #include "MimoAuthoring.h"
 #include "Spatialization/SourceVirtualReference.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -49,7 +49,7 @@ bool validRecipe(const juce::var& r)
 {
     if(r.isVoid())return true;
     if(!r.isObject()||r["format"].toString()!="sparc.mimo.authoring.v1"||(r["domain"].toString()!="source"&&r["domain"].toString()!="physical"))return false;
-    const auto m=r["measurement"];if(!m.isObject()||!m["settings"].isObject()||(int)m["schema_version"]!=1||(int)m["sample_rate"]!=48000)return false;
+    const auto m=r["measurement"];if(!m.getDynamicObject()||!m["settings"].getDynamicObject()||(int)m["schema_version"]!=1||(int)m["sample_rate"]!=48000)return false;
     for(auto* key:{"positions","speakers","inputs","measurements"})if(!m[key].isArray())return false;
     if(m["positions"].getArray()->size()>32||m["speakers"].getArray()->size()>24||m["inputs"].getArray()->size()>24||m["measurements"].getArray()->size()>768)return false;
     const auto numericOrDraft=[](const juce::var& v){return v.isString()?v.toString().length()<=256:(v.isInt()||v.isInt64()||v.isDouble())&&std::isfinite((double)v);};
@@ -143,23 +143,32 @@ DesignJob::Status DesignJob::status()const
 void DesignJob::start(const juce::var& recipe,const juce::File& configuredRuntime,const juce::File& jobs)
 {
     cancel();state=std::make_shared<State>();const auto shared=state;const auto request=copy(recipe);
-    const auto runtime=configuredRuntime==juce::File()?findRuntime():configuredRuntime;
+    juce::ignoreUnused (configuredRuntime); // Legacy callers may supply the old external worker location.
     const auto directory=(jobs==juce::File()?cacheDirectory().getChildFile("jobs"):jobs).getChildFile(juce::Uuid().toString());
     {const std::lock_guard<std::mutex> lock(shared->mutex);shared->status.running=true;shared->status.detail="Preparing measurement snapshot";shared->status.inputKey=fingerprint(request["measurement"]);shared->status.directory=directory;}
-    std::thread([shared,request,runtime,directory]
+    std::thread([shared,request,directory]
     {
         const auto finish=[&](juce::String message,bool cancelled=false,juce::var review={})
-        {const std::lock_guard<std::mutex> lock(shared->mutex);shared->status.running=false;shared->status.complete=!cancelled&&review.isObject();shared->status.cancelled=cancelled;shared->status.detail=message;shared->status.review=std::move(review);};
+        {
+            const std::lock_guard<std::mutex> lock (shared->mutex);
+            auto& result = shared->status;
+            result.running = false;
+            result.cancelled = cancelled || shared->stop.load();
+            result.complete = ! result.cancelled && review.getDynamicObject() != nullptr;
+            result.detail = result.cancelled ? "MIMO generation cancelled; previous filters retained" : message;
+            if (result.complete) result.review = std::move (review);
+        };
         try
         {
             if(!validRecipe(request)||!request.isObject()||!request["measurement"].isObject())throw std::runtime_error("Invalid MIMO authoring recipe.");
-            auto python=runtime.getChildFile("runtime/python.exe");
-            if (!python.existsAsFile()) python=runtime.getChildFile("runtime/Scripts/python.exe");
-            const auto worker=runtime.getChildFile("tools/lowband_mimo_generator/app_worker.py");
-            if(!python.existsAsFile()||!worker.existsAsFile())throw std::runtime_error("MIMO needs its Python runtime. Run mimo/setup.py with Python 3.12 as described in START.ko.txt.");
             if(directory.createDirectory().failed())throw std::runtime_error("Cannot create managed MIMO job directory.");
             auto payload=copy(request);auto measurement=payload["measurement"];auto* object=measurement.getDynamicObject();
             juce::Array<juce::var> positions,speakers,inputs,cells;std::set<juce::String> pids,sids;
+            if (request.hasProperty ("reference_confirmed") && ! request["reference_confirmed"].isBool())
+                throw std::runtime_error ("Invalid timing confirmation.");
+            if (measurement["timing_reference"].toString() == "paired_virtual_alignment"
+                && request["domain"].toString() != "source")
+                throw std::runtime_error ("A virtual alignment cannot qualify physical timing.");
             const bool virtualReference=hasAutomaticSourceReference(request);
             const bool digitalMetadata=measurement.hasProperty("source_virtual_reference")
                 ||std::any_of(measurement["measurements"].getArray()->begin(),measurement["measurements"].getArray()->end(),
@@ -188,31 +197,26 @@ void DesignJob::start(const juce::var& recipe,const juce::File& configuredRuntim
             {c=copy(c);c.getDynamicObject()->setProperty("arrival_kind",clock?"verified_direct":"unqualified");cells.add(c);}
             object->setProperty("positions",positions);object->setProperty("speakers",speakers);object->setProperty("inputs",inputs);object->setProperty("measurements",cells);const bool paired=request["domain"].toString()=="source"&&measurement["timing_reference"].toString()=="paired_virtual_alignment";
             object->setProperty("timing_reference",clock?(virtualReference?spatial::sourceVirtualTiming:paired?"paired_virtual_alignment":"shared_clock"):"unqualified");
-            const auto requestFile=directory.getChildFile("request.json");if(!requestFile.replaceWithText(juce::JSON::toString(payload)))throw std::runtime_error("Cannot write managed MIMO request.");
-            juce::ChildProcess process;struct Guard{juce::ChildProcess& p;~Guard(){if(p.isRunning()){p.kill();p.waitForProcessToFinish(2000);}}} guard{process};juce::StringArray args{python.getFullPathName(),"-I","-B","-u",worker.getFullPathName(),"--request",requestFile.getFullPathName()};
-            if(shared->stop.load()){finish("MIMO generation cancelled",true);return;}
-            if(!process.start(args,0))throw std::runtime_error("Cannot start the MIMO worker.");
-            while(!process.waitForProcessToFinish(60))
+            native::Control control;
+            control.cancelled = [shared] { return shared->stop.load(); };
+            control.progress = [shared] (const juce::String& message)
             {
-                if(shared->stop.load()){process.kill();process.waitForProcessToFinish(2000);finish("MIMO generation cancelled; previous filters retained",true);return;}
-                const auto file=directory.getChildFile("status.json");if(file.getSize()>0&&file.getSize()<65536)
-                {
-                    const auto update=juce::JSON::parse(file);const auto progress=update["progress"];
-                    const std::lock_guard<std::mutex> lock(shared->mutex);
-                    if(progress.isObject())shared->status.detail=progress.hasProperty("phase")?progress["phase"].toString():"Solving matrix: "+juce::JSON::toString(progress,true);
-                }
-            }
-            if(shared->stop.load()){finish("MIMO generation cancelled",true);return;}
-            if(process.getExitCode()!=0)throw std::runtime_error("MIMO worker exited unexpectedly; previous filter retained.");
-            const auto status=juce::JSON::parse(directory.getChildFile("status.json"));
-            const auto file=directory.getChildFile("review.json");
-            if(status["state"].toString()!="complete"||!file.existsAsFile()||file.getSize()>16ll*1024*1024)
-                throw std::runtime_error((status["message"].toString().isEmpty()?"MIMO worker failed. Previous filters retained.":status["message"].toString()).toStdString());
-            auto review=juce::JSON::parse(file);if(!review.isObject()||!review["eligible"].isBool())throw std::runtime_error("Invalid MIMO review result.");
+                const std::lock_guard<std::mutex> lock (shared->mutex);
+                shared->status.detail = message;
+            };
+            juce::Thread::setCurrentThreadName ("SPARC MIMO design");
+            control.check();
+            auto review = native::design (payload, directory, control);
+            control.check();
+            const auto file = directory.getChildFile ("review.json");
             review.getDynamicObject()->setProperty("review_file",file.getFullPathName());
             finish((bool)review["eligible"]?"Generation validated. Review the result before Apply.":"Generation completed with failed acceptance gates. Review available; Apply blocked.",false,review);
         }
-        catch(const std::exception& e){finish(e.what());}
+        catch (const std::exception& e)
+        {
+            if (shared->stop.load()) finish ("MIMO generation cancelled; previous filters retained", true);
+            else finish (e.what());
+        }
     }).detach();
 }
 }

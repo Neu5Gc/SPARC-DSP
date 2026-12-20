@@ -156,9 +156,12 @@ def distribution_files(juce, revision):
     files["THIRD_PARTY_NOTICES.md"] = files["THIRD_PARTY_NOTICES.md"].replace(
         b"](desktop/", f"]({url}/blob/{revision}/desktop/".encode())
     files.update(notices(juce))
+    for license_name in ("COPYING.MPL2", "NOTICES.txt"):
+        files["licenses/Eigen/" + license_name] = (desktop / "third_party/Eigen" / license_name).read_bytes()
     files["SOURCE.txt"] = (
         f"SPARC DSP (AGPLv3)\n{url}/tree/{revision}\n{url}/archive/{revision}.zip\n"
         f"JUCE 8.0.12\nhttps://github.com/juce-framework/JUCE/archive/{juce_revision}.zip\n"
+        "Eigen 3.4.0\nhttps://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz\n"
         "See desktop/README.md in the source tree and the included THIRD_PARTY_NOTICES.md.\n"
     ).encode()
     return files
@@ -166,11 +169,7 @@ def distribution_files(juce, revision):
 
 def mimo_assets():
     source = desktop / "tools/lowband_mimo_generator"
-    worker = {"setup.py": desktop / "scripts/mimo-setup.py", "app_schema.json": source / "app_schema.json"}
-    for name in (desktop / "scripts/mimo-modules.txt").read_text().splitlines():
-        require(re.fullmatch(r"[a-z_]+[.]py", name), name)
-        worker["tools/lowband_mimo_generator/" + name] = source / name
-    return worker
+    return {"app_schema.json": source / "app_schema.json"}
 
 
 def package(program, juce, revision, output, driver=None, signtool=None,

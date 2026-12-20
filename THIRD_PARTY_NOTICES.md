@@ -28,6 +28,7 @@ SPARC DSP uses this file for Shared Dummy Head and Shared Spatializer generation
 
 ## Desktop dependencies
 
+- [Eigen 3.4.0](https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz) supplies header-only linear algebra for the desktop MIMO designer. The build defines `EIGEN_MPL2_ONLY`. See [MPL 2.0](desktop/third_party/Eigen/COPYING.MPL2) and [additional notices](desktop/third_party/Eigen/NOTICES.txt).
 - [JUCE 8.0.12](https://github.com/juce-framework/JUCE/tree/29396c22c93392d6738e021b83196283d6e4d850) under AGPLv3. Its [module notices](https://github.com/juce-framework/JUCE/blob/8.0.12/LICENSE.md) cover embedded libraries including zlib. This software is based in part on the work of the Independent JPEG Group.
 - [libmysofa subset](desktop/third_party/libmysofa_minimal/README.md) including kdtree and the Speex resampler. See its [license](desktop/third_party/libmysofa_minimal/LICENSE) and individual source headers.
 - [Room coordinate conversion](desktop/apps/processor/Audio/VirtualAvr/RoomCoordinates.h) adapts the scalar math from EBU libear conversion.cpp for SPARC DSP. [Reference revision](desktop/third_party/libear-coordinate-reference/UPSTREAM.txt) and [license](desktop/third_party/libear-coordinate-reference/LICENSE).

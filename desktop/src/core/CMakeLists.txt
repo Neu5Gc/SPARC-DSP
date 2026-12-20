@@ -67,7 +67,6 @@ juce_add_binary_data(sparc_response_data
 )
 
 set(XTC_CORE_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/Mimo/MimoAuthoring.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Mimo/MimoInputAdapters.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/SourceOrirMimo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Xtc/Processing/FdrpCentreDesign.cpp
@@ -267,6 +266,25 @@ target_link_libraries(xtc_core
         xtc_libmysofa
         ${XTC_COMMON_JUCE_LIBS}
 )
+
+# Header-only Eigen is used by offline MIMO design, never loaded at runtime.
+find_path(SPARC_EIGEN_DIR Eigen/Core
+    HINTS ENV EIGEN3_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/eigen-3.4.0"
+    PATH_SUFFIXES eigen3)
+if(NOT SPARC_EIGEN_DIR)
+    message(FATAL_ERROR "Set EIGEN3_INCLUDE_DIR to Eigen 3.4 or run cmake -P scripts/prepare-eigen.cmake from desktop.")
+endif()
+set(mimo_native_sources
+    Mimo/Native/Dataset.cpp Mimo/Native/Solve.cpp
+    Mimo/Native/Filters.cpp Mimo/Native/Equalizer.cpp
+    Mimo/Native/Optimizer.cpp Mimo/Native/Temporal.cpp Mimo/Native/Refinement.cpp
+    Mimo/Native/Diagnostics.cpp Mimo/Native/Evaluation.cpp Mimo/Native/Artifact.cpp
+    Mimo/MimoAuthoring.cpp)
+target_sources(xtc_core PRIVATE ${mimo_native_sources})
+set_source_files_properties(${mimo_native_sources} PROPERTIES
+    INCLUDE_DIRECTORIES "${SPARC_EIGEN_DIR}"
+    COMPILE_DEFINITIONS "EIGEN_MPL2_ONLY;EIGEN_DONT_PARALLELIZE"
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/bigobj>")
 
 xtc_apply_common_definitions(xtc_core)
 if(WIN32)

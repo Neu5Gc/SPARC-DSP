@@ -50,6 +50,7 @@ void checkInputMonitor (const char* directory);
 void exerciseInputMonitor (int seconds);
 void checkRender(const std::vector<avr::Frame>&);
 
+void checkNativeMimo (const char*);
 void checkPublicXtc();
 void checkBinauralBrir();
 void checkTrackerInstall (const juce::File&);
@@ -89,6 +90,11 @@ int main(int argc, char** argv) try
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "--binaural-brir") == 0) { checkBinauralBrir(); return 0; }
+    if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--native-mimo") == 0)
+    {
+        checkNativeMimo (argc == 3 ? argv[2] : nullptr);
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;

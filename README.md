@@ -29,7 +29,7 @@
 | 헤드폰에서 가상 스피커 듣기 | **재생 → 공간 구성**에서 소스를 추가하고 위치를 바꿉니다. |
 | 내 방과 스피커 측정하기 | **측정**에서 마이크와 출력을 고르고 레벨을 확인한 다음 스윕을 녹음합니다. |
 | 좌우 스피커의 소리가 반대편 귀로 새는 정도 줄이기 | **재생 → 물리 스피커 XTC → 설계·적용**에서 청취 위치의 48 kHz 4채널 응답이나 공유 더미 헤드를 선택합니다. [XTC와 머리 추적](desktop/README.md#stereo-xtc) |
-| 저역 잔향 조절하기 | [양귀 BRIR 전처리](desktop/README.md#binaural-brir)는 앱에서 바로 쓸 수 있습니다. 물리 출력·가상 소스용 필터를 새로 설계할 때만 [Python 3.12와 NumPy](desktop/README.md#low-band-mimo)를 준비하세요. |
+| 저역 잔향 조절하기 | [양귀 BRIR 전처리](desktop/README.md#binaural-brir)는 앱에서 바로 쓸 수 있습니다. [물리 출력·가상 소스용 저역 MIMO 필터](desktop/README.md#low-band-mimo)도 추가 설치 없이 앱에서 설계하고 결과를 확인한 뒤 적용할 수 있습니다. |
 
 <details>
 <summary>스피커 XTC와 양 귀 측정 화면 보기</summary>
