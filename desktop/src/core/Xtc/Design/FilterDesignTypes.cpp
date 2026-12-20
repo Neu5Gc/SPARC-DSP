@@ -1,5 +1,5 @@
 #include "FilterDesignTypes.h"
-#include "Xtc/Unavailable.h"
+#include "XtcFilterWavExport.h"
 
 namespace xtc
 {
@@ -24,10 +24,9 @@ void hashValue (std::uint64_t& hash, const Value& value) noexcept
 }
 } // namespace
 
-bool DesignedFilterSet::saveToWavFile (const juce::File&, juce::String& error) const
+bool DesignedFilterSet::saveToWavFile (const juce::File& target, juce::String& error) const
 {
-    error = xtcUnavailable;
-    return false;
+    return exportXtcFilterWav (target, *this, error);
 }
 
 std::uint64_t computeDesignedFilterFingerprint (const DesignedFilterSet& filters) noexcept

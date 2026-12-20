@@ -44,8 +44,11 @@ static void advance(SparcPacketHeader& h)
 
 void checkRender(const std::vector<avr::Frame>&);
 
-int main() try
+void checkPublicXtc();
+
+int main(int argc, char** argv) try
 {
+    if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;
     avr::Decoder dec([&](std::span<const avr::Frame> data) {

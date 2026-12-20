@@ -153,8 +153,10 @@ void DesignJob::start(const juce::var& recipe,const juce::File& configuredRuntim
         try
         {
             if(!validRecipe(request)||!request.isObject()||!request["measurement"].isObject())throw std::runtime_error("Invalid MIMO authoring recipe.");
-            const auto python=runtime.getChildFile("runtime/python.exe"),worker=runtime.getChildFile("tools/lowband_mimo_generator/app_worker.py");
-            if(!python.existsAsFile()||!worker.existsAsFile())throw std::runtime_error("The private MIMO generator runtime is missing. Install a complete SPARC DSP build; no external JSON/CLI setup is required.");
+            auto python=runtime.getChildFile("runtime/python.exe");
+            if (!python.existsAsFile()) python=runtime.getChildFile("runtime/Scripts/python.exe");
+            const auto worker=runtime.getChildFile("tools/lowband_mimo_generator/app_worker.py");
+            if(!python.existsAsFile()||!worker.existsAsFile())throw std::runtime_error("MIMO needs its Python runtime. Run mimo/setup.py with Python 3.12 as described in START.ko.txt.");
             if(directory.createDirectory().failed())throw std::runtime_error("Cannot create managed MIMO job directory.");
             auto payload=copy(request);auto measurement=payload["measurement"];auto* object=measurement.getDynamicObject();
             juce::Array<juce::var> positions,speakers,inputs,cells;std::set<juce::String> pids,sids;
@@ -189,7 +191,7 @@ void DesignJob::start(const juce::var& recipe,const juce::File& configuredRuntim
             const auto requestFile=directory.getChildFile("request.json");if(!requestFile.replaceWithText(juce::JSON::toString(payload)))throw std::runtime_error("Cannot write managed MIMO request.");
             juce::ChildProcess process;struct Guard{juce::ChildProcess& p;~Guard(){if(p.isRunning()){p.kill();p.waitForProcessToFinish(2000);}}} guard{process};juce::StringArray args{python.getFullPathName(),"-I","-B","-u",worker.getFullPathName(),"--request",requestFile.getFullPathName()};
             if(shared->stop.load()){finish("MIMO generation cancelled",true);return;}
-            if(!process.start(args,0))throw std::runtime_error("Cannot start the private MIMO worker.");
+            if(!process.start(args,0))throw std::runtime_error("Cannot start the MIMO worker.");
             while(!process.waitForProcessToFinish(60))
             {
                 if(shared->stop.load()){process.kill();process.waitForProcessToFinish(2000);finish("MIMO generation cancelled; previous filters retained",true);return;}

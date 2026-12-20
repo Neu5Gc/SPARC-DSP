@@ -253,7 +253,7 @@ std::shared_ptr<Design> createDesign (const BrirData& measurement,
     for (const auto frequencyHz : design->frequenciesHz)
         design->systemMatrices.push_back (sampleSystemMatrix (*design, frequencyHz));
 
-    design->summary = juce::String ("BRIR analysis ready. XTC generation is unavailable.\n")
+    design->summary = juce::String ("XTC design ready.\n")
                     + "Design BRIR: " + design->designMeasurement->describe()
                     + "\n" + makeDesignSanitySummary (*design->designMeasurement)
                     + "\nPlant source: "
@@ -263,7 +263,7 @@ std::shared_ptr<Design> createDesign (const BrirData& measurement,
                               || staticDesignSource == StaticDesignSource::sharedGeometryBandLimited)
                                ? "Synthetic shared geometry (full asymmetric matrix retained)."
                                : "Personalized measured BRIR (full asymmetric matrix retained).")
-                    + "\nNo XTC filters are generated in this build.";
+                    + "\nSolver policy and common plant scale are recorded in the rendered Static FIR.";
     if (removedPrerollSamples > 0)
         design->summary << "\nDesign-only common preroll removed: "
                         << juce::String (removedPrerollSamples) << " samples ("

@@ -369,7 +369,7 @@ public:
             renderer->setResponseComparison(analysis,session->getPreparationAnalysisStatus());
             refreshSpatialAnalysis();
         };
-        tabs.addTab (juce::String::fromUTF8("공간 처리"), ui::cardColour(), rendererToAdd.release(), true);
+        tabs.addTab (juce::String::fromUTF8("공간·XTC"), ui::cardColour(), rendererToAdd.release(), true);
         tabs.addTab (juce::String::fromUTF8("분석"), ui::bodyColour(), spatialAnalysisToAdd.release(), true);
         tabs.addTab (juce::String::fromUTF8("머리 추적"), ui::cardColour(), trackingPageToAdd.release(), true);
         auto measurementPages=std::make_unique<PersistedTabbedComponent>(juce::TabbedButtonBar::TabsAtTop);

@@ -865,8 +865,7 @@ bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool spe
         next.rendererMode=RendererMode::spatial;
         next.stereoListening=next.stereoXtc=next.stereoXtcTracking=false;
     }
-    const bool xtc=false;
-    juce::ignoreUnused(speakerXtcChoice);
+    const bool xtc=headphones?next.stereoXtc:(next.stereoXtc||speakerXtcChoice);
     next.headphoneRoom.mode=headphones&&xtc?1:0;
     if(next.headphoneRoom.mode==1){next.headphoneRoom.useSpeakerGenerator=true;next.rendererMode=RendererMode::spatial;}
     else if(!headphones&&next.stereoListening)next.rendererMode=xtc?RendererMode::xtcOnly:RendererMode::direct;
@@ -901,7 +900,6 @@ bool SpatialRendererComponent::selectPlaybackDestination(bool headphones,juce::S
 }
 void SpatialRendererComponent::editListeningSelection(bool stereo,bool xtc)
 {
-    if(xtc) return;
     if(!isEnabled()||pending)return;
     if(xtc&&destination.getSelectedId()==1)
     {
@@ -1135,7 +1133,7 @@ void SpatialRendererComponent::updateProcessingChoices()
 void SpatialRendererComponent::updateEnabled()
 {
     updateProcessingChoices();
-    const bool idle=!pending,spatialMode=processing.getSelectedId()==2&&!listeningStereo,native=spatialMode&&candidates.getSelectedId()==1&&!listeningBypass;loadButton.setEnabled(idle);importButton.setEnabled(idle);candidates.setEnabled(idle);inputs.setEnabled(idle);directions.setEnabled(idle&&inputs.getSelectedId()==3);destination.setEnabled(idle&&processing.getSelectedId()!=4);keepEq.setEnabled(idle&&destination.getSelectedId()==1);speakerXtc.setEnabled(false);eqButton.setEnabled(idle&&destination.getSelectedId()==1);applyButton.setEnabled(idle);
+    const bool idle=!pending,spatialMode=processing.getSelectedId()==2&&!listeningStereo,native=spatialMode&&candidates.getSelectedId()==1&&!listeningBypass;loadButton.setEnabled(idle);importButton.setEnabled(idle);candidates.setEnabled(idle);inputs.setEnabled(idle);directions.setEnabled(idle&&inputs.getSelectedId()==3);destination.setEnabled(idle&&processing.getSelectedId()!=4);keepEq.setEnabled(idle&&destination.getSelectedId()==1);speakerXtc.setEnabled(idle&&processing.getSelectedId()==2&&!listeningBypass);eqButton.setEnabled(idle&&destination.getSelectedId()==1);applyButton.setEnabled(idle);
     processing.setEnabled(idle);
     if(preparationEditor)preparationEditor->setEnabled(!listeningBypass);
     autoGain.setVisible(false);outputTrim.setVisible(false);pcmOrder.setVisible(processing.getSelectedId()==4);speakerXtc.setButtonText(spatialMode?"Virtual field via XTC (FL/FR)":destination.getSelectedId()==1?"Virtual speaker XTC":"Stereo XTC");directPolicy.setEnabled(idle&&native&&mode.getSelectedId()>1);mode.setEnabled(idle&&native);length.setEnabled(idle&&native);timing.setEnabled(idle&&(native||(processing.getSelectedId()==1&&destination.getSelectedId()==1&&speakerXtc.getToggleState())));
@@ -1389,7 +1387,7 @@ void SpatialRendererComponent::resized()
     speakerXtc.setVisible(false);
     listeningControls.setBounds(left.removeFromTop(listeningControlsHeight));
 
-    virtualXtcSettings.setVisible(false);
+    virtualXtcSettings.setVisible(virtualStereo&&!workbenchMode);
     if(virtualStereo){auto controls=left.removeFromTop(32);if(listeningTracking)trackingButton.setBounds(controls.removeFromRight(150));virtualXtcSettings.setBounds(controls);}
     else left.removeFromTop(8);
     sourceLabel.setVisible(false);candidates.setVisible(spatialMode&&(!workbenchMode||presetChoices));loadButton.setVisible(spatialMode);
@@ -1749,6 +1747,7 @@ std::unique_ptr<juce::Component> SpatialRendererComponent::createVirtualXtcEdito
             window.setRange(.5,20,.1);window.setValue(settings.designWindowMs);window.setTextValueSuffix(juce::String::fromUTF8(" ms · 직접음 이후"));window.setSliderStyle(juce::Slider::LinearHorizontal);window.setTextBoxStyle(juce::Slider::TextBoxRight,false,150,24);
             const auto updatePreparation=[this]
             {
+                apply.setEnabled(generation::publicStereoSupported(generator.getSettings()));
                 const bool research=generation::isResearchXtc(generator.getSettings().kind);
                 preparation.setEnabled(!research);
                 window.setEnabled(!research&&preparation.getSelectedId()==2);
@@ -1758,7 +1757,7 @@ std::unique_ptr<juce::Component> SpatialRendererComponent::createVirtualXtcEdito
             preparation.onChange=updatePreparation;generator.onChange=updatePreparation;updatePreparation();
             note.setMinimumHorizontalScale(1.f);note.setJustificationType(juce::Justification::topLeft);
             note.setText(juce::String::fromUTF8("헤드폰 BRIR의 가상 FL/FR로 XTC를 설계합니다. 설계용 응답 추출은 청취 BRIR와 독립적이며, 실제 스피커 XTC는 별도의 측정 응답과 설계를 사용합니다. 편집 후 적용을 누르면 새 필터를 준비하며 기존 적용 필터는 유지합니다."),juce::dontSendNotification);
-            apply.onClick=[this]{recipe.generator=generator.getSettings();recipe.generator.positionRange=generation::PositionRange::point;recipe.generator.positionPenalty=false;recipe.designPreparation=preparation.getSelectedId()-1;recipe.designWindowMs=window.getValue();if(accept)accept(recipe);if(auto* host=findParentComponentOfClass<SpatialRendererComponent>()){host->dismissFeatureEditor(*this);return;}if(auto* w=findParentComponentOfClass<juce::DialogWindow>())w->exitModalState(0);};setSize(800,780);
+            apply.onClick=[this]{if(!generation::publicStereoSupported(generator.getSettings()))return;recipe.generator=generator.getSettings();recipe.designPreparation=preparation.getSelectedId()-1;recipe.designWindowMs=window.getValue();if(accept)accept(recipe);if(auto* host=findParentComponentOfClass<SpatialRendererComponent>()){host->dismissFeatureEditor(*this);return;}if(auto* w=findParentComponentOfClass<juce::DialogWindow>())w->exitModalState(0);};setSize(800,780);
         }
         void resized()override{auto a=getLocalBounds().reduced(14);note.setBounds(a.removeFromTop(90));preparation.setBounds(a.removeFromTop(32));window.setBounds(a.removeFromTop(32));apply.setBounds(a.removeFromBottom(36));generator.setBounds(a);}
     };

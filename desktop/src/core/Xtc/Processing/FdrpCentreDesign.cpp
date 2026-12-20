@@ -2,8 +2,9 @@
 
 namespace xtc
 {
-bool isFdrpCentrePlaybackSupported (const DesignedFilterSet&) noexcept
+bool isFdrpCentrePlaybackSupported (const DesignedFilterSet& filters) noexcept
 {
-    return false;
+    return filters.effectiveGenerator == filters.generatorSettings.kind
+        && generation::publicStereoSupported (filters.generatorSettings);
 }
 }

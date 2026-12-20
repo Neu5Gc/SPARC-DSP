@@ -14,7 +14,19 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 & $exe
 ```
 
-The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO and XTC design and playback excluded. They do not install drivers or change boot policy.
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. They do not install drivers or change boot policy.
+
+## Stereo XTC
+
+In the playback workspace, choose XTC. Load a 48 kHz four-channel BRIR (FLL, FLR, FRL, FRR) or use Shared Dummy Head. New designs default to fixed relative regularization (0.01). The public inverse solves each frequency bin against the direct paths and limits the impulse to 3840 taps before common low-pass processing. Basic RACE fits the two cross paths over 200–3000 Hz. Manual RACE accepts per-path attenuation and delay. These are independent implementations. Coefficients can differ from other solvers.
+
+Each point uses one response. A lateral tracking bank uses five points with a common gain reference and delay. Headphone audition uses the virtual FL/FR pair and can update with listener pose. A yaw sweep alone is not a lateral bank. Begin at low volume and compare with bypass. Exported 4096-tap WAVs use source-first order, including the delay. FDRP, research generators, multi-position optimization and multichannel inverses are unavailable. Unsupported designs require an explicit selection. Hardware, listening and tracking latency still require testing.
+
+## Low-band MIMO
+
+The app build and archive include the schema and worker source. To enable design, use 64-bit Python 3.12 with venv and pip. From the folder containing SPARC DSP.exe run `python -I mimo/setup.py`. This downloads NumPy into an app-local virtual environment on first use. Keep the base interpreter installed. Build a new environment after moving the app. No Python environment is needed for normal playback or XTC.
+
+For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests.
 
 ## Release check
 

@@ -63,6 +63,7 @@ def run(program, args):
 def check(program):
     for mode, args, routes in (
         ("processor", [], {"playback", "input", "spatial", "measurement", "rc", "options"}),
+        ("processor", ["--rail-review"], {"xtc", "xtc-report", "source-mimo", "output-mimo"}),
         ("capture", ["--capture"], {"measurement-window"}),
     ):
         profile = run(program, args + ["--ux-lab-profile-check"])
@@ -139,6 +140,14 @@ def package(program, juce, revision, output, driver=None, signtool=None):
     else:
         require(signtool is None, "--signtool requires --signed-avr")
     files.update(notices(juce))
+    source = desktop / "tools/lowband_mimo_generator"
+    worker = {"setup.py": desktop / "scripts/mimo-setup.py", "app_schema.json": source / "app_schema.json"}
+    for name in (desktop / "scripts/mimo-modules.txt").read_text().splitlines():
+        require(re.fullmatch(r"[a-z_]+[.]py", name), name)
+        worker["tools/lowband_mimo_generator/" + name] = source / name
+    for name, path in worker.items():
+        files["mimo/" + name] = path.read_bytes()
+        require(files["mimo/" + name] == (program.parent / "mimo" / name).read_bytes(), name)
     files[exe] = program.read_bytes()
     files[sofa] = (desktop / sofa).read_bytes()
     require(files[sofa] == (program.parent / sofa).read_bytes(), "Check SOFA beside executable")

@@ -93,7 +93,7 @@ public:
         presentation.clear(juce::dontSendNotification);
         if(!s.headphones)presentation.addItem(juce::String::fromUTF8("일반 스피커 · BED·객체 / 룸 보정"),1);
         presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · XTC 없음"):juce::String::fromUTF8("공간 처리 · 스피커 / XTC 없음"),2);
-
+        presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · 가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"),3);
         for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound})c->setVisible(s.virtualAvrInput);
         presentation.setTextWhenNothingSelected(juce::String::fromUTF8("재생 방식을 선택하세요"));
         presentation.setSelectedId(s.headphones&&s.bedDirect&&!s.spatialBypassed?0:!s.headphones&&(s.bedDirect||s.spatialBypassed)?1:s.xtc||s.stereoXtc?3:2,juce::dontSendNotification);
@@ -119,10 +119,10 @@ public:
         xtc.setVisible(false);
         format.setSelectedId(static_cast<int>(s.windowsFormat),juce::dontSendNotification);
         if(xtc.isEnabled())xtc.setToggleState(s.xtc,juce::dontSendNotification);else xtc.getToggleStateValue()=s.xtc;
-        xtc.setButtonText(juce::String::fromUTF8("XTC 미포함"));
+        xtc.setButtonText(s.headphones?juce::String::fromUTF8("가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"));
         if(!level.isMouseButtonDown())level.setValue(s.atmosDb,juce::dontSendNotification);
         format.setEnabled(s.editable&&s.windowsAvailable&&!s.windowsBusy);
-        refreshButton.setEnabled(s.editable&&!s.windowsBusy);xtc.setEnabled(false);level.setEnabled(s.editable);
+        refreshButton.setEnabled(s.editable&&!s.windowsBusy);xtc.setEnabled(s.editable&&!s.spatialBypassed&&!s.stereoXtc);level.setEnabled(s.editable);
         const auto text=s.headphones&&s.bedDirect?juce::String::fromUTF8("저장된 헤드폰 + 일반 스피커 설정은 유효하지 않습니다. 헤드폰 재생 방식을 선택하세요.")
             :localError.isNotEmpty()?localError:s.virtualAvrInput&&s.windowsBusy?juce::String::fromUTF8("SPARC Windows 형식 확인·적용 중..."):s.windowsStatus;
         status.setText(text,juce::dontSendNotification);status.setTooltip(text);

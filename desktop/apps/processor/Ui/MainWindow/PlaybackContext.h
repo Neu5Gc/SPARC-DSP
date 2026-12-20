@@ -111,6 +111,7 @@ public:
             renderReason.setVisible(invalidHeadphoneBed||!editable||!listening.editable);
             if(!listening.headphones)rendering.addItem(juce::String::fromUTF8("일반 스피커 · BED·객체 / 룸 보정"),1);
             rendering.addItem(listening.headphones?juce::String::fromUTF8("헤드폰 · XTC 없음"):juce::String::fromUTF8("공간 처리 · 스피커 / XTC 없음"),2);
+            rendering.addItem(listening.headphones?juce::String::fromUTF8("헤드폰 · 가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"),listening.headphones?3:4);
             rendering.setTextWhenNothingSelected(juce::String::fromUTF8("재생 방식을 선택하세요"));
             rendering.setSelectedId(invalidHeadphoneBed?0:!listening.headphones&&(speakerBed||listening.spatialBypassed)?1:(listening.xtc||listening.stereoXtc)?(listening.headphones?3:4):2,juce::dontSendNotification);
             rendering.setEnabled(editable&&listening.editable);

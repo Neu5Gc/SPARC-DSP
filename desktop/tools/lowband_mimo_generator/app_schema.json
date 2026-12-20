@@ -1,0 +1,402 @@
+{
+  "version": 1,
+  "fields": [
+    {
+      "key": "backend",
+      "label": "Filter type",
+      "group": "Matrix and target",
+      "default": "fir",
+      "kind": "enum",
+      "choices": [
+        "fir",
+        "iir"
+      ]
+    },
+    {
+      "key": "design_domain",
+      "label": "Design destination (managed by page)",
+      "group": "Matrix and target",
+      "default": "physical",
+      "kind": "enum",
+      "choices": [
+        "physical",
+        "source"
+      ]
+    },
+    {
+      "key": "support_high_hz",
+      "label": "MIMO upper transition (Hz)",
+      "group": "Matrix and target",
+      "default": 120,
+      "kind": "number",
+      "minimum": 50,
+      "maximum": 300
+    },
+    {
+      "key": "correction_low_hz",
+      "label": "Correction lower edge (Hz)",
+      "group": "Matrix and target",
+      "default": 25,
+      "kind": "number",
+      "minimum": 10,
+      "maximum": 100
+    },
+    {
+      "key": "target_rolloff_hz",
+      "label": "Target bass roll-off (Hz)",
+      "group": "Matrix and target",
+      "default": 10,
+      "kind": "number",
+      "minimum": 1,
+      "maximum": 40
+    },
+    {
+      "key": "regularization",
+      "label": "Regularization",
+      "group": "Matrix and target",
+      "default": 0.01,
+      "kind": "number",
+      "minimum": 1e-06,
+      "maximum": 100
+    },
+    {
+      "key": "reference_delay_ms",
+      "label": "Baked reference delay (48 kHz samples)",
+      "group": "Timing",
+      "default": 9.666666666666666,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 15,
+      "display_scale": 48
+    },
+    {
+      "key": "new_runtime_latency_ms",
+      "label": "New processing buffer budget (48 kHz samples)",
+      "group": "Timing",
+      "default": 5.333333333333333,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 15,
+      "display_scale": 48
+    },
+    {
+      "key": "max_additional_delay_ms",
+      "label": "Total added delay limit (48 kHz samples)",
+      "group": "Timing",
+      "default": 15,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 15,
+      "display_scale": 48
+    },
+    {
+      "key": "helper_extra_ms",
+      "label": "Helper path additional delay (ms)",
+      "group": "Timing",
+      "default": 1,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 30
+    },
+    {
+      "key": "max_row_gain_db",
+      "label": "Coherent row sum limit (dB)",
+      "group": "Drive limits",
+      "default": 6,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 18
+    },
+    {
+      "key": "max_path_gain_db",
+      "label": "Individual path limit (dB)",
+      "group": "Drive limits",
+      "default": 6,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 18
+    },
+    {
+      "key": "max_helper_gain_db",
+      "label": "Helper path limit (dB)",
+      "group": "Drive limits",
+      "default": -6,
+      "kind": "number",
+      "minimum": -36,
+      "maximum": 6
+    },
+    {
+      "key": "helper_stopband_db",
+      "label": "Helper stop-band limit (dB)",
+      "group": "Drive limits",
+      "default": -35,
+      "kind": "number",
+      "minimum": -80,
+      "maximum": -12
+    },
+    {
+      "key": "fir_basis_count",
+      "label": "FIR basis count",
+      "group": "FIR / IIR realization",
+      "default": 48,
+      "kind": "integer",
+      "minimum": 8,
+      "maximum": 96
+    },
+    {
+      "key": "fir_stride",
+      "label": "FIR basis spacing (samples)",
+      "group": "FIR / IIR realization",
+      "default": 64,
+      "kind": "integer",
+      "minimum": 1,
+      "maximum": 96
+    },
+    {
+      "key": "lowpass_taps",
+      "label": "Correction low-pass taps",
+      "group": "FIR / IIR realization",
+      "default": 8192,
+      "kind": "integer",
+      "minimum": 1024,
+      "maximum": 16384
+    },
+    {
+      "key": "iir_sections",
+      "label": "Parallel IIR sections",
+      "group": "FIR / IIR realization",
+      "default": 16,
+      "kind": "integer",
+      "minimum": 4,
+      "maximum": 32
+    },
+    {
+      "key": "iir_pole_strategy",
+      "label": "IIR pole placement",
+      "group": "FIR / IIR realization",
+      "default": "logarithmic",
+      "kind": "enum",
+      "choices": [
+        "logarithmic",
+        "adaptive"
+      ]
+    },
+    {
+      "key": "iir_max_decay_ms",
+      "label": "Maximum IIR decay (ms)",
+      "group": "FIR / IIR realization",
+      "default": 500,
+      "kind": "number",
+      "minimum": 80,
+      "maximum": 1000
+    },
+    {
+      "key": "direct_enabled",
+      "label": "Include direct-sound EQ",
+      "group": "Direct sound EQ",
+      "default": true,
+      "kind": "bool"
+    },
+    {
+      "key": "direct_max_boost_db",
+      "label": "Maximum EQ boost (dB)",
+      "group": "Direct sound EQ",
+      "default": 3,
+      "kind": "number",
+      "minimum": 0.5,
+      "maximum": 12
+    },
+    {
+      "key": "direct_max_cut_db",
+      "label": "Maximum EQ cut (dB)",
+      "group": "Direct sound EQ",
+      "default": 12,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 30
+    },
+    {
+      "key": "direct_low_hz",
+      "label": "Direct EQ lower edge (Hz)",
+      "group": "Direct sound EQ",
+      "default": 700,
+      "kind": "number",
+      "minimum": 250,
+      "maximum": 4000
+    },
+    {
+      "key": "direct_high_hz",
+      "label": "Direct EQ upper edge (Hz)",
+      "group": "Direct sound EQ",
+      "default": 16000,
+      "kind": "number",
+      "minimum": 4000,
+      "maximum": 20000
+    },
+    {
+      "key": "direct_fir_taps",
+      "label": "Direct EQ FIR taps",
+      "group": "Direct sound EQ",
+      "default": 2048,
+      "kind": "integer",
+      "minimum": 128,
+      "maximum": 8192
+    },
+    {
+      "key": "direct_iir_sections",
+      "label": "Direct EQ IIR sections",
+      "group": "Direct sound EQ",
+      "default": 12,
+      "kind": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    {
+      "key": "direct_peq_refine",
+      "label": "Joint direct PEQ refinement",
+      "group": "Direct sound EQ",
+      "default": false,
+      "kind": "bool"
+    },
+    {
+      "key": "early_start_ms",
+      "label": "Early window start from arrival (ms)",
+      "group": "Early / late objectives",
+      "default": -10,
+      "kind": "number",
+      "minimum": -50,
+      "maximum": 0
+    },
+    {
+      "key": "early_end_ms",
+      "label": "Early window end (ms)",
+      "group": "Early / late objectives",
+      "default": 20,
+      "kind": "number",
+      "minimum": 1,
+      "maximum": 80
+    },
+    {
+      "key": "late_start_ms",
+      "label": "Late window start (ms)",
+      "group": "Early / late objectives",
+      "default": 80,
+      "kind": "number",
+      "minimum": 20,
+      "maximum": 300
+    },
+    {
+      "key": "late_end_ms",
+      "label": "Late window end (ms)",
+      "group": "Early / late objectives",
+      "default": 300,
+      "kind": "number",
+      "minimum": 100,
+      "maximum": 600
+    },
+    {
+      "key": "early_weight",
+      "label": "Early window objective weight",
+      "group": "Early / late objectives",
+      "default": 0,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 20
+    },
+    {
+      "key": "late_weight",
+      "label": "Late window objective weight",
+      "group": "Early / late objectives",
+      "default": 0,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 20
+    },
+    {
+      "key": "seat_normalize",
+      "label": "Normalize objective across measured positions",
+      "group": "Position protection",
+      "default": false,
+      "kind": "bool"
+    },
+    {
+      "key": "seat_protection",
+      "label": "Protect worst training position",
+      "group": "Position protection",
+      "default": false,
+      "kind": "bool"
+    },
+    {
+      "key": "seat_max_regression_db",
+      "label": "Maximum position regression (dB)",
+      "group": "Position protection",
+      "default": 0,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 3
+    },
+    {
+      "key": "admm_rho",
+      "label": "ADMM penalty",
+      "group": "Solver",
+      "default": 1,
+      "kind": "number",
+      "minimum": 0.001,
+      "maximum": 100
+    },
+    {
+      "key": "iterations",
+      "label": "Maximum solver iterations",
+      "group": "Solver",
+      "default": 800,
+      "kind": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    {
+      "key": "solver_tolerance",
+      "label": "Solver stopping tolerance",
+      "group": "Solver",
+      "default": 0.002,
+      "kind": "number",
+      "minimum": 1e-06,
+      "maximum": 0.02
+    },
+    {
+      "key": "max_magnitude_rms_db",
+      "label": "Maximum magnitude RMS error (dB)",
+      "group": "Acceptance criteria",
+      "default": 3,
+      "kind": "number",
+      "minimum": 0.1,
+      "maximum": 12
+    },
+    {
+      "key": "max_phase_rms_deg",
+      "label": "Maximum phase RMS error (degrees)",
+      "group": "Acceptance criteria",
+      "default": 30,
+      "kind": "number",
+      "minimum": 1,
+      "maximum": 90
+    },
+    {
+      "key": "max_position_worsening_db",
+      "label": "Maximum position worsening (dB)",
+      "group": "Acceptance criteria",
+      "default": 1,
+      "kind": "number",
+      "minimum": 0,
+      "maximum": 6
+    },
+    {
+      "key": "max_direct_rms_db",
+      "label": "Maximum direct EQ RMS error (dB)",
+      "group": "Acceptance criteria",
+      "default": 3,
+      "kind": "number",
+      "minimum": 0.1,
+      "maximum": 12
+    }
+  ]
+}

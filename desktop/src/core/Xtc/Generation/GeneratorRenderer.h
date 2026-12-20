@@ -6,6 +6,8 @@
 
 namespace xtc::generation
 {
+// One measured point per filter. Multiple tracking points form a bank
+// of independent groups with a shared scale, frequency grid and delay.
 struct DesignGroup
 {
     std::shared_ptr<adaptive::Design> centre;

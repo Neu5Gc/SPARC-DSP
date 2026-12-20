@@ -1267,9 +1267,10 @@ bool loadSpatialGraph (const juce::File& file, SpatialGraphDesign& result, juce:
         }
         if (! validateGraph (candidate, error, candidate.outputFilters.get())) return false;
         const auto& settings = candidate.configuration;
-        if (settings.speakerXtcEnabled || settings.stereoXtc || settings.headphoneRoom.mode != 0 ||
-            settings.rendererMode == RendererMode::xtcOnly)
-            return fail(error, "This spatial graph requires XTC, which is unavailable in this build.");
+        const auto& room = settings.headphoneRoom;
+        if (room.mode != 0 && (room.mode != 1 || !room.useSpeakerGenerator
+                               || !generation::publicStereoSupported (room.generator)))
+            return fail(error, "Unsupported virtual XTC generator in spatial graph.");
         result = std::move (candidate); error.clear(); return true;
     }
     catch (const std::exception& exception) { return fail (error, "Spatial archive load failed: " + juce::String (exception.what())); }

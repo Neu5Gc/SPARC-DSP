@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include "Xtc/Processing/FdrpCentreDesign.h"
+#include "Xtc/Unavailable.h"
 #include "HeadTracking/SceneListenerAdapter.h"
 #include "Xtc/Design/XtcFilterWavExport.h"
 #include "Xtc/Generation/GeneratorRenderer.h"
@@ -216,10 +218,7 @@ public:
         if (error.isEmpty() && design != nullptr && design->isValid())
         {
             auto group=generation::singlePosition(design);
-            if(request.inputKind==DesignInputKind::sharedDummy && settings.generator.kind!=generation::GeneratorKind::fdrpLegacy)
-                generation::addSharedNeighbourhood(group,sharedDummyHeadSettings,geometry,0.0,error);
-            else if(settings.generator.kind!=generation::GeneratorKind::fdrpLegacy && settings.generator.positionRange!=generation::PositionRange::point)
-                error="A single measured BRIR cannot provide a position neighbourhood. Select One point.";
+            if (!generation::publicStereoSupported (settings.generator)) error = xtcUnavailable;
             if(error.isEmpty())
             {
                 auto generated=generation::renderBank({group},[this]{return isCancelled();});
@@ -460,27 +459,7 @@ public:
             for(int cell=0;cell<(int)headTrackedBankSize && error.isEmpty();++cell)
             {
                 auto g=generation::singlePosition(designs[(size_t)cell]);
-                const auto radius=generation::rangeFraction(settings.generator.positionRange);
-                if(settings.generator.kind!=generation::GeneratorKind::fdrpLegacy && radius>0)
-                {
-                    if(synthetic) generation::addSharedNeighbourhood(g,hrir,geometry,
-                        headTrackedProductionPositions[(size_t)cell],error);
-                    else
-                    {
-                        // Only actual production anchors are additional training inputs, never validation or fabricated BRIRs.
-                        for(const auto&anchor:bundle->anchors)
-                            if(anchor.role==HeadTrackedBrirAnchorRole::production
-                               && std::abs(anchor.canonicalLateralPosition-headTrackedProductionPositions[(size_t)cell])>1e-9
-                               && std::abs(anchor.canonicalLateralPosition-headTrackedProductionPositions[(size_t)cell])<=radius+1e-9)
-                            {
-                                const auto it=std::find(headTrackedProductionPositions.begin(),headTrackedProductionPositions.end(),anchor.canonicalLateralPosition);
-                                if(it!=headTrackedProductionPositions.end())
-                                { g.positions.push_back(designs[(size_t)std::distance(headTrackedProductionPositions.begin(),it)]);g.coordinates.push_back(anchor.canonicalLateralPosition); }
-                            }
-                        g.weights.assign(g.positions.size(),g.positions.size()>1?.5/(g.positions.size()-1):1.0);
-                        if(g.positions.size()>1)g.weights[0]=.5;
-                    }
-                }
+                g.coordinates[0] = headTrackedProductionPositions[(size_t)cell];
                 designs[(size_t)cell]=g.centre;groups.push_back(std::move(g));
             }
         }
@@ -1640,7 +1619,8 @@ bool readSystemPresetXtcSettings (const persistence::SystemPresetXtcState& state
     for (size_t i = 0; i < state.artifacts.size(); ++i)
     {
         auto& artifact = state.artifacts[i];
-        if (!artifact.filters.isValid() || artifact.filters.sampleRate != 48000.0
+        if (!generation::publicStereoSupported (preset.generator) || !isFdrpCentrePlaybackSupported (artifact.filters)
+            || !artifact.filters.isValid() || artifact.filters.sampleRate != 48000.0
             || !std::isfinite (artifact.coordinate) || artifact.coordinate != (tracking ? -1.0 + (double) i * 0.5 : 0.0)
             || artifact.id != (tracking ? "cell-" + juce::String ((int) i) : juce::String ("static")))
             return reject ("Invalid installed XTC FIR or bank order.");
@@ -1738,11 +1718,6 @@ bool MainComponent::captureSystemPresetXtc (persistence::SystemPresetXtcState& d
 
 bool MainComponent::validateSystemPresetXtc (const persistence::SystemPresetXtcState& state, juce::String& error) const
 {
-    if (state.enabled || !state.artifacts.empty())
-    {
-        error = juce::String::fromUTF8 ("이 프로젝트에는 공개판에서 사용할 수 없는 XTC 필터가 있습니다.");
-        return false;
-    }
     error.clear();
     XtcPreset preset;
     int activeCell = -1;
@@ -2299,9 +2274,94 @@ void MainComponent::applySharedDummyHeadSettings (shared_dummy_head::Settings ne
 
 void MainComponent::requestDesign()
 {
-    startupAutoGeneratePending = false;
+    const auto inputKind = getCurrentDesignInputKind();
+    if (restoredSystemPresetArtifacts && inputKind == DesignInputKind::none)
+    {
+        updateStatus ("The system preset contains installed XTC filters. Load their measured BRIR source before redesigning; the saved filters remain active.");
+        return;
+    }
+
+    if (designJobInFlight)
+    {
+        // Coalesce repeated UI changes without blocking the message thread on
+        // a potentially expensive solver/render job. The stale result handler
+        // starts this request as soon as the worker becomes available.
+        invalidateInFlightDesignJob();
+        autoDesignRefreshPending = true;
+        lastDesignSettingsChangeMs = 0;
+        updateStatus ("Generating XTC... latest request queued.");
+        return;
+    }
+
+    if (! supersedePendingStaticDesignInstall())
+    {
+        autoDesignRefreshPending = true;
+        lastDesignSettingsChangeMs = 0;
+        updateStatus (
+            "The current FIR transition has already become audible. It will finish before the latest design starts.");
+        return;
+    }
+
+    // A direct Generate action supersedes any debounced refresh for the same
+    // current UI state, so it must not leave a redundant timer request behind.
     autoDesignRefreshPending = false;
-    updateStatus (juce::String::fromUTF8 ("공개판은 XTC 필터 설계를 지원하지 않습니다."));
+    if (! generation::publicStereoSupported (generatorControls.getSettings()))
+    {
+        startupAutoGeneratePending = false;
+        startupBypassRestorePending = false;
+        audioEngine.setSpeakerOutputSuppressed (false);
+        updateStatus (xtcUnavailable);
+        return;
+    }
+    designCancellation->store(true, std::memory_order_relaxed);
+    designCancellation = std::make_shared<std::atomic<bool>>(false);
+    const auto generation = latestDesignGeneration.fetch_add (1) + 1;
+    const xtc_mode::DesignRequestToken request {
+        generation,
+        modeBox.getSelectedId(),
+        inputKind,
+        designInputRevision
+    };
+    designJobInFlight = true;
+    updateStatus (isHeadTrackingModeSelected()
+                      ? "Generating the five-position Head Tracking XTC bank..."
+                      : "Generating XTC...");
+
+    if (inputKind == DesignInputKind::none)
+    {
+        designJobInFlight = false;
+        audioEngine.setSpeakerOutputSuppressed (false);
+        startupAutoGeneratePending = false;
+        startupBypassRestorePending = false;
+        updateStatus (isHeadTrackingModeSelected()
+                          ? "Load a measured lateral BRIR bundle before generating Head Tracking XTC."
+                          : "Load a 4-channel BRIR before generating XTC.");
+        return;
+    }
+
+    if (inputKind == DesignInputKind::headTrackedBundle
+        || inputKind == DesignInputKind::sharedTracking)
+    {
+        headTrackedBankStale = true;
+        designPool.addJob (
+            new HeadTrackedDesignJob (
+                juce::Component::SafePointer<MainComponent> (this),
+                request,
+                audioEngine,
+                headTrackedBundle,
+                buildCurrentSettings(), sharedDummyHeadSettings, sharedTrackingSettings, designCancellation),
+            true);
+        return;
+    }
+
+    designPool.addJob (new DesignJob (juce::Component::SafePointer<MainComponent> (this),
+                                      request,
+                                      audioEngine,
+                                      inputKind == DesignInputKind::personalized ? measurement : nullptr,
+                                      sharedDummyHeadSettings,
+                                      sharedTrackingSettings,
+                                      buildCurrentSettings(), designCancellation),
+                       true);
 }
 
 void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,

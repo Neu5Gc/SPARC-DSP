@@ -13,14 +13,14 @@ enum class PositionRange { point = 0, narrow = 1, medium = 2, wide = 3 };
 enum class CentreMode { legacySplit = 0, commonPhaseFir = 1, nativeCoherentFir = 2 };
 enum class MonoCorrectionMode { off = 0, level = 1, toneAndLevel = 2 };
 enum class MonoCorrectionQuality { legacy = 0, lowLatency = 1, normal = 2, quality = 3 };
-// Keep the identifiers when reading saved projects. The solver is not included.
+// Keep serialized IDs stable. Only new designs use the public default.
 inline constexpr GeneratorKind newDefaultGenerator() noexcept
-{ return GeneratorKind::fdrpLegacy; }
+{ return GeneratorKind::regularized; }
 struct Settings
 {
     GeneratorKind kind = newDefaultGenerator();
-    RaceModel raceModel = RaceModel::smooth;
-    RegularizationPolicy regularization = RegularizationPolicy::spectralEnergy;
+    RaceModel raceModel = RaceModel::basic;
+    RegularizationPolicy regularization = RegularizationPolicy::constant;
     PositionRange positionRange = PositionRange::point;
     double relativeRegularization = 0.01;
     std::array<double, 2> raceAttenuationDb { -3.0, -3.0 };
@@ -79,5 +79,16 @@ inline bool valid (const Settings& s) noexcept
     for (int p=0;p<2;++p) if (!std::isfinite(s.raceAttenuationDb[p]) || s.raceAttenuationDb[p] > -0.4455278942
         || s.raceAttenuationDb[p] < -60.0 || !std::isfinite(s.raceDelayUs[p]) || s.raceDelayUs[p] < 0.0 || s.raceDelayUs[p] > 900.0) return false;
     return true;
+}
+// Data validity and public playback eligibility are deliberately separate.
+// Reading a legacy preset must never silently translate its generator or FIR.
+inline bool publicStereoSupported (const Settings& s) noexcept
+{
+    if (!valid(s) || s.positionRange != PositionRange::point || s.positionPenalty
+        || s.weakShaping || s.centreAmount != 0.0 || s.monoCorrection != MonoCorrectionMode::off)
+        return false;
+    if (s.kind == GeneratorKind::race)
+        return s.raceModel == RaceModel::basic || s.raceModel == RaceModel::manual;
+    return s.kind == GeneratorKind::regularized && s.regularization == RegularizationPolicy::constant;
 }
 } // namespace xtc::generation
