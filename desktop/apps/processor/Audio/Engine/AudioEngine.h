@@ -2,6 +2,7 @@
 
 #include "JuceIncludes.h"
 #include "ChainHeadroomMonitor.h"
+#include "InputPeakBank.h"
 #include "AtmosProgrammeGain.h"
 #include "Audio/AudioDeviceRecovery.h"
 
@@ -166,10 +167,13 @@ public:
     avr::Diagnostics getVirtualAvrDiagnostics() const
     {
         auto d=virtualAvrInput.diagnostics();
+        // During queue priming the empty scene has no FL/FR identity. Only
+        // present renderer warnings for the segment the callback has seen.
+        const bool live = d.receiving && inputMetersMatch (d.sourceEpoch);
         if(primaryIsVirtualAvr.load()){d.renderBlocked=true;d.renderBlockReason="Select a physical output device; SPARC Virtual AVR supplies input.";}
-        else if(!d.renderBlocked&&avrStereoFrontsBlocked.load()){d.renderBlocked=true;d.renderBlockReason="Downmix OFF: this input has no identified FL/FR PCM or static BED channels. Output is silent; enable Downmix to render the complete channel/object scene.";}
-        else if(!d.renderBlocked&&avrSpatialBypassBlocked.load()){d.renderBlocked=true;d.renderBlockReason="Spatial bypass accepts PCM only. Select PCM Stereo/5.1/7.1 in Windows input, or another PCM source. Atmos objects are muted; no automatic downmix.";}
-        else if(!d.renderBlocked&&avrSceneRequired.load()){d.renderBlocked=true;d.renderBlockReason="Input received, but no Scene renderer is installed. Check Renderer preparation / installation status; object output is muted.";}
+        else if(live&&!d.renderBlocked&&avrStereoFrontsBlocked.load()){d.renderBlocked=true;d.renderBlockReason="Downmix OFF: this input has no identified FL/FR PCM or static BED channels. Output is silent; enable Downmix to render the complete channel/object scene.";}
+        else if(live&&!d.renderBlocked&&avrSpatialBypassBlocked.load()){d.renderBlocked=true;d.renderBlockReason="Spatial bypass accepts PCM only. Select PCM Stereo/5.1/7.1 in Windows input, or another PCM source. Atmos objects are muted; no automatic downmix.";}
+        else if(live&&!d.renderBlocked&&avrSceneRequired.load()){d.renderBlocked=true;d.renderBlockReason="Input received, but no Scene renderer is installed. Check Renderer preparation / installation status; object output is muted.";}
         if(d.renderBlocked&&d.message.find(d.renderBlockReason)!=0)d.message=d.renderBlockReason+" "+d.message;
         return d;
     }
@@ -271,6 +275,7 @@ public:
     void setXtcInputGainDb (float gainDb);
     void setOutputGainDb (float gainDb);
     RuntimePeakSnapshot getRuntimeInputPeak (int channel) const noexcept;
+    bool inputMetersMatch (std::uint64_t source) const noexcept { return inputPeaks.matchesReceiver (source); }
     RuntimePeakSnapshot getRuntimeOutputPeak() const noexcept { return runtimePeakMonitor.snapshot(); }
     void resetRuntimeOutputPeak() noexcept { runtimePeakMonitor.requestReset();chainHeadroom.reset(); }
     // Legacy names for the coherent reference diagnostic/calibration readiness.
@@ -559,9 +564,7 @@ private:
     float routingFrontEndTransitionMix = 1.0f;
     OutputChainProcessor outputChainProcessor;
     bool physicalSpeakerXtcInSignalPath() const noexcept; // callback lock or callback owner
-    std::array<RuntimePeakMonitor, maximumProcessorInputChannels> inputPeakMonitors;
-    std::atomic<int> meteredInputChannels { 0 };
-    void publishInputPeaks (const float* const*, int channels, int samples) noexcept;
+    InputPeakBank inputPeaks;
     struct RmsJobState;
     std::shared_ptr<RmsJobState> rmsJob;
     std::shared_ptr<RmsJobState> preparedRmsSourceJob; // Retained until prepared EQ transition accepts or rolls back.

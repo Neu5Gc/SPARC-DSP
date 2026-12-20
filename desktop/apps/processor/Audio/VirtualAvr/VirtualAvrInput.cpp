@@ -36,7 +36,7 @@ void VirtualAvrInput::start(double rate,bool authorize,int maximumOutputBlockSiz
         catch(const std::exception& e){report(std::string("SPARC input stopped: ")+e.what());}
         catch(...){report("SPARC input stopped after an unexpected receiver failure.");}
         queue.discontinuity();running.store(false,std::memory_order_release);
-        std::lock_guard lock(mutex);state.connected=state.receiving=state.connecting=false;
+        std::lock_guard lock(mutex);state.connected=state.receiving=state.connecting=false;state.dynamicMask=0;
     });
 }
 void VirtualAvrInput::report(const std::string& text)
@@ -69,6 +69,7 @@ bool VirtualAvrInput::acceptsCallbackSize(int samples) noexcept
 }
 void VirtualAvrInput::read(float* const* out,int channels,int samples) noexcept
 {
+    pulledEpoch=0;
     if(samples<=0)return;
     if(!acceptsCallbackSize(samples))
     {
@@ -78,13 +79,14 @@ void VirtualAvrInput::read(float* const* out,int channels,int samples) noexcept
     if(running.load(std::memory_order_acquire))
     {
         const auto admission=mat21Admission.load(std::memory_order_acquire);
-        queue.pull(out,channels,samples,scene.data());
+        pulledEpoch=queue.pull(out,channels,samples,scene.data());
         // The consumer cannot wait for an IPC read, the queue producer
         // or a segment reset. Retire stale MAT before any DSP sees it.
         if(scene[0].mat.version && (!(admission&1) || admission!=mat21Request.load()
                                    || admission!=mat21Admission.load(std::memory_order_acquire)))
         {
             for(int i=0;i<channels;++i)if(out&&out[i])std::fill_n(out[i],samples,0.f);
+            pulledEpoch=0;
             Frame silent{};silent.epoch=UINT64_MAX;
             std::fill_n(scene.data(),samples,silent);
         }
@@ -115,7 +117,7 @@ void VirtualAvrInput::run(bool authorize)
         QueryPerformanceCounter(&connectedAt);QueryPerformanceFrequency(&qpcFrequency);
         const ConnectionBoundary connection(connectedAt.QuadPart,qpcFrequency.QuadPart);
         {std::lock_guard lock(mutex);state.connected=true;state.connecting=false;state.decodeRejected=false;
-         state.channels=state.mask=state.transport=0;state.message="Connected; waiting for audio from Windows.";}
+         state.channels=state.mask=state.dynamicMask=state.transport=0;state.message="Connected; waiting for audio from Windows.";}
         auto packet=std::make_unique<SparcPacket>();
         TransportState continuity;
         bool idle=true,failedGeneration=false,reconnect=true;
@@ -141,7 +143,7 @@ void VirtualAvrInput::run(bool authorize)
             const auto partial=decoder.pendingCarrierBytes();
             queue.discontinuity();decoder.reset();continuity.invalidate();idle=true;failedGeneration=false;
             std::lock_guard lock(mutex);++state.resets;state.receiving=state.decodeRejected=false;
-            state.channels=state.mask=0;state.discardedCarrierBytes+=partial;
+            state.channels=state.mask=state.dynamicMask=0;state.discardedCarrierBytes+=partial;
         };
         while(!stopping.load())
         {
@@ -187,7 +189,7 @@ void VirtualAvrInput::run(bool authorize)
                     mat21Admission.store(matSegment,std::memory_order_release);
                     failedGeneration=false;
                     std::lock_guard lock(mutex);++state.resets;state.discardedCarrierBytes+=partial;
-                    state.channels=state.mask=0;state.receiving=state.decodeRejected=false;
+                    state.channels=state.mask=state.dynamicMask=0;state.receiving=state.decodeRejected=false;
                 }
                 idle=false;lastPacket=Clock::now();
                 {
@@ -206,7 +208,9 @@ void VirtualAvrInput::run(bool authorize)
                 {
                     if(!failedGeneration)decoder.push(h,{packet->payload,h.payload_bytes});
                     std::lock_guard lock(mutex);
-                    state.channels=decoder.decodedChannels();state.mask=decoder.decodedMask();state.receiving=!failedGeneration;
+                    state.sourceEpoch=queue.sourceEpoch();
+                    state.channels=decoder.decodedChannels();state.mask=decoder.decodedMask();
+                    state.dynamicMask=decoder.decodedDynamicMask();state.receiving=!failedGeneration;
                     if(!failedGeneration){
                         if(h.format.transport==SparcPcm)state.message="PCM -> renderer | "+std::to_string(state.channels)+" named channels";
                         else if(matSegment)state.message=state.channels==sceneChannels?"MAT 2.1 experimental: 7.1.4 + moving objects / 48 kHz."
@@ -220,7 +224,7 @@ void VirtualAvrInput::run(bool authorize)
                     const auto partial=decoder.pendingCarrierBytes();
                     decoder.reset();queue.discontinuity();failedGeneration=true;
                     {std::lock_guard lock(mutex);state.receiving=false;state.decodeRejected=true;
-                     state.channels=state.mask=0;state.discardedCarrierBytes+=partial;state.message=e.what();}
+                     state.channels=state.mask=state.dynamicMask=0;state.discardedCarrierBytes+=partial;state.message=e.what();}
                 }
                 continue;
             }
@@ -247,7 +251,7 @@ void VirtualAvrInput::run(bool authorize)
                         const auto partial=decoder.pendingCarrierBytes();
                         if(!failedGeneration)decoder.finish();
                         queue.finish();
-                        {std::lock_guard lock(mutex);state.discardedCarrierBytes+=partial;state.receiving=false;}
+                        {std::lock_guard lock(mutex);state.discardedCarrierBytes+=partial;state.receiving=false;state.dynamicMask=0;}
                         if(!failedGeneration)report(partial?"Paused/stopped; incomplete carrier bytes discarded; complete audio drained."
                                                            :"Paused/stopped; complete audio drained. Waiting for playback.");
                     }
@@ -265,7 +269,7 @@ void VirtualAvrInput::run(bool authorize)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         queue.discontinuity();running.store(false,std::memory_order_release);
-        {std::lock_guard lock(mutex);state.connected=state.receiving=false;}
+        {std::lock_guard lock(mutex);state.connected=state.receiving=false;state.dynamicMask=0;}
         if(!reconnect)return;
         // Keep the registration alive until PnP commits or cancels its query.
         // REMOVEPENDING is terminal for this handle too; do not require COMPLETE.

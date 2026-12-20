@@ -72,6 +72,7 @@ class InputSourceVolumeComponent final : public juce::Component
 {
 public:
     explicit InputSourceVolumeComponent (RoutingComponent&);
+    void setInputPeakText (const juce::String& text) { inputPeak.setText (text, juce::dontSendNotification); }
     void refreshFromState();
     void paint (juce::Graphics&) override;
     void resized() override;

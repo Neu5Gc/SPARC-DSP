@@ -6,6 +6,7 @@
 #include "Ui/Spatial/ListeningShortcuts.h"
 #include "InlineFeatureHost.h"
 #include "Ui/Routing/PlaybackOutputController.h"
+#include "Ui/Routing/InputMeterStrip.h"
 #include "Ui/Routing/PlaybackOutputControls.h"
 #include "Ui/Spatial/PlaybackPresentation.h"
 #include "Ui/Spatial/PlaybackReadiness.h"
@@ -21,7 +22,7 @@ enum class WorkbenchPage { playback, setup, input, inputTone, renderer, source, 
     analysis, tracking, assignments, correction, subs, crossover, outputFilters, outputMatrix,
     roomMeasurement, wornMeasurement, layoutMeasurement, binauralMeasurement, headphoneMeasurement,
     project, exportIr, preferences, audioStatus, debug, xtc, sourceMimo, omniLayoutMeasurement, speakerResponse, trResponse, customMix };
-struct WorkbenchDockStatus { juce::String headline, detail; PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none; juce::String outputMeter; };
+struct WorkbenchDockStatus { juce::String headline, detail; PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none; juce::String outputMeter; PlaybackInputPresentation input; };
 struct WorkbenchDestination { WorkbenchSpace space; WorkbenchPage page; int stage; juce::String title; juce::String detail; bool preparationPrefix=false; int outputSection=-1; int playbackSection=0; bool advancedDiagnostics=false; };
 inline const std::vector<WorkbenchDestination>& workbenchDestinations()
 {
@@ -164,6 +165,7 @@ public:
         }
         title.setFont(juce::FontOptions(22.f,juce::Font::bold));title.setWantsKeyboardFocus(true);title.setComponentID("workbench.title");
         description.setFont(juce::FontOptions(ui::secondaryFontSize));outputStatus.setFont(juce::FontOptions(ui::secondaryFontSize));
+        addAndMakeVisible(inputMeter);
         outputMeter.setComponentID("workbench.outputMeter");
         outputMeter.setFont(juce::FontOptions(ui::secondaryFontSize));
         outputMeter.setTooltip(juce::String::fromUTF8("피크는 주 장치에 보낸 샘플의 구간 최댓값입니다. 권장 입력은 필터에서 계산한 시작값입니다. 공간 경로에는 필터 기준 지연이 포함됩니다. 드라이버 값은 장치 보고치이며 실측 왕복 지연은 별도입니다."));
@@ -360,8 +362,7 @@ public:
             else {gains[i].setBounds({});gainLabels[i].setBounds({});}
         }
         trChoice.setVisible(hasTr);if(!hasTr)trChoice.setBounds({});
-        const int gainWidth=std::max(1,getWidth()-24-(compact?158:180)-12);
-        const int columns=std::clamp((gainWidth+12)/224,1,gainCount),rows=(gainCount+columns-1)/columns;
+        const auto [stripWidth,columns,rows]=InputDockLayout::forWidth(getWidth(),gainCount);
         dockBounds=area.removeFromTop(114+(rows-1)*58);auto listening=dockBounds.reduced(12,6);
         auto output=listening.removeFromLeft(compact?158:180);
         outputType.setBounds(output.removeFromTop(32));listening.removeFromLeft(12);
@@ -369,6 +370,8 @@ public:
         auto status=listening.removeFromBottom(22);
         outputMeter.setBounds(listening.removeFromBottom(24));
         outputStatus.setBounds(status);
+        inputMeter.setBounds(listening.removeFromRight(stripWidth).withHeight(52));
+        listening.removeFromRight(12);
         for(int start=0,row=0;start<gainCount;start+=columns,++row)
         {
             const int count=std::min(columns,gainCount-start),cellWidth=(listening.getWidth()-12*(count-1))/count;
@@ -518,7 +521,8 @@ public:
         juce::String status=korean::text(controller.status());PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none;
         if(readDockStatus)
         {
-            const auto health=readDockStatus();
+            auto health=readDockStatus();
+            inputMeter.showInput(std::move(health.input));
             recovery=health.recovery;
             status=health.headline+" / "+health.detail;
             outputMeter.setText(health.outputMeter,juce::dontSendNotification);
@@ -1007,6 +1011,7 @@ private:
     // One owner for hover help throughout this shell, including disabled rows
     // and the renderer selector. JUCE's lookup supports disabled TooltipClients.
     WorkbenchTooltips tooltips{*this};
+    InputMeterStrip inputMeter;
     DockVisibility dockVisibility{*this};
 };
 }

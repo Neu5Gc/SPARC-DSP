@@ -1891,6 +1891,9 @@ public:
                 const bool needsEditor=matrix || destination==P::inputTone || destination==P::sourceMimo;
                 if(!selected || (needsEditor && !workbench->hasInlineFeatureEditor()))
                     workbench->go(destination);
+                // Like ordinary offscreen routes below, rail previews have
+                // no visible dock timer, even if the environment was unchanged.
+                workbench->refresh();
                 if(destination==P::sourceMimo)return workbench->currentPage()==P::sourceMimo;
                 return true;
             }
@@ -2261,8 +2264,15 @@ private:
         const auto accepted=audioEngine.getAcceptedSpatialState();const auto preparation=spatialPage->spatialSession().getPreparationStatus();
         const auto owner=roomCorrectionPage->activeMeasurementOwner();
         bool disconnected=false,blocked=false,mat21Muted=false;
-        if(audioEngine.isUsingVirtualAvrInput()){const auto input=audioEngine.getVirtualAvrDiagnostics();disconnected=!input.connected;blocked=input.renderBlocked;mat21Muted=input.mat21Muted();}
-        ui::WorkbenchDockStatus result;const auto presentation=spatialPage->playbackPresentation();result.headline=ui::korean::text(presentation.title);
+        ui::WorkbenchDockStatus result;
+        if(audioEngine.isUsingVirtualAvrInput())
+        {
+            const auto input=audioEngine.getVirtualAvrDiagnostics();
+            disconnected=!input.connected;blocked=input.renderBlocked;mat21Muted=input.mat21Muted();
+            result.input=readPlaybackInput(audioEngine,&input);
+        }
+        else result.input=readPlaybackInput(audioEngine);
+        const auto presentation=spatialPage->playbackPresentation();result.headline=ui::korean::text(presentation.title);
         const bool makeup=audioEngine.isFixedRmsCalibrationPending();
         const auto now=juce::Time::getMillisecondCounterHiRes();
         if(now>=nextDockMeterUpdate)

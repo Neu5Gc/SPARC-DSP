@@ -16,6 +16,20 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 
 The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
 
+## Input monitor
+
+The strip next to the master gain stays visible as you change pages. For example, “신호 2/6” means two of six displayed meters are at or above −60 dBFS before input gain. Meters decay by 36 dB/s. The display threshold has no effect on audio. The input page gives exact levels and source mappings. A blocked renderer can still receive a valid input. A missing or expired sample is distinct from a quiet one.
+
+For Virtual AVR, channel names come from the PCM speaker mask, including rear, side and back centre. MAT 2.1 shows the twelve fixed 7.1.4 meters. Dynamic slot numbers describe metadata seen in the most recently decoded block. This count can differ from the number of authored or audible objects. The decoded block can also be ahead of the audio being rendered.
+
+After a Windows public check build, run the following optional checks from this directory. Use an empty directory for the rendered examples. The second command runs for 60 seconds and switches synthetic inputs while reading and drawing the meters. It opens no audio device.
+
+```powershell
+$views = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+& .\build\Release\desktop_receiver_test.exe --input-monitor $views.FullName
+& .\build\Release\desktop_receiver_test.exe --input-monitor-soak 60
+```
+
 ## Stereo XTC
 
 In the playback workspace, choose XTC. Load a 48 kHz four-channel BRIR (FLL, FLR, FRL, FRR) or use Shared Dummy Head. New designs default to fixed relative regularization (0.01). The public inverse solves each frequency bin against the direct paths and limits the impulse to 3840 taps before common low-pass processing. Basic RACE fits the two cross paths over 200–3000 Hz. Manual RACE accepts per-path attenuation and delay. These are independent implementations. Coefficients can differ from other solvers.

@@ -72,12 +72,13 @@ struct Decoder::Impl
     SparcPacketHeader previous{};
     bool havePrevious=false;
     unsigned channels=0,mask=0;
+    std::uint32_t dynamicMask=0;
     std::uint64_t gaps=0;
     void clear()
     {
         mat21Probe.reset();
         havePrevious=false;
-        channels=mask=0;
+        channels=mask=dynamicMask=0;
     }
 };
 
@@ -117,6 +118,7 @@ void Decoder::finish()
 unsigned Decoder::decodedChannels() const noexcept { return impl->channels; }
 std::size_t Decoder::pendingCarrierBytes() const noexcept { return impl->mat21Probe ? impl->mat21Probe->pending() : 0; }
 unsigned Decoder::decodedMask() const noexcept { return impl->mask; }
+std::uint32_t Decoder::decodedDynamicMask() const noexcept { return impl->dynamicMask; }
 std::uint64_t Decoder::discontinuities() const noexcept { return impl->gaps; }
 void Decoder::push (const SparcPacketHeader& h, std::span<const std::uint8_t> bytes)
 {
@@ -155,9 +157,9 @@ void Decoder::push (const SparcPacketHeader& h, std::span<const std::uint8_t> by
         {
             p.mat21Probe->push(bytes,[&](std::span<const Frame> decoded){
                 p.sink(decoded);
-                p.channels=std::any_of(decoded.begin(),decoded.end(),[](const Frame& x){
-                    return x.mat.dynamicMask!=0;
-                })?sceneChannels:matStaticChannels;
+                p.dynamicMask=0;
+                for(const auto& frame:decoded)p.dynamicMask|=frame.mat.dynamicMask;
+                p.channels=p.dynamicMask?sceneChannels:matStaticChannels;
             });
         }
         catch(...)

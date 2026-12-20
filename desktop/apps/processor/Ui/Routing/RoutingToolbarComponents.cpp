@@ -488,7 +488,7 @@ InputSourceVolumeComponent::InputSourceVolumeComponent (RoutingComponent& compon
     : owner (component), outputMeter(component.audioEngine)
 {
     setComponentID ("mix.inputSourceVolume");
-    title.setText (juce::String::fromUTF8("입력 / 레벨 조정"), juce::dontSendNotification);
+    title.setText (juce::String::fromUTF8("입력 음량"), juce::dontSendNotification);
     title.setFont (juce::FontOptions (20.0f, juce::Font::bold));
     description.setText (juce::String::fromUTF8("공간·출력 처리 전 모든 입력 채널을 조절합니다. 우회 중에도 사용할 수 있습니다."), juce::dontSendNotification);
     description.setFont (juce::FontOptions (15.0f));
@@ -515,7 +515,7 @@ InputSourceVolumeComponent::InputSourceVolumeComponent (RoutingComponent& compon
     detailsButton.onClick=[this]{detailsExpanded=!detailsExpanded;if(onPreferredHeightChanged)onPreferredHeightChanged();resized();};
     outputHeading.setText(juce::String::fromUTF8("최종 출력 · 모든 채널 · 보호 처리 전"),juce::dontSendNotification);
     outputHeading.setFont(juce::FontOptions(16.0f,juce::Font::bold));
-    inputPeak.setText(juce::String::fromUTF8("입력 피크: --"),juce::dontSendNotification);
+    inputPeak.setText(juce::String::fromUTF8("입력 피크  —"),juce::dontSendNotification);
     advice.setComponentID("mix.inputSourceVolume.advice");
     advice.setText(juce::String::fromUTF8("오디오 재생 후 피크를 초기화하여 입력 여유를 측정하세요."),juce::dontSendNotification);
     adviceNote.setText(juce::String::fromUTF8("실측 최종 출력 피크 / 여유 1 dB. 레벨은 자동 변경되지 않습니다. 곡마다 피크를 초기화하세요."),juce::dontSendNotification);
@@ -559,15 +559,6 @@ void InputSourceVolumeComponent::updatePeakAdvice(RuntimePeakSnapshot peak,std::
         stagePeaks[i].setText((i==0?juce::String(juce::String::fromUTF8("입력 레벨 / 음원 EQ")):juce::String(ChainHeadroomMonitor::name((int)i)))+": "+level+" dBFS"
             +(stage.nonFiniteSamples?juce::String::fromUTF8(" | 유효하지 않음"):i+1==stagePeaks.size()&&stage.protectedSamples?juce::String::fromUTF8(" | 보호 동작 중"):""),juce::dontSendNotification);
     }
-    float incoming=-160;bool incomingFresh=false;
-    for(int c=0;c<maximumProcessorInputChannels;++c)
-    {
-        const auto input=owner.audioEngine.getRuntimeInputPeak(c);
-        const auto age=static_cast<std::int32_t>(now-input.updatedMs);
-        if(input.hasData&&age>=-20&&age<500){incomingFresh=true;incoming=std::max(incoming,input.peakDb);}
-    }
-    inputPeak.setText(juce::String::fromUTF8("입력 피크: ")+(incomingFresh?juce::String(incoming,1)+" dBFS":"--")
-        +juce::String::fromUTF8(" (음원 음량 조절 전)"),juce::dontSendNotification);
     if(owner.routingState.inputPreampDb!=adviceInputDb || owner.routingState.inputTone!=adviceTone)measuring=false;
     const auto age=static_cast<std::int32_t>(now-peak.updatedMs);
     const bool ready=measuring&&peak.hasData&&age>=-20&&age<500
