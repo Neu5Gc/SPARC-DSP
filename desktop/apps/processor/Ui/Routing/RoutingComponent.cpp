@@ -382,7 +382,14 @@ RoutingComponent::RoutingComponent (AppStateStore& stateStore, AudioEngine& engi
         resized();
         if(preferredContentSizeChangedCallback)preferredContentSizeChangedCallback();
     };
-    liveInputMonitor=std::make_unique<LiveInputMonitorComponent>(audioEngine);addAndMakeVisible(*liveInputMonitor);
+    liveInputMonitor=std::make_unique<LiveInputMonitorComponent>(audioEngine);
+    // The output history meter stops while Details is folded. Input levels
+    // follow the visible input panel instead, including in compact mode.
+    liveInputMonitor->onInputPeak = [volume = juce::Component::SafePointer<InputSourceVolumeComponent> (inputSourceVolume.get())] (const auto& text)
+    {
+        if (volume != nullptr) volume->setInputPeakText (text);
+    };
+    addAndMakeVisible(*liveInputMonitor);
     playbackStatus=std::make_unique<PlaybackStatusComponent>(audioEngine);
     playbackStatus->readMeasurementOwner=[this]{return readMeasurementOwner?readMeasurementOwner():PlaybackMeasurementOwner::none;};
     playbackStatus->readOutputRecovery=[this](PlaybackRecoveryAction current)
@@ -475,7 +482,7 @@ int RoutingComponent::getPreferredContentHeight (int width) const
     if(workbenchInputMode)
     {
         const auto input=makeLayoutInput(width);
-        return 100+input.inputSourceVolumeHeight+input.liveInputHeight+input.busMatrixEditorHeight+(input.showInputMapping?46:0);
+        return (canonicalNavigation?28:100)+input.inputSourceVolumeHeight+input.liveInputHeight+input.busMatrixEditorHeight+(input.showInputMapping?46:0);
     }
     return RoutingLayoutCalculator::calculate (makeLayoutInput (width)).contentHeight;
 }
@@ -540,6 +547,8 @@ void RoutingComponent::paint (juce::Graphics& g)
     g.fillAll (bodyColour);
     if(inlineEditors&&inlineEditors->active())return;
 
+    // The workbench already supplies the page heading.
+    if (canonicalNavigation && workbenchInputMode) return;
     for (const auto& card : { presetCard })
         ui::paintCard (g, card, (float) cardCorner);
 
@@ -600,7 +609,7 @@ void RoutingComponent::resized()
     {
         const auto input=makeLayoutInput(getWidth());
         const auto frame=canonicalNavigation?ui::cardFrame(juce::jmax(1,getWidth())):RoutingLayoutCalculator::contentFrame(getWidth());
-        auto area=frame.withHeight(getPreferredContentHeight(getWidth())).withTrimmedTop(72);presetCard={};presetCardComponent->setVisible(false);
+        auto area=frame.withHeight(getPreferredContentHeight(getWidth())).withTrimmedTop(canonicalNavigation?0:72);presetCard={};presetCardComponent->setVisible(false);
         playbackStatus->setVisible(false);playbackSettings->setVisible(false);
         inputSourceVolume->setCompact(true);inputSourceVolume->setBounds(area.removeFromTop(input.inputSourceVolumeHeight));area.removeFromTop(12);
         if(liveInputMonitor)liveInputMonitor->setBounds(area.removeFromTop(input.liveInputHeight));area.removeFromTop(12);

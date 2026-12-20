@@ -34,6 +34,9 @@ public:
     void push (const SparcPacketHeader&, std::span<const std::uint8_t>);
     unsigned decodedChannels() const noexcept;
     unsigned decodedMask() const noexcept;
+    // Union of active metadata slots in the last complete MAT output block.
+    // Not a count of authored objects, nor a measurement of audible energy.
+    std::uint32_t decodedDynamicMask() const noexcept;
     std::uint64_t discontinuities() const noexcept;
     std::size_t pendingCarrierBytes() const noexcept;
 private:

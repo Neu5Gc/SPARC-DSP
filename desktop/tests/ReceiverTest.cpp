@@ -46,6 +46,8 @@ static void advance(SparcPacketHeader& h)
     h.qpc += h.qpc_frequency * h.payload_bytes / 3072000;
 }
 
+void checkInputMonitor (const char* directory);
+void exerciseInputMonitor (int seconds);
 void checkRender(const std::vector<avr::Frame>&);
 
 void checkPublicXtc();
@@ -54,6 +56,16 @@ void checkTrackerInstall (const juce::File&);
 
 int main(int argc, char** argv) try
 {
+    if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--input-monitor") == 0)
+    {
+        checkInputMonitor (argc == 3 ? argv[2] : nullptr);
+        return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--input-monitor-soak") == 0)
+    {
+        exerciseInputMonitor (std::stoi (argv[2]));
+        return 0;
+    }
     // Opt-in developer check. No camera, helper process or persistent install.
     if (argc == 2 && std::strcmp(argv[1], "--check-online") == 0)
     {
@@ -89,7 +101,7 @@ int main(int argc, char** argv) try
         catch (const std::runtime_error&)
         {
             dec.finish();
-            check(pcm.size() == before && !dec.decodedChannels() && !dec.pendingCarrierBytes(),
+            check(pcm.size() == before && !dec.decodedChannels() && !dec.decodedDynamicMask() && !dec.pendingCarrierBytes(),
                   "Rejected packet leaked audio or retained decoder state");
             return;
         }
@@ -106,7 +118,7 @@ int main(int argc, char** argv) try
     reject(h, moving, "Fixed mode accepted dynamic objects");
     dec.beginInputSegment(h, true);
     dec.push(h, bed);
-    check(pcm.size() == 960 && dec.decodedChannels() == 12, "7.1.4 period length or width");
+    check(pcm.size() == 960 && dec.decodedChannels() == 12 && !dec.decodedDynamicMask(), "7.1.4 period length or width");
     dec.finish();
     check(pcm.size() == 1088, "Missing LFE filter tail");
     for (const auto& frame : pcm)
@@ -128,11 +140,13 @@ int main(int argc, char** argv) try
     dec.beginInputSegment(h, true, true);
     const std::span<const std::uint8_t> data(moving);
     dec.push(h, data.first(30720));
-    check(pcm.empty() && dec.pendingCarrierBytes() == 30720, "Premature partial period");
+    check(pcm.empty() && dec.pendingCarrierBytes() == 30720 && !dec.decodedDynamicMask(), "Premature partial period");
     advance(h);
     dec.push(h, data.last(30720));
     check(pcm.size() == 960 && dec.decodedChannels() == 32, "Dynamic period length or width");
+    check(dec.decodedDynamicMask() == 0x80001u, "Expected slots 1 and 20");
     dec.finish();
+    check(!dec.decodedDynamicMask(), "Object telemetry survived finish");
     check(pcm.size() == 1088, "Missing object tail");
     for (unsigned i = 0; i < pcm.size(); ++i)
     {
@@ -159,7 +173,7 @@ int main(int argc, char** argv) try
     reject(protectedHeader, moving, "Protected packet accepted");
     dec.beginInputSegment(h, true, true);
     dec.push(h, make(Scene::all));
-    check(pcm.size() == 960 && pcm[64].mat.dynamicMask == 0xfffff, "Missing object slots");
+    check(pcm.size() == 960 && pcm[64].mat.dynamicMask == 0xfffff && dec.decodedDynamicMask() == 0xfffff, "Missing object slots");
     for (unsigned i = 12; i < 32; ++i)
         check(pcm[64][i] == 1.f / 32, "Incorrect object level");
     advance(h);

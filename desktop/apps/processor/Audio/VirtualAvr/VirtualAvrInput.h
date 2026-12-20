@@ -11,6 +11,8 @@ struct Diagnostics
     bool connected = false, receiving = false, connecting=false, renderBlocked=false;
     std::string renderBlockReason;
     unsigned transport = 0, channels = 0, mask = 0;
+    std::uint64_t sourceEpoch = 0;
+    std::uint32_t dynamicMask = 0; // Receiver diagnostics only. Never used for rendering.
     std::uint64_t packets = 0, decodedFrames = 0, resets = 0, underruns = 0, overruns = 0;
     std::uint64_t generation=0, sequence=0, driverDrops=0, discardedCarrierBytes=0;
     std::uint64_t generationPackets=0, generationBytes=0, firstBytePosition=0, nextBytePosition=0;
@@ -43,12 +45,15 @@ public:
         while(bool(revision&1)!=enable&&!mat21Request.compare_exchange_weak(revision,revision+1)){}
     }
     bool mat21TestEnabled() const noexcept {return bool(mat21Request.load()&1);}
+    // Audio thread only, after read(). Not the scene renderer's epoch.
+    std::uint64_t meterEpoch() const noexcept { return pulledEpoch; }
     const Frame* sceneSamples() const noexcept { return scene.data(); }
 private:
     friend struct VirtualAvrInputTestAccess;
     void run (bool authorize);
     void report (const std::string&);
     PcmQueue queue;
+    std::uint64_t pulledEpoch = 0;
     std::vector<Frame> scene = std::vector<Frame> (maximumBlockSize);
     std::thread worker;
     std::atomic<bool> stopping {false}, running {false};

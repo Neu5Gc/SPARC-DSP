@@ -69,11 +69,15 @@ public:
         sourceMat=mat;haveSourceLayout=true;
         write.store(w+frames.size(),std::memory_order_release); return true;
     }
-    void pull(float* const* dst,int channels,int samples,Frame* scene=nullptr) noexcept
+    // Producer and consumer report the same queue generation to the meters.
+    // Only a complete, admitted pull owns an epoch. Priming, gaps and partial
+    // underruns must not relabel history as the next input.
+    std::uint64_t sourceEpoch() const noexcept { return epoch.load(std::memory_order_acquire); }
+    std::uint64_t pull(float* const* dst,int channels,int samples,Frame* scene=nullptr) noexcept
     {
-        if(samples<=0)return;
+        if(samples<=0)return 0;
         for(int ch=0;ch<channels;++ch)if(dst[ch])std::fill_n(dst[ch],samples,0.f);
-        if(samples>maximumBlockSize)return;
+        if(samples>maximumBlockSize)return 0;
         const auto clearScene=[&]{if(scene)for(int n=0;n<samples;++n){
             scene[n]={};scene[n].epoch=renderEpoch;
             if(renderMat){scene[n].mat.version=1;scene[n].objects=true;}
@@ -82,7 +86,7 @@ public:
         if(e!=observedEpoch)
         {
             start=epochStart.load(std::memory_order_acquire);
-            if(epoch.load(std::memory_order_acquire)!=e){clearScene();return;}
+            if(epoch.load(std::memory_order_acquire)!=e){clearScene();return 0;}
             position=double(start);read.store(start,std::memory_order_release);
             observedEpoch=e;primed=stalled=renderMat=false;clock.reset();++renderEpoch;
         }
@@ -91,7 +95,7 @@ public:
         const auto w=write.load(std::memory_order_acquire);
         // An unexplained underrun is a discontinuity, not delayed end-of-stream.
         // Never replay a decoder tail after the consumer has already gone silent.
-        if(stalled&&ending){discardStalledEnd(e,w);return;}
+        if(stalled&&ending){discardStalledEnd(e,w);return 0;}
         const auto target=std::max(4800,samples*2+int(taps));
         const auto prime=std::max<std::uint64_t>(target,
             std::uint64_t(periodFrames.load(std::memory_order_acquire))+taps+samples*2);
@@ -100,7 +104,7 @@ public:
         {
             // A complete period alone is insufficient: the sinc needs future
             // samples and the next receiver delivery has scheduling jitter.
-            if(available<=0||(!ending&&available<double(prime)))return;
+            if(available<=0||(!ending&&available<double(prime)))return 0;
             // Pre-roll had no format. Publish a fresh epoch when MAT starts
             // and keep silent padding in the same layout as its audio.
             if(!renderMat && storage[std::uint64_t(position)%capacity].mat.version){
@@ -150,11 +154,12 @@ public:
         {
             ++renderEpoch;renderMat=false;
             for(int ch=0;ch<channels;++ch)if(dst[ch])std::fill_n(dst[ch],samples,0.f);
-            clearScene();return;
+            clearScene();return 0;
         }
         const auto consumed=std::uint64_t(position);
         const auto keep=(stalled||(ending&&consumed>=w))?consumed:(consumed>half?consumed-half:start);
         read.store(std::max(start,keep),std::memory_order_release);
+        return primed ? e : 0;
     }
     double bufferedMs() const noexcept
     {const auto r=read.load(std::memory_order_acquire),w=write.load(std::memory_order_acquire);return double(w>=r?w-r:0)/48.;}

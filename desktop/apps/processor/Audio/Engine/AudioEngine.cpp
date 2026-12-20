@@ -666,6 +666,7 @@ void AudioEngine::setInputSourceMode (ProcessorInputSourceMode mode, const juce:
     auto nextLoopbackDeviceId = mode==ProcessorInputSourceMode::wasapiSystemLoopback?loopbackDeviceId:getLoopbackDeviceId();
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
+        inputPeaks.clear();
         inputSourceMode.store ((int) mode, std::memory_order_release);
         using std::swap;
         swap (loopbackCaptureDeviceId, nextLoopbackDeviceId);
@@ -1276,6 +1277,7 @@ bool AudioEngine::resetAudioDeviceConfiguration(juce::String& error)
     std::vector<std::unique_ptr<AuxOutputDeviceSink>> retired;
     {
         const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+        inputPeaks.clear();
         retired.swap(auxOutputSinks);inputSourceMode.store((int)ProcessorInputSourceMode::physicalInput);
         loopbackCaptureDeviceId.clear();physicalCaptureDeviceId.clear();loopbackTargetLatencyMs.store(20.0);
     }
@@ -2945,26 +2947,10 @@ RealtimeAudioDiagnostics AudioEngine::getRealtimeAudioDiagnostics() const noexce
 
 RuntimePeakSnapshot AudioEngine::getRuntimeInputPeak (int channel) const noexcept
 {
-    if (! juce::isPositiveAndBelow (channel, meteredInputChannels.load (std::memory_order_acquire))
-        || ! audioDeviceRunning.load (std::memory_order_acquire)
+    if (! audioDeviceRunning.load (std::memory_order_acquire)
         || ! requiredOutputSampleRateActive.load (std::memory_order_acquire)
         || ! deviceRecovery.isAudioAllowed()) return {};
-    return inputPeakMonitors[(size_t) channel].snapshot();
-}
-
-void AudioEngine::publishInputPeaks (const float* const* data, int channels, int samples) noexcept
-{
-    const auto count = juce::jlimit (0, maximumProcessorInputChannels, channels);
-    const auto now = juce::Time::getMillisecondCounter();
-    const auto seconds = (double) samples / juce::jmax (1.0, callbackSampleRate.load());
-    for (int channel = 0; channel < maximumProcessorInputChannels; ++channel)
-    {
-        RuntimePeakBlock block;
-        if (channel < count && data != nullptr && data[channel] != nullptr)
-            for (int sample = 0; sample < samples; ++sample) block.observe (data[channel][sample]);
-        inputPeakMonitors[(size_t) channel].publish (block, seconds, now);
-    }
-    meteredInputChannels.store (count, std::memory_order_release);
+    return inputPeaks.snapshot (channel);
 }
 
 void AudioEngine::publishRawOutputPeak (const float* const* data, int channels, int samples) noexcept
@@ -3023,7 +3009,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         || ! requiredOutputSampleRateActive.load (std::memory_order_acquire)
         || (isUsingVirtualAvrInput() && !virtualAvrInput.acceptsCallbackSize(numSamples)))
     {
-        meteredInputChannels.store (0, std::memory_order_release);
+        inputPeaks.clear();
         recentCallbackBudgetMs.store(0);recentCallbackLate.store(false);
         publishedSpatialWarmupSamples.store(0);publishedMatrixWarmup.store(0);
         publishedSpatialTransition.store(false);
@@ -3063,7 +3049,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         || ! hasPreparedCapacity (staticTransitionOldPostXtcBuffer, programBusWidth, numSamples)
         || ! hasPreparedCapacity (renderedOutputBuffer, juce::jmax (1, aggregateOutputChannels), numSamples))
     {
-        meteredInputChannels.store (0, std::memory_order_release);
+        inputPeaks.clear();
         for (int channel = 0; channel < numOutputChannels; ++channel)
             if (outputChannelData != nullptr && outputChannelData[channel] != nullptr)
                 juce::FloatVectorOperations::clear (outputChannelData[channel], numSamples);
@@ -3128,11 +3114,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         copyInputChannelsToBuffer (inputChannelData, numInputChannels, numSamples, inputBlock);
 
     const bool syntheticInput = measurementActive && measurementRoute == MeasurementSignalRoute::processorInput;
-    // Meter the received signal independently of the fail-closed rendering gate.
-    // Preparing an object renderer must not make healthy input look disconnected.
-    publishInputPeaks (inputBlock.getArrayOfReadPointers(),
-                      syntheticInput || isUsingExternalInput() ? inputBlock.getNumChannels()
-                          : juce::jmin (numInputChannels, inputBlock.getNumChannels()), numSamples);
+    const bool receiverInput = isUsingVirtualAvrInput();
+    const auto meterEpoch = receiverInput ? virtualAvrInput.meterEpoch() : 0;
+    const bool meterInput = ! measurementActive && (! receiverInput || meterEpoch != 0);
+    if (! meterInput || (receiverInput && ! inputPeaks.matchesReceiver (meterEpoch)))
+        inputPeaks.clear();
     const bool fullAvrInput=isUsingVirtualAvrInput()&&!syntheticInput&&inputBuffer.getNumChannels()==32;
     recentInputPeakDb.store (peakDbForBuffer (fullAvrInput?inputBuffer:inputBlock,numSamples), std::memory_order_release);
     const bool stereoFrontsUnavailable=isUsingVirtualAvrInput()&&!syntheticInput&&spatialGraph
@@ -3145,6 +3131,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     avrSceneRequired.store(unsupportedObjects,std::memory_order_release);
     avrStereoFrontsBlocked.store(stereoFrontsUnavailable,std::memory_order_release);
     avrSpatialBypassBlocked.store(unsupportedObjects&&spatialGraph&&spatialGraph->design().configuration.spatialBypassed,std::memory_order_release);
+    // Publish this block's gate status before exposing the new meter epoch.
+    // Tap the received samples before any fail-closed render gate clears them.
+    if (meterInput)
+        inputPeaks.publish (inputBlock.getArrayOfReadPointers(),
+                            isUsingExternalInput() ? inputBlock.getNumChannels()
+                                : juce::jmin (numInputChannels, inputBlock.getNumChannels()),
+                            numSamples, (double) numSamples / juce::jmax (1.0, callbackSampleRate.load()),
+                            juce::Time::getMillisecondCounter(), meterEpoch);
     if(unsupportedObjects)inputBlock.clear();
     // Even a PCM-only Scene must see the correct geometry while it rejects
     // MAT. A narrow buffer would turn intentional silence into a latched fault.
@@ -3722,8 +3716,7 @@ void AudioEngine::audioDeviceStopped()
 void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockSize)
 {
     cancelSpatialModeForDevice();
-    meteredInputChannels.store (0, std::memory_order_release);
-    for (auto& monitor : inputPeakMonitors) monitor.requestReset();
+    inputPeaks.clear();
     refreshOutputTransport (true);
     currentTrGainLinear = juce::Decibels::decibelsToGain (trGainOffsetDb.load());
     // Source switches with an unchanged logical width reuse this allocation.
@@ -4232,6 +4225,7 @@ void AudioEngine::restartLoopbackCaptureForCurrentDevice(bool authorizeAvr)
         return;
 
     const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
+    inputPeaks.clear();
     if(authorizeAvr&&isUsingVirtualAvrInput())
     {
         if(auto* output=deviceManager.getCurrentAudioDevice())if(!primaryIsVirtualAvr.load())virtualAvrInput.start(output->getCurrentSampleRate(),true,output->getCurrentBufferSizeSamples());
