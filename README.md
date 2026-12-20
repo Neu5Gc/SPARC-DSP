@@ -6,6 +6,8 @@
 
 ZIP을 전부 풀고 **SPARC DSP.exe**를 실행하세요. 설치 프로그램과 드라이버는 들어 있지 않습니다. GitHub의 *Code → Download ZIP*은 개발용 소스입니다.
 
+[출시 파일 보기](https://github.com/Neu5Gc/SPARC-DSP/releases)에서 `SPARC-DSP-Setup-x64.exe`가 첨부된 버전은 설치기로도 사용할 수 있습니다. macOS용 앱은 [이식 작업](https://github.com/Neu5Gc/SPARC-DSP/pull/18)과 실기 검증이 진행 중입니다. [유지관리자용 패키지 제작 안내](docs/development/desktop-release.ko.md)
+
 | 하고 싶은 일 | 앱에서 시작할 곳 |
 | --- | --- |
 | 게임이나 음악 듣기 | **장치 설정 → 장치·환경 설정**에서 소리가 나오는 장치의 루프백 입력과 별도 출력을 고르고 **재생**에서 채널을 확인합니다. 처음에는 음량을 낮추세요. |

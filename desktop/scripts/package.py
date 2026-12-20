@@ -147,10 +147,7 @@ def trial_driver(signtool, inf2cat):
         return {"Virtual AVR Test/" + n: (stage / n).read_bytes() for n in sorted(names)}
 
 
-def package(program, juce, revision, output, driver=None, signtool=None,
-            test_avr=False, inf2cat=None, release_tag=None):
-    require(re.fullmatch("[0-9a-f]{40}", revision), "Specify the full corresponding source revision")
-    require(program.name == exe and output.suffix == ".zip", "Expected SPARC DSP.exe and a .zip")
+def distribution_files(juce, revision):
     files = {name: (root / name).read_bytes() for name in ("NOTICE", "LICENSE", "THIRD_PARTY_NOTICES.md")}
     for name in ("CC-BY-4.0.txt", "Anechoic/NOTICE.md", "Anechoic/PROVENANCE.json",
                  "Bass/PROVENANCE.json", "Bass/UPSTREAM_README.md", "Bass/UPSTREAM_LICENCE.txt"):
@@ -158,6 +155,29 @@ def package(program, juce, revision, output, driver=None, signtool=None,
         files[key] = (root / key).read_bytes()
     files["THIRD_PARTY_NOTICES.md"] = files["THIRD_PARTY_NOTICES.md"].replace(
         b"](desktop/", f"]({url}/blob/{revision}/desktop/".encode())
+    files.update(notices(juce))
+    files["SOURCE.txt"] = (
+        f"SPARC DSP (AGPLv3)\n{url}/tree/{revision}\n{url}/archive/{revision}.zip\n"
+        f"JUCE 8.0.12\nhttps://github.com/juce-framework/JUCE/archive/{juce_revision}.zip\n"
+        "See desktop/README.md in the source tree and the included THIRD_PARTY_NOTICES.md.\n"
+    ).encode()
+    return files
+
+
+def mimo_assets():
+    source = desktop / "tools/lowband_mimo_generator"
+    worker = {"setup.py": desktop / "scripts/mimo-setup.py", "app_schema.json": source / "app_schema.json"}
+    for name in (desktop / "scripts/mimo-modules.txt").read_text().splitlines():
+        require(re.fullmatch(r"[a-z_]+[.]py", name), name)
+        worker["tools/lowband_mimo_generator/" + name] = source / name
+    return worker
+
+
+def package(program, juce, revision, output, driver=None, signtool=None,
+            test_avr=False, inf2cat=None, release_tag=None):
+    require(re.fullmatch("[0-9a-f]{40}", revision), "Specify the full corresponding source revision")
+    require(program.name == exe and output.suffix == ".zip", "Expected SPARC DSP.exe and a .zip")
+    files = distribution_files(juce, revision)
     require(not (test_avr and driver), "Do not mix test and Microsoft-signed drivers")
     require(test_avr or not inf2cat, "--inf2cat requires --test-avr")
     if test_avr:
@@ -170,13 +190,7 @@ def package(program, juce, revision, output, driver=None, signtool=None,
     if release_tag:
         require(re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}", release_tag), "Invalid release tag")
         files["RELEASE-TAG.txt"] = release_tag.encode("ascii")
-    files.update(notices(juce))
-    source = desktop / "tools/lowband_mimo_generator"
-    worker = {"setup.py": desktop / "scripts/mimo-setup.py", "app_schema.json": source / "app_schema.json"}
-    for name in (desktop / "scripts/mimo-modules.txt").read_text().splitlines():
-        require(re.fullmatch(r"[a-z_]+[.]py", name), name)
-        worker["tools/lowband_mimo_generator/" + name] = source / name
-    for name, path in worker.items():
+    for name, path in mimo_assets().items():
         files["mimo/" + name] = path.read_bytes()
         require(files["mimo/" + name] == (program.parent / "mimo" / name).read_bytes(), name)
     files[exe] = program.read_bytes()
@@ -184,11 +198,6 @@ def package(program, juce, revision, output, driver=None, signtool=None,
     require(files[sofa] == (program.parent / sofa).read_bytes(), "Check SOFA beside executable")
     files["START.ko.txt"] = (desktop / "START.ko.txt").read_bytes()
     files["BUILD.md"] = (desktop / "README.md").read_bytes()
-    files["SOURCE.txt"] = (
-        f"SPARC DSP (AGPLv3)\n{url}/tree/{revision}\n{url}/archive/{revision}.zip\n"
-        f"JUCE 8.0.12\nhttps://github.com/juce-framework/JUCE/archive/{juce_revision}.zip\n"
-        "See BUILD.md for compilation instructions and THIRD_PARTY_NOTICES.md for credits.\n"
-    ).encode()
     files["SHA256SUMS"] = "".join(f"{sha(data)}  {key}\n" for key, data in sorted(files.items())).encode()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         archive = Path(temp) / output.name

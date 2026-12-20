@@ -1,0 +1,46 @@
+# 통합 앱 출시 준비
+
+두 스크립트는 로컬에서 출시 파일을 준비합니다. GitHub에 게시하거나 태그를 만들지 않습니다. 공개할 커밋을 먼저 정하고 깨끗한 작업본에서 빌드하세요. 컴파일된 앱의 출처는 파일 이름만으로 확인할 수 없으므로 빌드 기록과 커밋, 실행 파일 SHA-256을 함께 보관합니다.
+
+## Windows x64
+
+[Windows 빌드](../../desktop/README.md#build)와 루트·desktop의 Release 시험을 마친 뒤 저장소 루트에서 PowerShell로 실행합니다. JUCE 8.0.12 경로를 `JUCE_DIR`에 설정하세요. Python 3, .NET Framework 4.8이 필요합니다. 아래 태그 예시는 실제로 게시할 이름으로 바꾸세요.
+
+```powershell
+$revision = git rev-parse HEAD
+$tag = 'desktop-preview-YYYYMMDD'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/release_windows.ps1 -Revision $revision -Tag $tag -Juce $env:JUCE_DIR -OutputDirectory "desktop/build/$tag"
+if ($LASTEXITCODE -ne 0) { throw 'Release staging failed' }
+```
+
+기존 폴더를 덮어쓰지 않습니다. ZIP을 다시 풀어 장치 연결 없이 재생 화면과 측정 창을 검사하고, 그 ZIP을 내장한 설치기의 임시 설치·업데이트·복구 시험이 끝나면 다음 파일을 한 폴더에 둡니다.
+
+| 파일 | 용도 |
+| --- | --- |
+| `SPARC-DSP-Setup-x64.exe` | 권장 설치기. 사용자별 설치와 선택형 웹캠 트래커 |
+| `SPARC-DSP-Windows-x64.zip` | 압축을 전부 풀고 실행하는 휴대용 앱 |
+| `SHA256SUMS` | 위 두 파일을 대조하는 해시 목록 |
+
+기본 패키지에는 시험 드라이버와 인증서를 넣지 않습니다. [전용 시험 PC 안내](../../desktop/driver/TESTING.ko.md)를 따르는 별도 빌드와 구분해 주세요. 설치기 생성 단계에서 제작자 서명은 추가되지 않습니다. 별도 서명을 하면 최종 파일로 설치기 자체 시험과 해시 생성을 다시 수행하세요.
+
+## macOS arm64
+
+먼저 [macOS 이식 PR](https://github.com/Neu5Gc/SPARC-DSP/pull/18)의 구현이 포함된 커밋에서 통합 앱을 빌드합니다. 실제 Mac에서 마이크·시스템 오디오 권한을 승인한 뒤 다른 앱의 신호가 들어오는지, 자기 출력이 되먹임되지 않는지, 장치를 바꿀 수 있는지와 측정 창에서 스윕이 동작하는지 확인하세요. 무음 입력만으로는 수신을 검증할 수 없습니다.
+
+Developer ID 서명과 공증을 마치고 공증 티켓이 붙은 앱을 준비합니다. 아래 명령은 키나 인증 정보를 받지 않습니다. 앱과 출력 폴더는 저장소 밖에 두세요.
+
+```sh
+python3 -B desktop/scripts/test_package_macos.py
+python3 -B desktop/scripts/package_macos.py "/path/SPARC DSP.app" "/path/JUCE" "$(git rev-parse HEAD)" "/path/SPARC-DSP-macOS-arm64.zip"
+shasum -a 256 "/path/SPARC-DSP-macOS-arm64.zip"
+```
+
+원본과 압축 해제본의 arm64 실행 파일, 권한 설명, SOFA·MIMO 리소스, 서명, 공증 티켓, Gatekeeper 평가를 대조합니다. 합성 시험은 실제 Mac에서의 검사를 대신할 수 없습니다. 새 리소스가 필요하면 목록과 시험을 함께 갱신하세요.
+
+## 게시 전 점검
+
+- [ ] 출시 태그와 동봉 `SOURCE.txt`가 같은 공개 커밋을 가리키고 JUCE 소스 링크를 열 수 있다.
+- [ ] 실제 설치 및 제거, 이전 프로젝트 다시 열기, 재생과 측정, 선택 구성 요소를 대상 OS에서 확인했다.
+- [ ] 시험한 OS, 서명 상태, 미검증 기능을 릴리스 설명에 적었다. 실제 게임의 MAT 2.1 객체 위치와 청취 결과를 자동 시험과 구분했다.
+- [ ] 각 플랫폼에서 검증한 파일만 첨부했다. Windows와 Mac을 한 릴리스에 제공할 경우 최종 해시 목록에 양쪽 파일을 모두 넣었다.
+- [ ] 게시 뒤 내려받은 바이트를 해시와 대조하고, README의 다운로드 링크 및 설치된 앱의 업데이트 확인을 검증했다.
