@@ -1,6 +1,6 @@
 # SPARC DSP
 
-**SPARC DSP는 게임과 음악의 공간감을 조절하고, 내 방과 스피커를 측정해 소리를 보정하는 Windows 앱입니다.** 헤드폰으로 게임을 들으면서 가상 스피커를 앞뒤로 옮겨 보세요. 같은 장면에서 일반 재생과 공간 재생을 바꿔 가며 방향감이 어떻게 달라지는지 비교할 수 있습니다.
+**SPARC DSP는 영화와 공연 실황, 음악, 게임의 공간감을 조절하고 내 방과 스피커를 측정해 소리를 보정하는 Windows 앱입니다.** 헤드폰으로 콘서트를 들을 때 가상 스피커를 무대처럼 펼쳐 보세요. 영화의 대사와 주변 소리가 어느 방향에서 들리는지 같은 장면을 일반 재생과 공간 재생으로 바꿔 가며 비교할 수 있습니다.
 
 [**Windows x64 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases) · [처음 소리 내기](docs/first-playback.ko.md) · [English](#english-quick-start)
 
@@ -15,7 +15,9 @@
 
 ## 처음 듣는다면
 
-게임이나 음악이 재생되는 장치와 실제로 들을 장치를 따로 준비하세요. 예를 들어 게임 소리를 HDMI 모니터로 보내고, SPARC DSP가 그 소리를 받아 USB 헤드폰으로 내보내게 할 수 있습니다. **음량을 낮추고** [입력과 출력을 연결](docs/first-playback.ko.md)한 뒤 일반 재생부터 확인하세요.
+영화, 음악, 게임을 재생하는 장치와 실제로 들을 장치를 따로 준비하세요. 예를 들어 게임 소리를 HDMI 모니터로 보내고, SPARC DSP가 그 소리를 받아 USB 헤드폰으로 내보내게 할 수 있습니다. **음량을 낮추고** [입력과 출력을 연결](docs/first-playback.ko.md)한 뒤 일반 재생부터 확인하세요.
+
+**영화·공연 블루레이**도 PC 재생기가 오디오를 PCM으로 풀어 Windows 공유 모드로 출력하고 루프백으로 받을 수 있으면 사용할 수 있습니다. 디스크는 재생기에서 여세요. 보호된 오디오는 입력이 차단될 수 있고, 독점 출력이나 압축 비트스트림 패스스루는 이 경로에서 처리할 수 없습니다. [영화·공연 재생 설정](docs/first-playback.ko.md#movie)
 
 ![재생의 공간 구성 화면. 위에서 본 가상 스피커를 드래그하고 방위각과 고도를 조절합니다.](docs/images/spatial.png)
 
@@ -27,7 +29,7 @@
 | 헤드폰에서 가상 스피커 듣기 | **재생 → 공간 구성**에서 소스를 추가하고 위치를 바꿉니다. |
 | 내 방과 스피커 측정하기 | **측정**에서 마이크와 출력을 고르고 레벨을 확인한 다음 스윕을 녹음합니다. |
 | 좌우 스피커의 소리가 반대편 귀로 새는 정도 줄이기 | **재생 → 물리 스피커 XTC → 설계·적용**에서 청취 위치의 48 kHz 4채널 응답이나 공유 더미 헤드를 선택합니다. [XTC와 머리 추적](desktop/README.md#stereo-xtc) |
-| 저역 잔향 조절하기 | [양귀 BRIR 전처리](desktop/README.md#binaural-brir)는 앱에서 바로 쓸 수 있습니다. 물리 출력·가상 소스 MIMO 설계에는 [추가 설치](desktop/README.md#low-band-mimo)가 필요합니다. |
+| 저역 잔향 조절하기 | [양귀 BRIR 전처리](desktop/README.md#binaural-brir)는 앱에서 바로 쓸 수 있습니다. 물리 출력·가상 소스용 필터를 새로 설계할 때만 [Python 3.12와 NumPy](desktop/README.md#low-band-mimo)를 준비하세요. |
 
 <details>
 <summary>스피커 XTC와 양 귀 측정 화면 보기</summary>
@@ -178,6 +180,8 @@ if (!result) throw std::runtime_error(result.error);
 [Windows x64 downloads](https://github.com/Neu5Gc/SPARC-DSP/releases) · [Setup and portable ZIP](docs/first-playback.ko.md)
 
 In the newest Windows release, choose **SPARC-DSP-Setup-x64.exe** for a per-user install or extract **SPARC-DSP-Windows-x64.zip** and run **SPARC DSP.exe**. Both are unsigned previews. The interface is primarily in Korean. Start at low volume. Select a WASAPI loopback source and a different output device, check the input meters, then assign the playback channels. The same app handles measurement, virtual speakers and stereo crosstalk cancellation.
+
+For films and concert Blu-rays, use a PC player that decodes to PCM on a shared Windows audio device. Protected audio may block loopback. Exclusive output and bitstream passthrough are outside this PCM path.
 
 Experimental MAT 2.1 needs a working SPARC Virtual AVR. No driver is bundled. Live game coordinates and listening quality remain unverified. See the [desktop build instructions](desktop/README.md) and [library examples](#시작하기).
 
