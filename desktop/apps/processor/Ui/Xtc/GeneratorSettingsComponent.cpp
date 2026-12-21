@@ -206,7 +206,7 @@ void GeneratorSettingsComponent::updateControls()
 
     juce::String status;
     if (! available)
-        status = juce::String::fromUTF8 ("저장된 설정은 공개판에서 지원하지 않습니다. 새 방식을 선택하면 그 방식의 기본값으로 시작합니다.");
+        status = juce::String::fromUTF8 ("저장된 설정을 이 버전에서 사용할 수 없습니다. 새 방식을 선택하면 그 방식의 기본값으로 시작합니다.");
     else
     {
         status = sharedInput ? juce::String::fromUTF8 ("공유 모델")

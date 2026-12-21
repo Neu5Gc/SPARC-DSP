@@ -51,6 +51,12 @@ internal sealed class Payload
         return new ZipArchive(Assembly.GetExecutingAssembly().GetManifestResourceStream("SPARC.Payload"));
     }
 
+    static ZipArchive TrialArchive()
+    {
+        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SPARC.Trial");
+        return stream == null ? null : new ZipArchive(stream);
+    }
+
     static void Check(bool ok)
     {
         if (!ok) throw new InvalidDataException("설치 파일을 검증할 수 없습니다. 공식 배포본을 다시 받아 주세요.");
@@ -92,6 +98,31 @@ internal sealed class Payload
             plain = lines.ToString();
             Check(hashes.Count + 1 == zip.Entries.Count && hashes.ContainsKey(App)
                   && hashes.ContainsKey("AizuEleWOF@48000.sofa") && hashes.ContainsKey("LICENSE"));
+            // The portable ZIP stays byte-identical. Only the installer can
+            // contain an additional, independently checked test-file resource.
+            using (var extra = TrialArchive())
+            {
+                if (extra != null)
+                {
+                    Check(!HasTrial && extra.Entries.Count == Driver.Length + 1
+                          && extra.Entries.Sum(e => e.Length) <= 16L * 1024 * 1024);
+                    var sums = extra.GetEntry(Manifest);
+                    Check(sums != null && sums.Length <= 4096);
+                    string contents;
+                    using (var reader = new StreamReader(sums.Open(), Encoding.UTF8))
+                        contents = reader.ReadToEnd();
+                    foreach (var line in contents.Split(new[] {'\n'}, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        Check(Regex.IsMatch(line, @"^[0-9a-f]{64}  .+$"));
+                        string path = line.Substring(66);
+                        Check(Optional(path) && Driver.Contains(path.Substring(Trial.Length))
+                              && extra.GetEntry(path) != null);
+                        hashes.Add(path, line.Substring(0, 64));
+                    }
+                    full = plain + contents;
+                    Check(HasTrial);
+                }
+            }
             Check(!HasTrial || Driver.All(n => hashes.ContainsKey(Trial + n)));
         }
     }
@@ -168,6 +199,36 @@ internal sealed class Payload
         }
         Check(old.ContainsKey(App) && old[App] == mark && old.ContainsKey("LICENSE"));
         return old;
+    }
+
+    // Only relocate an installation with a recognized inventory and original
+    // executable. Move the directory as a unit so unmanaged files survive.
+    internal void Migrate(string previous, string root, bool trial, bool testRollback = false)
+    {
+        if (Path.GetDirectoryName(previous) != Path.GetDirectoryName(root))
+            throw new IOException("설치 경로를 확인하세요.");
+        NoLink(Path.GetDirectoryName(root));
+        NoLink(root);
+        string marker, sums;
+        ReadInventory(previous, out marker, out sums);
+        Previous(marker, sums);
+        string app = Inside(previous, App);
+        if (!File.Exists(app) || Hash(app) != marker || Directory.Exists(root) || File.Exists(root))
+            throw new IOException("이전 설치 파일 또는 새 경로를 확인하세요. 기존 폴더를 유지했습니다.");
+        using (File.Open(app, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
+        Directory.Move(previous, root);
+        try
+        {
+            bool hadTrial;
+            if (NeedsUpdate(root, out hadTrial)) UpdateFiles(root, trial, testRollback);
+            else Install(root, trial);
+        }
+        catch
+        {
+            NoLink(root);
+            Directory.Move(root, previous);
+            throw;
+        }
     }
 
     internal void UpdateFiles(string root, bool trial, bool testRollback = false)
@@ -304,13 +365,15 @@ internal sealed class Payload
         try
         {
             using (var zip = Open())
+            using (var extra = trial ? TrialArchive() : null)
             {
                 foreach (var item in hashes)
                 {
                     if (Optional(item.Key) ? !trial : existing) continue;
                     string dest = Inside(stage, item.Key);
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    using (var input = zip.GetEntry(item.Key).Open())
+                    var source = Optional(item.Key) && extra != null ? extra : zip;
+                    using (var input = source.GetEntry(item.Key).Open())
                     using (var output = File.Open(dest, FileMode.CreateNew, FileAccess.Write))
                         input.CopyTo(output);
                     Check(Hash(dest) == item.Value);
@@ -402,6 +465,20 @@ internal sealed class Payload
         try
         {
             TestUpdate(root);
+            string previous = Path.Combine(dir, "legacy");
+            Install(previous, false);
+            string userPath = Inside(previous, "user.txt");
+            File.WriteAllText(userPath, "keep");
+            Directory.CreateDirectory(root);
+            bool conflict = false;
+            try { Migrate(previous, root, false); } catch (IOException) { conflict = true; }
+            Check(conflict && File.Exists(userPath));
+            Directory.Delete(root);
+            Migrate(previous, root, HasTrial);
+            Check(!Directory.Exists(previous) && File.ReadAllText(Inside(root, "user.txt")) == "keep");
+            Check(Remove(root));
+            File.Delete(Inside(root, "user.txt"));
+            Directory.Delete(root);
             foreach (bool trial in HasTrial ? new[] {false, true} : new[] {false})
             {
                 bool actual;
@@ -433,9 +510,12 @@ internal sealed class Setup : Form
 {
     readonly Payload payload;
     readonly string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                        "Programs", "SPARC DSP Open");
+                                        "Programs", "SPARC DSP");
+    readonly string previous = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                            "Programs", "SPARC DSP Open");
+    readonly bool migrating;
     readonly string shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                                            "SPARC DSP Open.lnk");
+                                            "SPARC DSP.lnk");
     readonly CheckBox webcam = new CheckBox(), driver = new CheckBox(), link = new CheckBox();
     readonly Label heading = new Label(), status = new Label();
     readonly Button install = new Button(), remove = new Button(), close = new Button();
@@ -444,7 +524,7 @@ internal sealed class Setup : Form
 
     static readonly Color Ink = Color.FromArgb(24, 40, 58);
     static readonly Color Accent = Color.FromArgb(14, 87, 160);
-    const string ShortcutTag = "SPARC DSP Open · 설치 프로그램";
+    const string ShortcutTag = "SPARC DSP · 설치 프로그램";
 
     [STAThread]
     static int Main(string[] args)
@@ -500,8 +580,11 @@ internal sealed class Setup : Form
     Setup(Payload package)
     {
         payload = package;
-        updating = payload.NeedsUpdate(root, out trial);
-        installed = updating || payload.Installed(root, out trial);
+        migrating = !Directory.Exists(root) && Directory.Exists(previous)
+                    && File.Exists(Path.Combine(previous, ".sparc-setup-v1"));
+        string selected = migrating ? previous : root;
+        updating = payload.NeedsUpdate(selected, out trial) || migrating;
+        installed = updating || payload.Installed(selected, out trial);
         Text = "SPARC DSP  ·  Windows x64";
         Font = new Font("Malgun Gothic", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -518,7 +601,7 @@ internal sealed class Setup : Form
         Place(new Label { ForeColor = Accent, AutoEllipsis = true }, root, 32, 99, 556, 28);
         Place(link, "바탕 화면에 바로 가기 만들기", 32, 144, 556, 28);
         link.Enabled = !File.Exists(shortcut);
-        link.Checked = !installed && link.Enabled;
+        link.Checked = link.Enabled && (!installed || (migrating && LegacyShortcut(false)));
         Place(webcam, "웹캠 트래커 설치 (약 121 MB 다운로드)", 32, 185, 556, 28);
         Place(new Label(), "GitHub에서 OpenSeeFace를 받습니다. 나중에 앱 설정에서도 설치할 수 있습니다.", 52, 216, 542, 44);
         Place(driver, "가상 AVR 시험 드라이버 파일 포함", 32, 263, 556, 28);
@@ -553,6 +636,23 @@ internal sealed class Setup : Form
         link.Enabled = !active && !done && !File.Exists(shortcut);
     }
 
+    bool LegacyShortcut(bool delete)
+    {
+        try
+        {
+            string path = Path.Combine(Path.GetDirectoryName(shortcut), "SPARC DSP Open.lnk");
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            dynamic item = shell.CreateShortcut(path);
+            if ((string)item.Description != "SPARC DSP Open · 설치 프로그램"
+                || (string)item.TargetPath != Path.Combine(previous, Payload.App)
+                || !String.IsNullOrEmpty((string)item.Arguments)) return false;
+            if (delete) File.Delete(path);
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
     void Shortcut(bool delete)
     {
         string exe = Path.Combine(root, Payload.App);
@@ -575,6 +675,7 @@ internal sealed class Setup : Form
             item.Description = ShortcutTag;
             item.Save();
             File.Move(temp, shortcut);
+            if (migrating) LegacyShortcut(true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
@@ -587,7 +688,8 @@ internal sealed class Setup : Form
             catch (Exception ex) { status.Text = ex.Message; }
             return;
         }
-        if (updating && MessageBox.Show("현재 설치된 앱을 이 설치본으로 교체할까요?\n"
+        if (updating && MessageBox.Show((migrating ? "이전 설치 폴더를 SPARC DSP로 옮기고 업데이트할까요?\n"
+                                                   : "현재 설치된 앱을 이 설치본으로 교체할까요?\n")
             + "새 버전인지는 자동 비교하지 않습니다. 프로젝트와 추가 파일은 유지합니다.\n"
             + "실행 중인 SPARC DSP를 먼저 닫아 주세요.", "업데이트 확인",
             MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
@@ -596,7 +698,8 @@ internal sealed class Setup : Form
         Busy(true, "설치 파일을 확인하고 있습니다.");
         try
         {
-            if (updating) await Task.Run(() => payload.UpdateFiles(root, include));
+            if (migrating) await Task.Run(() => payload.Migrate(previous, root, include));
+            else if (updating) await Task.Run(() => payload.UpdateFiles(root, include));
             else await Task.Run(() => payload.Install(root, include));
             installed = payload.Installed(root, out trial);
             if (!installed || !payload.AppVerified(root)) throw new IOException("앱 파일을 확인할 수 없습니다.");

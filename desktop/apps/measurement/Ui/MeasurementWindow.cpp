@@ -21,7 +21,6 @@ MeasurementWindow::MeasurementWindow (AppStateStore& stateStore)
       appStateStore (stateStore)
 {
     setUsingNativeTitleBar (! ux_lab::isReviewMode());
-    if (ux_lab::isReviewMode()) setName (getName() + " | UX LAB " + ux_lab::variantId + " - disconnected review");
     setResizable (true, true);
     setResizeLimits (900, 700, 16384, 8640);
     setContentOwned (new ui::ResponsiveWindowContent<ScrollablePage<MeasurementComponent>> (780, appStateStore), true);

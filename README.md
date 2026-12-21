@@ -4,7 +4,7 @@
 
 [**Windows x64 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases) · [처음 소리 내기](docs/first-playback.ko.md) · [English](#english-quick-start)
 
-첫 Windows 릴리스의 **Assets**에서 파일 하나를 고르세요. 현재 공개판은 서명되지 않은 사전 출시판입니다.
+첫 Windows 릴리스의 **Assets**에서 파일 하나를 고르세요. 현재 배포 중인 Windows 설치기는 서명되지 않은 사전 출시판입니다.
 
 | 원하는 방식 | 받을 파일 | 시작 방법 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 
 ![재생의 공간 구성 화면. 위에서 본 가상 스피커를 드래그하고 방위각과 고도를 조절합니다.](docs/images/spatial.png)
 
-*장치를 연결하지 않고 실행한 공개판 화면입니다. 위쪽 미터는 입력을 기다리고 있습니다.*
+*오디오 장치를 연결하기 전의 화면입니다. 위쪽 미터는 입력을 기다리고 있습니다.*
 
 | 하고 싶은 일 | 앱에서 시작할 곳 |
 | --- | --- |
@@ -44,7 +44,7 @@
 
 일반 Windows 오디오 재생에는 가상 AVR이 필요 없습니다. **MAT 2.1은 실험 기능**입니다. 호환 [SPARC Virtual AVR](desktop/driver/README.md)이 이미 동작하는 PC에서 입력을 선택하고 **재생 → 재생 환경·출력 배정 → MAT 2.1 실험**을 켭니다. 고정 7.1.4 채널과 최대 20개 동적 슬롯을 처리합니다. 실제 게임에서의 객체 위치와 음질은 검증 중입니다. [시험 범위](docs/development/mat21.ko.md)
 
-일반 설치기와 ZIP에는 가상 AVR 드라이버, ASIO, FDRP가 없습니다. [드라이버 시험](desktop/driver/TESTING.ko.md)은 전용 시험 PC용입니다. [macOS 이식](https://github.com/Neu5Gc/SPARC-DSP/pull/18)은 진행 중입니다.
+Windows 설치기에서 **가상 AVR 시험 드라이버 파일 포함**을 선택하면 [전용 시험 PC용 파일과 안내](desktop/driver/TESTING.ko.md)를 앱 옆에 풉니다. 기본값은 꺼짐입니다. 장치 등록과 일반 계정용 SPARCAVRAccess 서비스 설치는 별도입니다. 휴대용 ZIP에는 시험 파일이 없습니다. ASIO와 FDRP는 지원하지 않습니다. [macOS 이식](https://github.com/Neu5Gc/SPARC-DSP/pull/18)은 진행 중입니다.
 
 [앱 빌드 및 검증](desktop/README.md) · [출시 절차](docs/development/desktop-release.ko.md) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
 
@@ -183,7 +183,7 @@ In the newest Windows release, choose **SPARC-DSP-Setup-x64.exe** for a per-user
 
 For films and concert Blu-rays, use a PC player that decodes to PCM on a shared Windows audio device. Protected audio may block loopback. Exclusive output and bitstream passthrough are outside this PCM path.
 
-Experimental MAT 2.1 needs a working SPARC Virtual AVR. No driver is bundled. Live game coordinates and listening quality remain unverified. See the [desktop build instructions](desktop/README.md) and [library examples](#시작하기).
+Experimental MAT 2.1 needs a working SPARC Virtual AVR. Windows Setup can optionally extract test-signed driver files for a dedicated test PC. Device registration and the access service are separate. The portable ZIP omits these files. Live game coordinates and listening quality remain unverified. See the [desktop build instructions](desktop/README.md) and [library examples](#시작하기).
 
 ## 라이선스
 

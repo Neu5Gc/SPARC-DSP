@@ -68,9 +68,9 @@ def check(program):
         ("capture", ["--capture"], {"measurement-window"}),
     ):
         profile = run(program, args + ["--ux-lab-profile-check"])
-        require(profile["variant"] == "Open" and profile["launchMode"] == mode
+        require(profile["variant"] == "Desktop" and profile["launchMode"] == mode
                 and not profile["hardwareConnected"], profile)
-        directory = Path(profile["profileRoot"]) / "Review/Screens/Open" / mode
+        directory = Path(profile["profileRoot"]) / "Review/Screens/Desktop" / mode
         directory.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory) as name:
             out = Path(name)
@@ -223,9 +223,21 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--signed-avr", type=Path, help="Microsoft-signed SPARCACX directory")
     parser.add_argument("--signtool", type=Path, help="Absolute Windows SDK signtool.exe path")
+    parser.add_argument("--installer-trial", type=Path, help="Separate optional driver resource for Setup only")
     parser.add_argument("--test-avr", action="store_true", help="Isolated Windows test PC only")
     parser.add_argument("--inf2cat", type=Path, help="Absolute WDK Inf2Cat.exe path")
     parser.add_argument("--release-tag", help="GitHub release tag for a published build")
     args = parser.parse_args()
-    package(args.program.resolve(), args.juce, args.revision, args.output.resolve(),
-            args.signed_avr, args.signtool, args.test_avr, args.inf2cat, args.release_tag)
+    if args.installer_trial:
+        require(not args.test_avr and not args.signed_avr and args.installer_trial.name == "Virtual-AVR-Test.zip",
+                "Expected a standalone installer resource")
+        package(args.program.resolve(), args.juce, args.revision, args.output.resolve(), release_tag=args.release_tag)
+        files = trial_driver(args.signtool, args.inf2cat)
+        files["SHA256SUMS"] = "".join(f"{sha(data)}  {key}\n" for key, data in sorted(files.items())).encode()
+        with zipfile.ZipFile(args.installer_trial, "x", compression=zipfile.ZIP_DEFLATED) as z:
+            for key, data in files.items():
+                z.writestr(key, data)
+        print(files["SHA256SUMS"].decode())
+    else:
+        package(args.program.resolve(), args.juce, args.revision, args.output.resolve(),
+                args.signed_avr, args.signtool, args.test_avr, args.inf2cat, args.release_tag)

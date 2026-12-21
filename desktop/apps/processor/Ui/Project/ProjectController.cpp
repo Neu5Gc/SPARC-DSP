@@ -164,7 +164,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
                 if(ok)value.xtcTrackingMeasurementFile=stagedTracking;
             }
             if(ok&&saving&&!ux_lab::projectWriteAllowed(target,permittedRoot))
-            {ok=false;error="Project destination left the permitted UX lab folder or became a linked path.";}
+            {ok=false;error="Choose a project location inside the data folder without linked paths.";}
             if(ok&&(saving||target!=juce::File()))ok=saving?persistence::SystemPresetSerializer::save(target,value,error)
                              :persistence::SystemPresetSerializer::load(target,assetRoot,value,error,
                                  persistence::SystemPresetSerializer::AssetLifetime::staged);

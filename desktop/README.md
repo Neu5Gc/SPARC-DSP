@@ -15,7 +15,7 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 & $exe
 ```
 
-The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. New installations keep data under SPARC DSP/Desktop. Existing profiles are reused in place to preserve project paths. ASIO is disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
 
 ## Input monitor
 
@@ -55,7 +55,7 @@ For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 ru
 
 ## Installer and optional features
 
-See the [per-user setup guide](installer/README.md). The optional webcam component downloads OpenSeeFace v1.20.4 and two DirectShow fixes from the [upstream release](https://github.com/emilianavt/OpenSeeFace/releases/tag/v1.20.4) on request. Source checksums and 129 unpacked file hashes are pinned. The runtime stays under `%LOCALAPPDATA%/SPARC DSP/Open/HeadTracking`. The installer and settings use the same implementation. Installing the tracker never starts a camera. A damaged copy is retained under an unverified name during repair.
+See the [per-user setup guide](installer/README.md). The optional webcam component downloads OpenSeeFace v1.20.4 and two DirectShow fixes from the [upstream release](https://github.com/emilianavt/OpenSeeFace/releases/tag/v1.20.4) on request. Source checksums and 129 unpacked file hashes are pinned. New installs use `%LOCALAPPDATA%/SPARC DSP/HeadTracking`. An existing runtime is reused in place. The installer and settings use the same implementation. Installing the tracker never starts a camera. A damaged copy is retained under an unverified name during repair.
 
 Update checks run only on request. The app reads public release metadata from GitHub, including prereleases, and opens the project's release page in the browser on a separate click. Pass `--release-tag TAG` to package.py only when building a corresponding release. Untagged builds cannot establish update order. The optional developer test `build/Release/desktop_receiver_test.exe --check-online` checks the release feed and downloads the pinned tracker to a temporary folder without running it.
 

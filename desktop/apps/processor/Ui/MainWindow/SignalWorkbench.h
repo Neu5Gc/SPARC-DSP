@@ -527,7 +527,7 @@ public:
             status=health.headline+" / "+health.detail;
             outputMeter.setText(health.outputMeter,juce::dontSendNotification);
         }
-        if(isDisconnectedReview&&isDisconnectedReview())status=juce::String::fromUTF8("검토 모드 · 장치 연결 안 함 / ")+status;
+        if(isDisconnectedReview&&isDisconnectedReview())status=juce::String::fromUTF8("장치 미연결 / ")+status;
         outputStatus.setText(status,juce::dontSendNotification);outputStatus.setTooltip(status);
         // Error guidance marks the existing owner entry; it never creates a
         // second clickable recovery link. Category changes still only filter.

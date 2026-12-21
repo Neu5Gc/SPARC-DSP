@@ -4,21 +4,37 @@
 
 namespace xtc::ux_lab
 {
-inline constexpr const char* variantId = "Open";
+inline constexpr const char* variantId = "Desktop";
 inline std::atomic<bool>& reviewState() { static std::atomic<bool> value { false }; return value; }
 inline bool isReviewMode() noexcept { return reviewState().load (std::memory_order_relaxed); }
 inline void setReviewMode (bool enabled) noexcept { reviewState().store (enabled, std::memory_order_relaxed); }
 inline juce::File profileRoot()
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-        .getChildFile ("SPARC DSP").getChildFile ("Open");
+    // Keep existing projects and absolute asset paths intact. Screenshot-only
+    // folders from previous builds do not count as an installed profile.
+    static const auto root = []
+    {
+        const auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                              .getChildFile ("SPARC DSP");
+        const auto current = base.getChildFile ("Desktop");
+        const auto legacy = base.getChildFile ("Open");
+        const auto hasData = [] (const juce::File& folder)
+        {
+            if (folder.isDirectory() && ! folder.isSymbolicLink())
+                for (const auto& child : folder.findChildFiles (juce::File::findFilesAndDirectories, false))
+                    if (child.getFileName() != "Review") return true;
+            return false;
+        };
+        return ! hasData (current) && hasData (legacy) ? legacy : current;
+    }();
+    return root;
 }
 inline juce::File dataRoot()
 { return isReviewMode() ? profileRoot().getChildFile ("Review") : profileRoot(); }
 inline juce::File projectDirectory() { return dataRoot().getChildFile ("Projects"); }
 inline juce::String instanceLockName (bool capture)
-{ return juce::String ("SPARC_DSP_DESKTOP_") + variantId + (capture ? "_capture" : "_processor") + (isReviewMode() ? "_review" : ""); }
-inline const char* disconnectedReason() { return "UX lab review: disconnected; hardware access is disabled."; }
+{ return juce::String ("SPARC_DSP_DESKTOP_Open") + (capture ? "_capture" : "_processor") + (isReviewMode() ? "_review" : ""); }
+inline const char* disconnectedReason() { return "Audio device disconnected."; }
 // Lexical containment alone would allow a junction/symlink to overwrite an
 // original Project. Refuse linked ancestors as well as paths outside this team.
 inline bool projectWriteAllowed (const juce::File& file, const juce::File& root)

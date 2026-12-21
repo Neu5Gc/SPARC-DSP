@@ -2496,7 +2496,7 @@ private:
 juce::Result ProcessorWindow::checkConstructionUnwind (const juce::File& scratchDirectory)
 {
     if (! ux_lab::isReviewMode() || scratchDirectory == juce::File() || scratchDirectory.exists())
-        return juce::Result::fail ("Construction unwind check needs a fresh disconnected review directory.");
+        return juce::Result::fail ("Construction unwind check needs an empty diagnostics directory.");
 
     const auto checkFailure = [&] (ConstructionFailurePoint point, const juce::String& name)
     {
@@ -2541,7 +2541,6 @@ ProcessorWindow::ProcessorWindow (AppStateStore& stateStore)
       appStateStore (stateStore)
 {
     setUsingNativeTitleBar (! ux_lab::isReviewMode());
-    if (ux_lab::isReviewMode()) setName (getName() + " | UX LAB " + ux_lab::variantId + " - disconnected review");
     setResizable (true, true);
     setResizeLimits (860, 620, 16384, 8640);
 
