@@ -312,7 +312,9 @@ private:
     juce::AudioFormatManager formatManager;
     juce::AudioDeviceManager* externalDeviceManager = nullptr;
     bool ownsAudioCallback = true;
-    std::atomic<std::shared_ptr<const std::vector<OutputRole>>> processorOutputRoles;
+    mutable juce::SpinLock processorOutputRolesLock;
+    std::array<OutputRole, 64> processorOutputRoles {};
+    int processorOutputRoleCount = 0;
 
     struct MeasurementState
     {
