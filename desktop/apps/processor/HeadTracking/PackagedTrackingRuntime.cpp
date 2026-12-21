@@ -58,7 +58,12 @@ File trackingRuntimeRoot()
     const auto ok = SHGetKnownFolderPath (FOLDERID_LocalAppData, 0, nullptr, &raw);
     File root;
     if (SUCCEEDED (ok) && raw != nullptr)
-        root = File (String (raw)).getChildFile ("SPARC DSP/Open/HeadTracking/OpenSeeFace-1.20.4");
+    {
+        const auto base = File (String (raw)).getChildFile ("SPARC DSP");
+        const auto current = base.getChildFile ("HeadTracking/OpenSeeFace-1.20.4");
+        const auto legacy = base.getChildFile ("Open/HeadTracking/OpenSeeFace-1.20.4");
+        root = !current.exists() && legacy.isDirectory() ? legacy : current;
+    }
     CoTaskMemFree (raw);
     return root;
 }
