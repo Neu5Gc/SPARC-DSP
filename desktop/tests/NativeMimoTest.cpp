@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Mimo/MimoAuthoring.h"
+#include "Persistence/LowbandMimoSerializer.h"
+#include "Spatialization/SourceOrirMimo.h"
+#include <juce_cryptography/juce_cryptography.h>
+#include <chrono>
+#include <thread>
+
+namespace
+{
+using namespace xtc;
+using juce::File;
+using juce::String;
+using juce::var;
+void expect (bool condition, const String& what)
+{
+    if (!condition) throw std::runtime_error (what.toStdString());
+}
+var object() { return var (new juce::DynamicObject()); }
+void set (var& v, const char* name, var value) { v.getDynamicObject()->setProperty (name, value); }
+
+mimo::DesignJob::Status run (const var& recipe, const File& root, bool cancel = false)
+{
+    mimo::DesignJob job;
+    job.start (recipe, root.getChildFile ("no-python-or-tools-here"), root.getChildFile ("jobs"));
+    if (cancel) job.cancel();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds (150);
+    while (job.status().running && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for (std::chrono::milliseconds (10));
+    auto status = job.status();
+    expect (!status.running, "Native design timed out.");
+    return status;
+}
+
+// Equivalent to the synthetic reference in test_generator.py. No recording,
+// embedded runtime or external executable is required by this test.
+var fixture (const File& root, bool source, bool fir, bool capture = false)
+{
+    auto recipe = mimo::emptyRecipe (source);
+    set (recipe, "reference_confirmed", true);
+    auto m = recipe["measurement"];
+    const auto settings = juce::JSON::parse (R"({"fir_basis_count":16,"fir_stride":96,
+        "iir_sections":6,"iterations":800,"regularization":0.02,"direct_iir_sections":6,"direct_fir_taps":1024})");
+    auto options = settings.clone();
+    set (options, "backend", fir ? "fir" : "iir");
+    if (fir)
+    {
+        // Exercise the actual 256-sample convolver partition plus 464 baked samples.
+        set (options, "reference_delay_ms", 464.0 / 48);
+        set (options, "new_runtime_latency_ms", 256.0 / 48);
+    }
+    set (m, "settings", options);
+    for (int i = 0; i < 2; ++i)
+    {
+        auto s = object();
+        set (s, "id", i ? "R" : "L");
+        set (s, "enabled", true);
+        set (s, "as_input", true);
+        set (s, "low_hz", 15);
+        set (s, "high_hz", 22000);
+        m["speakers"].getArray()->add (s);
+    }
+    for (int p = 0; p < (source ? 1 : 4); ++p)
+    {
+        auto pos = object();
+        const String id = "p" + String (p);
+        set (pos, "id", id);
+        set (pos, "enabled", true);
+        set (pos, "timing_eligible", true);
+        set (pos, "split", p == 3 ? "holdout" : "train");
+        set (pos, "weight", 1);
+        m["positions"].getArray()->add (pos);
+        juce::MemoryOutputStream wav;
+        const int frame = capture ? 8 : 16, size = 12288*frame;
+        wav.write ("RIFF", 4); wav.writeInt (36+size); wav.write ("WAVEfmt ", 8); wav.writeInt (16);
+        wav.writeShort (3); wav.writeShort (2); wav.writeInt (48000); wav.writeInt (48000*frame);
+        wav.writeShort (frame); wav.writeShort (4*frame); wav.write ("data", 4); wav.writeInt (size);
+        for (int n = 0; n < 12288; ++n)
+            for (int i = 0; i < 2; ++i)
+            {
+                // Allow the source importer to estimate noise before the direct arrival.
+                const int at = (capture ? 1200 : 96)+p*8+i*24;
+                const double t = double (n-at-16) / 48000;
+                // A single Dirac spike is not a sustained binaural onset.
+                constexpr double direct[] { .04, .12, .5, 1, .45, -.08, -.34, -.3, -.16, -.09, .02, .06 };
+                const int offset = n-at+3;
+                const double sample = capture && offset >= 0 && offset < 12 ? .7*direct[offset] :
+                                      n == at ? 1+.05*i+.02*p : t < 0 ? 0 :
+                    (i ? -.0025 : .003)*(1+.07*p)*std::exp (-t/.07)*std::sin (2*juce::MathConstants<double>::pi*65*t);
+                if (capture) wav.writeFloat (float (sample));
+                else wav.writeDouble (sample);
+            }
+        const auto file = root.getChildFile (id+".wav");
+        expect (file.replaceWithData (wav.getData(), wav.getDataSize()), "Cannot write fixture.");
+        const auto hash = juce::SHA256 (file).toHexString();
+        for (int i = 0; i < 2; ++i)
+        {
+            auto cell = object();
+            set (cell, "position", id);
+            set (cell, "speaker", i ? "R" : "L");
+            set (cell, "path", file.getFullPathName());
+            set (cell, "sha256", hash);
+            set (cell, "channel", i);
+            set (cell, "crop_start_sample", 0);
+            set (cell, "arrival_sample", 96+p*8+i*24);
+            set (cell, "direct_end_sample", 192+p*8+i*24);
+            if (source)
+            {
+                set (cell, "original_path", file.getFullPathName());
+                set (cell, "original_sha256", hash);
+                set (cell, "original_channel", i);
+                set (cell, "common_padding_samples", 0);
+            }
+            m["measurements"].getArray()->add (cell);
+        }
+    }
+    return recipe;
+}
+
+void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
+{
+    const auto& review = status.review;
+    expect (status.complete && bool (review["coefficients_reloaded"]), status.detail);
+    expect (bool (review["eligible"]), "Known good filter rejected.");
+    std::fprintf (stdout, "%s %s %s\n", source ? "source" : "physical", fir ? "FIR" : "IIR",
+                  juce::JSON::toString (review["gates"], true).toRawUTF8());
+    expect (review["curves"].isArray() && review["curves"].getArray()->size() == (source ? 2 : 8), "Missing review curves.");
+    const File file (review["artifact"].toString());
+    expect (juce::SHA256 (file).toHexString() == review["sha256"].toString(), "MIMO checksum mismatch.");
+    String error;
+    std::shared_ptr<const LowbandMimoArtifact> a;
+    expect (loadLowbandMimoArtifact (file, a, error), error);
+    expect (a->sourceOnly == source && a->timingQualified && a->inputIds == std::vector<std::string> {"L", "R"}
+            && (a->backend == LowbandMimoArtifact::Backend::fir) == fir, "MIMO identity changed.");
+    LowbandMimoCorrection processor;
+    LowbandMimoCorrection::Binding binding;
+    binding.inputIds = a->inputIds;
+    binding.outputIds = a->outputIds;
+    std::string reason;
+    const bool prepared = processor.prepare (a, 48000, 128, binding, reason);
+    expect (prepared == (!source && bool (review["eligible"])), "Physical admission mismatch: " + String (reason));
+    if (prepared)
+    {
+        float l[128] {1}, r[128] {}, ol[128] {}, oright[128] {};
+        const float* ins[] {l,r}; float* outs[] {ol,oright};
+        double power = 0;
+        for (int block = 0; block < 32; ++block)
+        {
+            expect (processor.process (ins, 2, outs, 2, 128), "Failed physical MIMO process.");
+            l[0] = 0;
+            for (float v : ol) power += v*v;
+        }
+        expect (std::isfinite (power) && power > 0, "No physical MIMO impulse.");
+    }
+    if (source && bool (review["eligible"]))
+    {
+        std::vector<spatial::StereoBrir> brir (2);
+        for (int i = 0; i < 2; ++i)
+        {
+            brir[i].direction.id = i ? "R" : "L";
+            brir[i].ears[0] = { 1.f };
+            brir[i].ears[1] = { 1.f };
+            brir[i].omnidirectionalImpulse = { 1.f };
+        }
+        const auto selected = spatial::sourceOrirMimoFromArtifact (brir, *a);
+        expect (bool (selected), "Source admission: " + selected.error);
+    }
+}
+}
+
+void checkNativeMimo (const char* comparisonFile)
+{
+    if (comparisonFile)
+    {
+        const File request (String::fromUTF8 (comparisonFile));
+        const auto status = run (juce::JSON::parse (request), request.getParentDirectory());
+        expect (status.complete, status.detail);
+        std::printf ("%s\n", status.directory.getFileName().toRawUTF8());
+        return;
+    }
+    const auto root = File::getSpecialLocation (File::tempDirectory).getChildFile (juce::Uuid().toString());
+    expect (!root.exists() && root.createDirectory().wasOk(), "Cannot create isolated test root.");
+    struct Guard { File dir; ~Guard() { dir.deleteRecursively(); } } guard {root};
+    for (bool source : {false, true})
+        for (bool fir : {true, false})
+        {
+            auto request = fixture (root, source, fir);
+            auto status = run (request, root);
+            checkResult (status, source, fir);
+        }
+    // Exercise the actual BRIR/ORIR import path, including a digital reference
+    // with non-zero shifts and no manual timing declaration.
+    auto automatic = fixture (root, true, true, true);
+    spatial::SpatialConfiguration config;
+    for (int i = 0; i < 2; ++i)
+    {
+        spatial::BrirAssignment assignment;
+        assignment.channelId = i == 0 ? "FL" : "FR";
+        assignment.stereoFile = assignment.omniFile = root.getChildFile ("p0.wav").getFullPathName();
+        assignment.omniChannel = i;
+        config.virtualBrirs.push_back (assignment);
+    }
+    auto captured = mimo::captureSource (config, root.getChildFile ("snapshot"));
+    expect (bool (captured), captured.error);
+    set (captured.measurement, "settings", automatic["measurement"]["settings"]);
+    set (automatic, "measurement", captured.measurement);
+    set (automatic, "reference_confirmed", false);
+    expect (mimo::hasAutomaticSourceReference (automatic), "Lost automatic timing reference.");
+    const auto generated = run (automatic, root);
+    expect (generated.complete && bool (generated.review["eligible"]), generated.detail);
+    expect (root.getChildFile ("p0.wav").appendText ("changed"), "Cannot mutate test source.");
+    expect (!run (automatic, root).complete, "Accepted modified original BRIR and ORIR.");
+    std::puts ("Automatic BRIR/ORIR timing and stale source rejection passed.");
+    auto recipe = fixture (root, false, true);
+    expect (run (recipe, root, true).cancelled, "Cancellation lost.");
+    auto changed = recipe.clone();
+    auto measurement = changed["measurement"];
+    set (measurement, "timing_reference", "paired_virtual_alignment");
+    expect (!run (changed, root).complete, "Virtual timing used as physical timing.");
+    changed = recipe.clone();
+    set (changed, "reference_confirmed", "false");
+    expect (!run (changed, root).complete, "Non-boolean timing confirmation accepted.");
+    changed = recipe.clone();
+    auto settings = changed["measurement"]["settings"];
+    set (settings, "reference_delay_ms", 10.);
+    set (settings, "new_runtime_latency_ms", 5.);
+    auto offline = run (changed, root);
+    expect (offline.complete && bool (offline.review["eligible"]), offline.detail);
+    std::shared_ptr<const LowbandMimoArtifact> a;
+    String error;
+    expect (loadLowbandMimoArtifact (File (offline.review["artifact"].toString()), a, error), error);
+    LowbandMimoCorrection processor;
+    LowbandMimoCorrection::Binding binding;
+    binding.inputIds = a->inputIds;
+    binding.outputIds = a->outputIds;
+    std::string reason;
+    expect (!processor.prepare (a, 48000, 128, binding, reason), "240 samples cannot fit a 256-sample partition.");
+    changed = recipe.clone();
+    settings = changed["measurement"]["settings"];
+    set (settings, "iterations", 1);
+    auto failed = run (changed, root);
+    expect (failed.complete && !bool (failed.review["eligible"]), "Nonconverged filter accepted.");
+    changed = recipe.clone();
+    changed["measurement"]["measurements"].getArray()->remove (0);
+    expect (!run (changed, root).complete, "Missing measurement accepted.");
+    changed = recipe.clone();
+    set (changed["measurement"]["measurements"].getArray()->getReference (0), "sha256", String::repeatedString ("0", 64));
+    expect (!run (changed, root).complete, "Stale hash accepted.");
+}

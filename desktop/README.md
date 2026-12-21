@@ -4,10 +4,11 @@ Build from the **complete repository**. This directory contains the desktop appl
 
 ## Build
 
-Use Windows x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory.
+Use Windows x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory. The offline designer uses Eigen 3.4.0 headers at build time. The explicit preparation command below downloads and verifies them. For offline builds, skip that command and set EIGEN3_INCLUDE_DIR to a local directory containing Eigen/Core before configuring.
 
 ```powershell
 $env:JUCE_DIR = (Resolve-Path '..\..\JUCE').Path
+cmake -P scripts/prepare-eigen.cmake
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-sparc.ps1 -Config Release -Flavor Public -CpuLimitPercent 50 -ParallelJobs 4 -Target sparc_public_check
 ctest --test-dir build -C Release --output-on-failure
 $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
@@ -48,9 +49,9 @@ The offline [binaural solver](https://github.com/Neu5Gc/SPARC-DSP/pull/14) joint
 
 ## Low-band MIMO
 
-The app build and archive include the schema and worker source. To enable design, use 64-bit Python 3.12 with venv and pip. From the folder containing SPARC DSP.exe run `python -I mimo/setup.py`. This downloads NumPy into an app-local virtual environment on first use. Keep the base interpreter installed. Build a new environment after moving the app. No Python environment is needed for normal playback or XTC.
+Physical output and virtual source FIR and IIR designs run on a C++ background thread in the app. Keep the supplied mimo/app_schema.json beside the executable in its original subdirectory. No Python installation, network connection or external solver is required. Check timing and review the reloaded filter before applying it. A virtual reference cannot certify a physical measurement. The playback engine still checks the actual partition latency and channel binding.
 
-For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests.
+For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests. Run `python -I -B tools/lowband_mimo_generator/compare_native.py build/Release/desktop_receiver_test.exe` to compare the C++ results with the original Python implementation. Both comparison tools are for developers only.
 
 ## Installer and optional features
 

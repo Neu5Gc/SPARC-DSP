@@ -21,7 +21,7 @@ class MacBundleTests(unittest.TestCase):
         self.expected = {}
         for name in (mac.BINARY, "Contents/_CodeSignature/CodeResources", "Contents/PkgInfo"):
             self.put(name, b"fixture")
-        for name in (mac.common.sofa, "mimo/setup.py", "mimo/app_schema.json"):
+        for name in (mac.common.sofa, "mimo/app_schema.json"):
             path = "Contents/Resources/" + name
             self.put(path, b"expected")
             self.expected[path] = mac.common.sha(b"expected")
@@ -39,7 +39,7 @@ class MacBundleTests(unittest.TestCase):
         self.validate()
         expected = mac.resources()
         self.assertTrue(self.expected.keys() <= expected.keys())
-        self.assertIn("Contents/Resources/mimo/tools/lowband_mimo_generator/app_worker.py", expected)
+        self.assertFalse(any(name.endswith(".py") for name in expected))
 
     def test_metadata(self):
         for name in self.info:

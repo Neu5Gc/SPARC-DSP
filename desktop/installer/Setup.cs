@@ -25,6 +25,23 @@ internal sealed class Payload
     const string Marker = ".sparc-setup-v1";
     static readonly string[] Driver = { "SPARCACX.sys", "SPARCACX.inf", "SPARCACX.cat",
                                          "SPARCACX-Test.cer", "TESTING.ko.md", "LICENSE.Microsoft" };
+    // Only the exact shipped worker files of desktop-preview-20261221 may be
+    // retired during an update. Never enumerate a user's Python environment.
+    static readonly Dictionary<string,string> RetiredWorker = new Dictionary<string,string>(StringComparer.Ordinal)
+    {
+        { "mimo/setup.py", "7ed232e6e00ae2cb706b4589895db3aca8873955d0267804869bd248ee78ceea" },
+        { "mimo/tools/lowband_mimo_generator/__init__.py", "c7267a84761a4664de16b320bbecc64dca7de15eb5a8de962705fb39a528892b" },
+        { "mimo/tools/lowband_mimo_generator/app_worker.py", "1ac9bee40d800167c8c6affffb5e8c9cb81d97095d37300c58b0bb4baaea134b" },
+        { "mimo/tools/lowband_mimo_generator/diagnostics.py", "476823fa7d80b04663a986eb8834d03546292b9be11816bff4facf5d09a931cd" },
+        { "mimo/tools/lowband_mimo_generator/dsp.py", "1d0215f505fd965dfcb8c08813424912f886fd53f8c4686635978362302d999e" },
+        { "mimo/tools/lowband_mimo_generator/generator.py", "f9eefb8a47f83000c397001095a570b8a1c8f2b7d6cb41ec764efceb0fc0452f" },
+        { "mimo/tools/lowband_mimo_generator/measurement.py", "ed8d4fbb819c081c8444eb95a6b346e867f94ae0e175c8e71d0513b735c3da44" },
+        { "mimo/tools/lowband_mimo_generator/native_artifact.py", "34055283f7a5a2d4840161b64dae4dd82d60a745a6048c13de49b7fa0a3622ae" },
+        { "mimo/tools/lowband_mimo_generator/objectives.py", "ac5d2b24325a21220ba977dabfaa9255e437f1d17846d6f709ee586b669476d8" },
+        { "mimo/tools/lowband_mimo_generator/optimizer.py", "f07455354cd0172131424ef24337d47f9682bad6ae15bc4dc8bf53ccf2db52e2" },
+        { "mimo/tools/lowband_mimo_generator/peq.py", "e664c8e186f9cc162364beff60038e415e6d74553e1a7d15c4b2a63b916b025a" },
+        { "mimo/tools/lowband_mimo_generator/poles.py", "6f5a4887524d95e18b888af5ad4a24ec9432a03166ae4caef152d117d1b93beb" },
+    };
     readonly Dictionary<string,string> hashes = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
     readonly string plain, full;
     internal bool HasTrial { get { return plain != full; } }
@@ -142,9 +159,10 @@ internal sealed class Payload
             Check(Regex.IsMatch(line, @"^[0-9a-f]{64}  .+$"));
             string name = line.Substring(66);
             CheckPath(name);
-            // A local manifest must never define what to remove. Only replace names
-            // also present in the new, embedded package.
-            if (!hashes.ContainsKey(name))
+            // The installed inventory cannot grant removal authority.
+            string digest;
+            if (!hashes.ContainsKey(name) &&
+                (!RetiredWorker.TryGetValue(name, out digest) || digest != line.Substring(0, 64)))
                 throw new IOException("파일 구성이 달라 자동 업데이트할 수 없습니다. 기존 설치 프로그램으로 먼저 제거하세요.");
             old.Add(name, line.Substring(0, 64));
         }
@@ -173,6 +191,7 @@ internal sealed class Payload
         NoLink(parent);
         string work = Path.Combine(parent, ".sparc-update-" + Guid.NewGuid().ToString("N"));
         string staged = Path.Combine(work, "new"), backup = Path.Combine(work, "old");
+        var retired = new Stack<string>();
         var changed = new Stack<string>();
         var newDirs = new Stack<string>();
         bool keep = false;
@@ -208,6 +227,18 @@ internal sealed class Payload
                 }
                 changed.Push(name);
             }
+            foreach (string name in old.Keys.Where(key => !hashes.ContainsKey(key)))
+            {
+                string path = Inside(root, name);
+                if (!File.Exists(path)) continue;
+                if (Hash(path) != RetiredWorker[name])
+                    throw new IOException("수정된 MIMO 파일을 보존했습니다. 업데이트 중단 · " + name);
+                string copy = Inside(backup, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                File.Move(path, copy);
+                retired.Push(name);
+                Check(Hash(copy) == RetiredWorker[name]);
+            }
             if (testRollback) throw new IOException("rollback test");
             bool actual;
             Check(Installed(root, out actual) && actual == trial);
@@ -218,6 +249,11 @@ internal sealed class Payload
         {
             try
             {
+                while (retired.Count > 0)
+                {
+                    string name = retired.Pop();
+                    File.Move(Inside(backup, name), Inside(root, name));
+                }
                 while (changed.Count > 0)
                 {
                     string name = changed.Pop(), dest = Inside(root, name);

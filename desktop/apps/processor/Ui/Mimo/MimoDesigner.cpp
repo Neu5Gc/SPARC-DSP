@@ -409,8 +409,22 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     else if(error.isEmpty()&&(bool)reference.getProperties()["mimo.staleDigitalReference"])status.setText(juce::String::fromUTF8("디지털 소스 기준이 변경되었습니다. 연결된 ORIR 사용으로 현재 원본을 다시 가져오세요."),juce::dontSendNotification);
     setSize(1280,820);restoreReview();
 }
-MimoDesigner::~MimoDesigner(){cancel();options.setViewedComponent(nullptr,false);measurements.setViewedComponent(nullptr,false);if(auto* view=dynamic_cast<juce::Viewport*>(tabs.getTabContentComponent(2)))view->setViewedComponent(nullptr,false);}
-void MimoDesigner::cancel(){endOperation();job.cancel();if(captureStop)captureStop->store(true);++captureGeneration;capturing=false;stopTimer();stop.setEnabled(false);add.setEnabled(true);updateGenerateAvailability();status.setText(juce::String::fromUTF8("계산 취소됨 · 기존 필터 유지."),juce::dontSendNotification);}
+MimoDesigner::~MimoDesigner(){cancel();stopTimer();options.setViewedComponent(nullptr,false);measurements.setViewedComponent(nullptr,false);if(auto* view=dynamic_cast<juce::Viewport*>(tabs.getTabContentComponent(2)))view->setViewedComponent(nullptr,false);}
+void MimoDesigner::cancel()
+{
+    endOperation();
+    jobObserved = true; // Never consume a result that raced the cancel click.
+    job.cancel();
+    if (captureStop) captureStop->store (true);
+    ++captureGeneration;
+    capturing = false;
+    if (job.status().running) startTimerHz (5);
+    else stopTimer();
+    stop.setEnabled (false);
+    add.setEnabled (true);
+    updateGenerateAvailability();
+    status.setText (juce::String::fromUTF8 ("계산 취소됨 · 기존 필터 유지."), juce::dontSendNotification);
+}
 void MimoDesigner::changed(bool measurementChanged){++revision;if(measurementChanged)++measurementRevision;apply.setEnabled(false);updateGenerateAvailability();if(saveDraft)saveDraft(mimo::copy(recipe));if((bool)reference.getProperties()["mimo.staleDigitalReference"])status.setText(juce::String::fromUTF8("디지털 소스 기준이 변경되었습니다. 연결된 ORIR 사용으로 현재 원본을 다시 가져오세요. 체크 선택으로 복구되지 않습니다."),juce::dontSendNotification);else if(review.isObject())status.setText(juce::String::fromUTF8("설정 변경됨. 적용 전에 다시 생성하세요. 기존 재생은 유지됩니다."),juce::dontSendNotification);}
 bool MimoDesigner::automaticSourceReference()
 {
@@ -512,7 +526,13 @@ void MimoDesigner::updateOperationProgress(const juce::String& raw)
 void MimoDesigner::timerCallback()
 {
     if(capturing){updateOperationProgress("Preparing measurement snapshot");return;}
-    const auto state=job.status();if(state.running){updateOperationProgress(state.detail);return;}
+    const auto state=job.status();
+    if (jobObserved)
+    {
+        if (! state.running) { stopTimer(); updateGenerateAvailability(); }
+        return;
+    }
+    if(state.running){updateOperationProgress(state.detail);return;}
     stopTimer();endOperation();status.setText(statusDisplay(state.detail),juce::dontSendNotification);stop.setEnabled(false);updateGenerateAvailability();
     if(state.complete&&!jobObserved){jobObserved=true;reviewResult(state.review);}
     resized();

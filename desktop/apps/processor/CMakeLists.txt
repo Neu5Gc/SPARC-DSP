@@ -215,15 +215,11 @@ add_custom_command(TARGET SPARCDSP POST_BUILD
         "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
     VERBATIM)
 
-# Only ship the offline worker source. The optional environment stays local.
+# MIMO runs in the native core. Only the option schema is an app resource.
 set(mimo_source "${CMAKE_SOURCE_DIR}/tools/lowband_mimo_generator")
 set(mimo_out "$<TARGET_FILE_DIR:SPARCDSP>/mimo")
-file(STRINGS "${CMAKE_SOURCE_DIR}/scripts/mimo-modules.txt" mimo_modules)
-list(TRANSFORM mimo_modules PREPEND "${mimo_source}/")
 add_custom_target(sparc_mimo_resources
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${mimo_out}/tools/lowband_mimo_generator"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${mimo_modules} "${mimo_out}/tools/lowband_mimo_generator/"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${mimo_out}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${mimo_source}/app_schema.json" "${mimo_out}/"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/scripts/mimo-setup.py" "${mimo_out}/setup.py"
     VERBATIM)
 add_dependencies(SPARCDSP sparc_mimo_resources)

@@ -4,7 +4,7 @@
 
 ## Windows x64
 
-[Windows 빌드](../../desktop/README.md#build)와 루트·desktop의 Release 시험을 마친 뒤 저장소 루트에서 PowerShell로 실행합니다. JUCE 8.0.12 경로를 `JUCE_DIR`에 설정하세요. Python 3, .NET Framework 4.8이 필요합니다. 아래 태그 예시는 실제로 게시할 이름으로 바꾸세요.
+[Windows 빌드](../../desktop/README.md#build)와 루트·desktop의 Release 시험을 마친 뒤 저장소 루트에서 PowerShell로 실행합니다. JUCE 8.0.12 경로를 `JUCE_DIR`에 설정하세요. 빌드에는 Eigen 3.4.0 헤더가 필요하고 패키징에는 Python 3과 .NET Framework 4.8이 필요합니다. MIMO 설계 변경 시 [C++·Python 대조 시험](../../desktop/README.md#low-band-mimo)을 실행하세요. 사용자용 패키지에는 설정 스키마만 포함하며 Python 계산 스크립트는 넣지 않습니다. 아래 태그 예시는 실제로 게시할 이름으로 바꾸세요.
 
 ```powershell
 $revision = git rev-parse HEAD
