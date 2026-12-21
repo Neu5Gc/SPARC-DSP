@@ -24,6 +24,22 @@ def hashes(data):
     return result
 
 
+def verify_trial(setup, resource):
+    check(resource.read_bytes() in setup.read_bytes(), "Missing embedded test archive")
+    trial = "Virtual AVR Test/"
+    names = {trial + n for n in ("SPARCACX.sys", "SPARCACX.inf", "SPARCACX.cat",
+                                  "SPARCACX-Test.cer", "TESTING.ko.md", "LICENSE.Microsoft")}
+    with ZipFile(resource) as archive:
+        entries = archive.namelist()
+        check(len(entries) == 7 and set(entries) == names | {"SHA256SUMS"}, "Trial inventory")
+        inner = hashes(archive.read("SHA256SUMS"))
+        check(set(inner) == names, "Incomplete test inventory")
+        for name, digest in inner.items():
+            data = archive.read(name)
+            check(data and hashlib.sha256(data).hexdigest() == digest, name)
+        print("Verified six optional driver files inside Setup")
+
+
 def verify(directory, revision, tag):
     check(re.fullmatch("[a-f0-9]{40}", revision), "Expected full commit SHA")
     check(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}", tag), "Invalid release tag")
@@ -53,5 +69,9 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("revision")
     parser.add_argument("tag")
+    parser.add_argument("--trial-resource", type=Path)
     args = parser.parse_args()
-    verify(args.directory, args.revision, args.tag)
+    if args.trial_resource:
+        verify_trial(args.directory / SETUP, args.trial_resource)
+    else:
+        verify(args.directory, args.revision, args.tag)

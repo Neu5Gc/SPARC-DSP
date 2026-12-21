@@ -407,7 +407,7 @@ struct SpatialSession::Impl
     { return state->stopping.load() || state->generation.load() != token; }
     juce::String preparationPlaybackDetail() const
     {
-        if(ux_lab::isReviewMode())return juce::String::fromUTF8("연결 해제 검토 모드 · 장치 재생은 확인하지 않습니다.");
+        if(ux_lab::isReviewMode())return juce::String::fromUTF8("장치를 연결하면 재생 상태를 확인할 수 있습니다.");
         return engine.getSpatialGraph()?juce::String::fromUTF8("기존 Renderer 필터가 설치되어 있습니다. 실제 장치 재생은 별도로 확인하세요.")
             :juce::String::fromUTF8("설치된 Renderer 필터가 없습니다. 첫 Renderer 준비가 필요하며 장치 재생은 확인하지 않았습니다.");
     }

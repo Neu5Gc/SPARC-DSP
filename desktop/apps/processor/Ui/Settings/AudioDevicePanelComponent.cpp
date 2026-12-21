@@ -79,7 +79,7 @@ public:
     {
         if (ux_lab::isReviewMode())
         {
-            deviceCombo.setTextWhenNothingSelected (juce::String::fromUTF8 ("검토 모드 · 장치 연결 안 함"));
+            deviceCombo.setTextWhenNothingSelected (juce::String::fromUTF8 ("장치 미연결"));
             deviceCombo.setEnabled (false);
             return;
         }
@@ -346,7 +346,7 @@ public:
         if (ux_lab::isReviewMode())
         {
             selectedDeviceLabel.setText (juce::String::fromUTF8("출력 장치 미연결"), juce::dontSendNotification);
-            statusLabel.setText (juce::String::fromUTF8("검토 모드 · 장치 연결 안 함 / 하드웨어 접근 비활성"), juce::dontSendNotification);
+            statusLabel.setText (juce::String::fromUTF8("장치가 연결되지 않아 오디오를 재생할 수 없습니다."), juce::dontSendNotification);
             return;
         }
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
@@ -1339,7 +1339,7 @@ void AudioDevicePanelComponent::refreshAuxOutputControls()
 
 void AudioDevicePanelComponent::refreshLoopbackDeviceList()
 {
-    if (ux_lab::isReviewMode()) {loopbackDeviceCombo.setTextWhenNothingSelected(juce::String::fromUTF8("검토 모드 · 장치 연결 안 함"));return;}
+    if (ux_lab::isReviewMode()) {loopbackDeviceCombo.setTextWhenNothingSelected(juce::String::fromUTF8("장치 미연결"));return;}
     const bool physical=inputSourceCombo.getSelectedId()==1;
     const auto selectedId=physical?audioEngine.getPhysicalCaptureDeviceId():audioEngine.getLoopbackDeviceId();
     listedInputMode = (int) audioEngine.getInputSourceMode();
@@ -1473,7 +1473,7 @@ void AudioDevicePanelComponent::saveAuxOutputState() const
 juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
 {
     if (ux_lab::isReviewMode())
-        return juce::String::fromUTF8("검토 모드 · 장치 연결 안 함. 하드웨어 접근은 비활성입니다.\n선택한 입력 방식: ")
+        return juce::String::fromUTF8("장치가 연결되지 않았습니다.\n선택한 입력 방식: ")
             + inputSourceCombo.getText()
             + juce::String::fromUTF8("\n실제 입력 신호와 출력 재생은 확인되지 않았습니다.");
     if (audioEngine.isUsingVirtualAvrInput())

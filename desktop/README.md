@@ -15,7 +15,7 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 & $exe
 ```
 
-The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. Public builds use the Open settings directory, with ASIO disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
+The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. New installations keep data under SPARC DSP/Desktop. Existing profiles are reused in place to preserve project paths. ASIO is disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
 
 ## Input monitor
 

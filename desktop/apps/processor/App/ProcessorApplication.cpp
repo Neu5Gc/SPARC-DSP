@@ -852,7 +852,7 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
             fitNativeReviewWindow (window);
             if (! writeNativeReviewStartup (window, directory, capture))
             {
-                std::cerr << "UX lab native review startup metadata write failed" << std::endl;
+                std::cerr << "Screen capture metadata write failed" << std::endl;
                 if (auto* application = juce::JUCEApplication::getInstance())
                     application->setApplicationReturnValue (5);
             }

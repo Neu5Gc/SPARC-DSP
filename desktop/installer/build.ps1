@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Archive,
+    [string]$TrialArchive,
     [Parameter(Mandatory)][string]$Output
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,13 @@ $parent = Get-Item -LiteralPath (Split-Path -Parent $Output)
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $temp = Join-Path $parent.FullName ('sparc-setup-' + [Guid]::NewGuid().ToString('N') + '.exe')
 try {
-    & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /warnaserror+ `
+    $extra = @()
+    if ($TrialArchive) {
+        $trial = Get-Item -LiteralPath $TrialArchive
+        if ($trial.PSIsContainer -or $trial.Name -cne 'Virtual-AVR-Test.zip') { throw 'Expected test resource' }
+        $extra += "/resource:$($trial.FullName),SPARC.Trial"
+    }
+    & $csc @extra /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /warnaserror+ `
         /reference:System.IO.Compression.dll /reference:System.Windows.Forms.dll `
         /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll `
         "/win32manifest:$PSScriptRoot\setup.manifest" "/resource:$($zip.FullName),SPARC.Payload" `

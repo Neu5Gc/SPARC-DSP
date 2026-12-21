@@ -9,7 +9,7 @@
 ```powershell
 $revision = git rev-parse HEAD
 $tag = 'desktop-preview-YYYYMMDD'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/release_windows.ps1 -Revision $revision -Tag $tag -Juce $env:JUCE_DIR -OutputDirectory "desktop/build/$tag"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/scripts/release_windows.ps1 -Revision $revision -Tag $tag -Juce $env:JUCE_DIR -SignTool $env:SIGNTOOL -Inf2Cat $env:INF2CAT -OutputDirectory "desktop/build/$tag"
 if ($LASTEXITCODE -ne 0) { throw 'Release staging failed' }
 ```
 
@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release staging failed' }
 | `SPARC-DSP-Windows-x64.zip` | 압축을 전부 풀고 실행하는 휴대용 앱 |
 | `SHA256SUMS` | 위 두 파일을 대조하는 해시 목록 |
 
-기본 패키지에는 시험 드라이버와 인증서를 넣지 않습니다. [전용 시험 PC 안내](../../desktop/driver/TESTING.ko.md)를 따르는 별도 빌드와 구분해 주세요. 설치기 생성 단계에서 제작자 서명은 추가되지 않습니다. 별도 서명을 하면 최종 파일로 설치기 자체 시험과 해시 생성을 다시 수행하세요.
+먼저 [드라이버 빌드](../../desktop/driver/README.md)를 마치고 SIGNTOOL과 INF2CAT에 SDK·WDK 도구의 절대 경로를 지정하세요. 설치기는 ZIP 원본과 [전용 시험 PC](../../desktop/driver/TESTING.ko.md) 선택 파일 6개를 서로 다른 리소스로 내장합니다. 시험 파일의 생성이나 검증이 실패하면 게시하지 않습니다. 일반 설치와 ZIP에는 시험 파일이 풀리지 않습니다. 설치기 생성 단계에서 제작자 서명은 추가되지 않습니다. 별도 서명을 하면 최종 파일로 설치기 자체 시험과 해시 생성을 다시 수행하세요.
 
 ## macOS arm64
 
