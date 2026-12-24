@@ -518,6 +518,25 @@ internal sealed class Setup : Form
                                             "SPARC DSP.lnk");
     readonly CheckBox webcam = new CheckBox(), driver = new CheckBox(), link = new CheckBox();
     readonly Label heading = new Label(), status = new Label();
+    readonly PictureBox signature = new PictureBox();
+
+    static Bitmap LoadSignature()
+    {
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SPARC.Signature"))
+        using (var source = Image.FromStream(stream))
+            return new Bitmap(source);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && signature.Image != null)
+        {
+            var image = signature.Image;
+            signature.Image = null;
+            image.Dispose();
+        }
+        base.Dispose(disposing);
+    }
     readonly Button install = new Button(), remove = new Button(), close = new Button();
     readonly ProgressBar progress = new ProgressBar();
     bool busy, installed, trial, done, updating;
@@ -534,6 +553,9 @@ internal sealed class Setup : Form
         {
             if (test)
             {
+                using (var logo = LoadSignature())
+                    if (logo.Width != 975 || logo.Height != 178)
+                        throw new InvalidDataException("Invalid SPARC DSP signature.");
                 new Payload().SelfTest();
                 Console.WriteLine("Setup extraction and preservation checks passed.");
                 return 0;
@@ -595,8 +617,14 @@ internal sealed class Setup : Form
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(620, 504);
-        Place(heading, updating ? "SPARC DSP 업데이트" : installed ? "SPARC DSP 관리" : "SPARC DSP 설치", 28, 18, 560, 45);
-        heading.Font = new Font(Font.FontFamily, 20, FontStyle.Bold);
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        signature.Image = LoadSignature();
+        signature.SizeMode = PictureBoxSizeMode.Zoom;
+        signature.AccessibleName = "SPARC DSP";
+        Place(signature, "", 32, 21, 219, 40);
+        Place(heading, updating ? "업데이트" : installed ? "관리" : "설치", 268, 18, 320, 46);
+        heading.TextAlign = ContentAlignment.MiddleLeft;
+        heading.Font = new Font(Font.FontFamily, 15, FontStyle.Bold);
         Place(new Label(), "이 계정에 재생과 측정 기능을 함께 설치합니다.", 32, 72, 556, 26);
         Place(new Label { ForeColor = Accent, AutoEllipsis = true }, root, 32, 99, 556, 28);
         Place(link, "바탕 화면에 바로 가기 만들기", 32, 144, 556, 28);
@@ -728,7 +756,7 @@ internal sealed class Setup : Form
                 catch (Exception) { message = "웹캠 트래커는 앱의 머리 추적 설정에서 다시 설치할 수 있습니다."; }
             }
             done = true;
-            heading.Text = updating ? "SPARC DSP 업데이트 완료" : "SPARC DSP 설치 완료";
+            heading.Text = updating ? "업데이트 완료" : "설치 완료";
             remove.Visible = false;
             install.Text = "설치 폴더 열기";
             Busy(false, message);
@@ -750,7 +778,7 @@ internal sealed class Setup : Form
             try { Shortcut(true); }
             catch (Exception) { message += " 바탕 화면 바로 가기를 확인하세요."; }
             done = true;
-            heading.Text = "SPARC DSP 제거 완료";
+            heading.Text = "제거 완료";
             install.Visible = remove.Visible = false;
             Busy(false, message);
         }

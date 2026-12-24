@@ -1,4 +1,9 @@
-# SPARC DSP
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="desktop/branding/white.svg">
+    <img alt="SPARC DSP" src="desktop/branding/signature.svg" width="390">
+  </picture>
+</h1>
 
 **SPARC DSP는 영화와 공연 실황, 음악, 게임의 공간감을 조절하고 내 방과 스피커를 측정해 소리를 보정하는 Windows 앱입니다.** 헤드폰으로 콘서트를 들을 때 가상 스피커를 무대처럼 펼쳐 보세요. 영화의 대사와 주변 소리가 어느 방향에서 들리는지 같은 장면을 일반 재생과 공간 재생으로 바꿔 가며 비교할 수 있습니다.
 
