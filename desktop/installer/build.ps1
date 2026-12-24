@@ -15,7 +15,8 @@ $parent = Get-Item -LiteralPath (Split-Path -Parent $Output)
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $temp = Join-Path $parent.FullName ('sparc-setup-' + [Guid]::NewGuid().ToString('N') + '.exe')
 try {
-    $extra = @()
+    $brand = Join-Path $PSScriptRoot "../branding"
+    $extra = @("/win32icon:$brand/sparc-dsp.ico", "/resource:$brand/signature.png,SPARC.Signature")
     if ($TrialArchive) {
         $trial = Get-Item -LiteralPath $TrialArchive
         if ($trial.PSIsContainer -or $trial.Name -cne 'Virtual-AVR-Test.zip') { throw 'Expected test resource' }
