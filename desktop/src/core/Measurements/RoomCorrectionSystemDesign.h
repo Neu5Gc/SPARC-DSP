@@ -3,6 +3,10 @@
 
 namespace xtc::measurements
 {
+// Diagnostic only. Legacy captures lack the normalised excitation range, which is
+// reported but is not a mismatch.
+juce::String roomCorrectionSweepReview (const std::vector<const MeasurementPath*>&, bool* mismatch = nullptr);
+
 /** Actual final FIR response on the common acoustic timing reference. */
 struct RoomCorrectionSystemResponse
 {
@@ -15,7 +19,9 @@ struct RoomCorrectionSystemResponse
 
 RoomCorrectionSystemResponse makeRoomCorrectionSystemResponse (
     const MeasurementPath&, const CorrectionDesignResult&, OutputSourceSelect,
-    double appliedDelayMs = 0.0, double appliedGainDb = 0.0);
+    double appliedDelayMs = 0.0, double appliedGainDb = 0.0, bool modelMixDelay = true);
+
+double roomCorrectionPeakDb (const CorrectionDesignResult&, const ChannelDspConfig&);
 
 /** Nonpositive output gain that enforces the PEQ + actual FIR boost ceiling.
     NaN reports invalid filter data. Gain and delay are not part of the PEQ input. */
@@ -27,6 +33,7 @@ struct RoomCorrectionAlignmentSettings
     double searchRangeMs = 30.0; // UI may extend up to 250 ms.
     double coarseStepMs = 0.25;
     double fineStepMs = 0.02;
+    bool operator== (const RoomCorrectionAlignmentSettings&) const = default;
 };
 
 struct RoomCorrectionSystemAlignment

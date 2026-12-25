@@ -4,6 +4,7 @@
 #include "Measurements/RoomCorrectionLogSmoothing.h"
 #include "Routing/CorrectionEq.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -300,7 +301,7 @@ bool prepareDirectSound (RoomCorrectionStageResult& r, const RoutingState& routi
         if (! direct.valid) { appendWarning (r, direct.error); return false; }
         appendWarning (r, direct.warning);
         if (out.measurement.acousticTiming.message.isNotEmpty())
-            appendWarning (r, out.speakerPosition + " direct-window peak: " + out.measurement.acousticTiming.message);
+            appendWarning (r, out.speakerPosition + juce::String::fromUTF8 (" 직접음 피크 · ") + out.measurement.acousticTiming.message);
         RoomCorrectionSystemResponse cross;
         cross.frequenciesHz = out.crossover.frequenciesHz;
         cross.correctedComplex = out.crossover.filterComplex;
@@ -331,15 +332,16 @@ Complex sampleAt (const RoomCorrectionSystemResponse& r, double f)
     const auto t = (f - r.frequenciesHz[i - 1]) / (r.frequenciesHz[i] - r.frequenciesHz[i - 1]);
     return r.correctedComplex[i - 1] * (1 - t) + r.correctedComplex[i] * t;
 }
-bool refresh (RoomCorrectionStageResult& r, const RoutingState& routing)
+bool refresh (RoomCorrectionStageResult& r, const RoutingState& routing, bool renderMix = false)
 {
+    const auto feeds = resolveRoomCorrectionFeeds (routing, r.feedSettings);
+    if (feeds.error.isNotEmpty()) return false;
     r.frequenciesHz.resize (385); r.integratedLfe.assign (385, {}); r.mainAverage.assign (385, {}); r.combined.assign (385, {});
     for (auto& output : r.outputs)
     {
         if (! juce::isPositiveAndBelow (output.outputIndex, (int) routing.outputChannels.size())) return false;
-        const auto& config = routing.outputChannels[(size_t) output.outputIndex];
         output.predicted = makeRoomCorrectionSystemResponse (output.measurement, output.composed,
-            config.source, output.mixDelayMs, output.userGainDb);
+            feeds.outputs[(size_t) output.outputIndex].source, output.mixDelayMs, output.userGainDb, renderMix);
         if (output.predicted.correctedComplex.empty()) return false;
         if (output.inverted) for (auto& x : output.predicted.correctedComplex) x = -x;
     }
@@ -351,8 +353,7 @@ bool refresh (RoomCorrectionStageResult& r, const RoutingState& routing)
             const auto x = sampleAt (out.predicted, f);
             if (out.measurement.outputRole == OutputRole::lfe)
             {
-                const auto mask = outputSourceInputMask (routing.outputChannels[(size_t) out.outputIndex].source);
-                const auto amount = .5 * ((mask & 1U ? 1 : 0) + (mask & 2U ? 1 : 0));
+                const auto amount = feeds.outputs[(size_t) out.outputIndex].frontAverage();
                 r.integratedLfe[i] += x * amount;
             }
             else if (out.speakerPosition == "FL" || out.speakerPosition == "FR") r.mainAverage[i] += .5 * x;
@@ -371,13 +372,14 @@ bool integratedSubAnalysis (const RoomCorrectionStageResult& r, const RoutingSta
     analysis = first->composed;
     std::fill (analysis.measuredComplex.begin(), analysis.measuredComplex.end(), Complex {});
     priorBudget.assign (analysis.frequenciesHz.size(), -240.0);
+    const auto feeds = resolveRoomCorrectionFeeds (routing, r.feedSettings);
+    if (feeds.error.isNotEmpty()) return false;
     bool routed = false;
     for (const auto& out : r.outputs)
     {
         if (out.measurement.outputRole != OutputRole::lfe) continue;
         const auto& config = routing.outputChannels[(size_t) out.outputIndex];
-        const auto mask = outputSourceInputMask (config.source);
-        const auto scale = .5 * ((mask & 1U ? 1 : 0) + (mask & 2U ? 1 : 0));
+        const auto scale = feeds.outputs[(size_t) out.outputIndex].frontAverage();
         routed |= scale > 0;
         const auto coefficients = prepareEq (config.dsp, analysis.sampleRate);
         RoomCorrectionSystemResponse filterResponse;
@@ -428,10 +430,15 @@ RoomCorrectionStageResult initialise (const std::vector<MeasurementPath>& paths,
     const RoomCorrectionStageSettings& settings, const Cancel& cancel, const MicrophoneCalibrationState* mic)
 {
     RoomCorrectionStageResult r;
-    if (! validSettings (settings) || routing.outputChannels.size() > 16) { r.error = "Invalid stage settings or output count."; return r; }
+    if (! validSettings (settings) || routing.outputChannels.size() > 16) { r.error = juce::String::fromUTF8 ("출력은 최대 16개입니다. 출력 수와 보정 대역을 확인하세요."); return r; }
     r.plantSignature = stagePlantSignature (routing);
     r.crossoverRecipe = settings.crossover; r.crossoverTargetLevelDb = settings.targetLevelDb;
     if (mic) r.microphoneCalibration = *mic;
+    r.alignmentRecipe = settings.alignment;
+    r.feedSettings = settings.feeds;
+    const auto feeds = resolveRoomCorrectionFeeds (routing, settings.feeds);
+    if (feeds.error.isNotEmpty()) { r.error = feeds.error; return r; }
+    std::vector<const MeasurementPath*> used;
     int fl = -1, fr = -1;
     for (size_t index = 0; index < routing.outputChannels.size(); ++index)
     {
@@ -448,16 +455,26 @@ RoomCorrectionStageResult initialise (const std::vector<MeasurementPath>& paths,
         for (const auto& path : paths) if (path.routingOutputIndex == (int) index
             && path.key.receiver == MeasurementReceiverRole::omnidirectionalMicrophone)
         { if (found != nullptr) { r.error = "Duplicate output measurement."; return r; } found = &path; }
-        if (! found || found->outputRole != config.role || ! isUsableAcousticTiming (found->acousticTiming)
-            || found->sampleRate != technicalCorrectionSampleRate || found->impulseSamples.empty()
-            || found->impulseSamples.size() > 262144 || ! std::isfinite (config.dsp.gainDb)
-            || std::abs (config.dsp.gainDb) > 120 || config.source == OutputSourceSelect::off
+        const auto label = juce::String::fromUTF8 ("출력 ") + juce::String ((int) index + 1) + " " + position + " · ";
+        const auto refuse = [&] (const char* text) { r.error = label + juce::String::fromUTF8 (text); return std::move (r); };
+        if (! found || found->impulseSamples.empty()) return refuse ("측정 응답이 없습니다. 이 출력을 측정하세요.");
+        if (found->outputRole != config.role) return refuse ("출력 역할이 바뀌었습니다. 다시 측정하세요.");
+        if (found->sampleRate != technicalCorrectionSampleRate) return refuse ("48 kHz로 다시 측정하세요.");
+        if (! isUsableAcousticTiming (found->acousticTiming)
             || (config.role == OutputRole::speaker && found->acousticTiming.status != AcousticTimingStatus::valid))
-        { r.error = "Every assigned output requires a compatible measured response and usable FL timing."; return r; }
+            return refuse ("FL 기준 타이밍을 확인하고 다시 측정하세요.");
+        if (found->impulseSamples.size() > 262144) return refuse ("응답 길이를 262144 샘플 이하로 줄이세요.");
+        if (! std::isfinite (config.dsp.gainDb) || std::abs (config.dsp.gainDb) > 120)
+            return refuse ("출력 게인을 확인하세요.");
+        if (feeds.outputs[index].source == OutputSourceSelect::off) return refuse ("재생 구성에서 입력 배정을 확인하세요.");
+        if (! used.empty() && (! responseCalibrationMatches (used.front()->responseCalibrationIdentity, found->responseCalibrationIdentity)
+            || used.front()->physicalMicChannel != found->physicalMicChannel))
+            return refuse ("같은 마이크 입력과 스피커 보정으로 다시 측정하세요.");
+        used.push_back (found);
         RoomCorrectionStageOutput output; output.measurement = *found; output.speakerPosition = position;
         output.outputIndex = (int) index; output.userGainDb = config.dsp.gainDb;
         std::vector<float> prepared; juce::String error;
-        if (! prepareCorrectionInput (*found, prepared, error)) { r.error = error; return r; }
+        if (! prepareCorrectionInput (*found, prepared, error)) { r.error = label + error; return r; }
         const auto plant = applyCorrectionEq (prepared, config.dsp, found->sampleRate);
         auto analysisSettings = settings.correction;
         analysisSettings.firLength = std::max (settings.crossover.firLength, settings.correction.firLength);
@@ -466,9 +483,10 @@ RoomCorrectionStageResult initialise (const std::vector<MeasurementPath>& paths,
         { r.error = output.composed.error.isNotEmpty() ? output.composed.error : "Measurement analysis failed."; r.cancelled = stop (cancel); return r; }
         r.outputs.push_back (std::move (output));
     }
-    if (fl < 0 || fr < 0) { r.error = "Assign measured FL and FR outputs first."; return r; }
+    if (fl < 0 || fr < 0) { r.error = juce::String::fromUTF8 ("먼저 FL·FR을 배정하고 측정하세요."); return r; }
     for (const auto& output : r.outputs) if (output.measurement.acousticTiming.referenceOutputIndex != fl)
-    { r.error = "All measurements must share the assigned FL reference."; return r; }
+    { r.error = output.speakerPosition + juce::String::fromUTF8 ("의 기준이 다릅니다. 같은 FL 기준으로 다시 측정하세요."); return r; }
+    appendWarning (r, roomCorrectionSweepReview (used));
     r.valid = refresh (r, routing); if (! r.valid) r.error = "Could not build common-timing responses.";
     return r;
 }
@@ -476,22 +494,13 @@ void inspectBoost (RoomCorrectionStageResult& r, const RoutingState& routing, do
 {
     for (auto& out : r.outputs)
     {
-        out.maximumCombinedBoostDb = -240;
         const auto& dsp = routing.outputChannels[(size_t) out.outputIndex].dsp;
-        const auto coefficients = prepareEq (dsp, out.measurement.sampleRate);
-        for (size_t i = 0; i < out.composed.frequenciesHz.size(); ++i)
-        {
-            const auto f = out.composed.frequenciesHz[i];
-            if (f < 20 || f > 20000) continue;
-            const auto combinedDb = db (std::abs (out.composed.filterComplex[i])
-                * eqMagnitude (coefficients, f, out.measurement.sampleRate));
-            out.maximumCombinedBoostDb = std::max (out.maximumCombinedBoostDb, combinedDb);
-        }
+        out.maximumCombinedBoostDb = roomCorrectionPeakDb (out.composed, dsp);
         out.boostBudgetExceededDb = std::max (0.0, out.maximumCombinedBoostDb - budget);
         if (out.boostBudgetExceededDb > .05)
-            appendWarning (r, "Output " + juce::String (out.outputIndex + 1)
-                + " actual PEQ + FIR boost exceeds the budget by " + juce::String (out.boostBudgetExceededDb, 2)
-                + " dB. User gain is unchanged; inspect finite-FIR ripple and EQ outside the correction band.");
+            appendWarning (r, juce::String::fromUTF8 ("출력 ") + juce::String (out.outputIndex + 1)
+                + juce::String::fromUTF8 ("의 PEQ와 FIR 합산 증폭이 한도보다 ") + juce::String (out.boostBudgetExceededDb, 2)
+                + juce::String::fromUTF8 (" dB 높습니다. 적용 전에 출력 EQ와 필터 응답을 확인하세요."));
     }
 }
 void failure (RoomCorrectionStageResult& r, const Cancel& cancel, const juce::String& error)
@@ -577,13 +586,20 @@ CorrectionDesignResult rebuildRoomCorrectionStageDiagnostics (
     return result;
 }
 
+bool RoomCorrectionStageResult::matchesIntegration (const RoomCorrectionStageSettings& s) const noexcept
+{
+    return crossoverRecipe.correctionLowHz == s.crossover.correctionLowHz
+        && crossoverRecipe.correctionHighHz == s.crossover.correctionHighHz
+        && alignmentRecipe == s.alignment && feedSettings == s.feeds;
+}
+
 RoomCorrectionStageResult designRoomCorrectionSubIntegration (const std::vector<MeasurementPath>& paths,
     const RoutingState& routing, const RoomCorrectionStageSettings& settings, const Cancel& cancel,
     const MicrophoneCalibrationState* mic)
 {
     auto r = initialise (paths, routing, settings, cancel, mic); if (! r.valid) return r;
     std::vector<size_t> subs; for (size_t i = 0; i < r.outputs.size(); ++i) if (r.outputs[i].measurement.outputRole == OutputRole::lfe) subs.push_back (i);
-    if (subs.empty()) { failure (r, cancel, "Assign at least one measured SUB output."); return r; }
+    if (subs.empty()) { failure (r, cancel, juce::String::fromUTF8 ("SUB를 하나 이상 배정하고 측정하세요.")); return r; }
     std::vector<double> frequencies (193); std::vector<Complex> sum (193), next (193);
     for (size_t i = 0; i < frequencies.size(); ++i) frequencies[i] = settings.crossover.correctionLowHz * std::pow (settings.crossover.correctionHighHz / settings.crossover.correctionLowHz, (double) i / 192);
     for (size_t s = 0; s < subs.size(); ++s)
@@ -595,11 +611,11 @@ RoomCorrectionStageResult designRoomCorrectionSubIntegration (const std::vector<
         output.mixDelayMs = choice.delay; output.inverted = choice.inverted;
         for (size_t i = 0; i < sum.size(); ++i) sum[i] += next[i] * (choice.inverted ? -1.0 : 1.0) * std::polar (1.0, -twoPi * frequencies[i] * choice.delay * .001);
         if (std::abs (choice.delay) >= settings.alignment.searchRangeMs - settings.alignment.fineStepMs)
-            r.warning = "A SUB delay reached the search boundary; review or widen the range.";
+            appendWarning (r, juce::String::fromUTF8 ("SUB 지연이 탐색 한계에 닿았습니다. 범위를 넓혀 확인하세요."));
     }
     double minimum = 0; for (auto i : subs) minimum = std::min (minimum, r.outputs[i].mixDelayMs);
     for (auto i : subs) r.outputs[i].mixDelayMs -= minimum;
-    r.valid = refresh (r, routing); return r;
+    r.valid = refresh (r, routing, true); return r;
 }
 
 RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<MeasurementPath>& paths,
@@ -609,8 +625,10 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
     auto r = initialise (paths, routing, settings, cancel, mic); if (! r.valid) return r;
     if (integratedSubs && (integratedSubs->plantSignature != r.plantSignature
         || integratedSubs->microphoneCalibration != r.microphoneCalibration))
-    { failure (r, cancel, "SUB routing, gain, EQ or calibration changed; regenerate integration."); return r; }
+    { failure (r, cancel, juce::String::fromUTF8 ("SUB의 배정, 게인, EQ 또는 보정이 바뀌었습니다. SUB 통합을 다시 실행하세요.")); return r; }
     if (integratedSubs && ! integratedSubs->valid) { failure (r, cancel, "The saved SUB integration is invalid."); return r; }
+    if (integratedSubs && ! integratedSubs->matchesIntegration (settings))
+    { failure (r, cancel, juce::String::fromUTF8 ("저역 전달, 통합 대역 또는 지연 탐색 설정이 바뀌었습니다. SUB 통합을 다시 실행하세요.")); return r; }
     double latestSpeaker = -std::numeric_limits<double>::infinity(); bool hasSub = false;
     for (auto& out : r.outputs)
     {
@@ -654,9 +672,9 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
         { const auto e = (double) branch[i] * branch[i]; totalEnergy += e; if (branch.size() > 1 && i >= branch.size() * 7 / 8) tailEnergy += e; }
         out.crossoverTailEnergyFraction = tailEnergy / std::max (1.e-30, totalEnergy);
         if (out.crossoverTailEnergyFraction > 1.e-5)
-            appendWarning (r, "Output " + juce::String (out.outputIndex + 1)
-                + " LR tail is still active at the finite FIR boundary (tail energy "
-                + juce::String (out.crossoverTailEnergyFraction * 100.0, 4) + "%). Increase stage length or review the actual response.");
+            appendWarning (r, juce::String::fromUTF8 ("출력 ") + juce::String (out.outputIndex + 1)
+                + juce::String::fromUTF8 ("의 LR 필터 끝에 에너지가 남았습니다 (")
+                + juce::String (out.crossoverTailEnergyFraction * 100.0, 4) + juce::String::fromUTF8 ("%). 실제 응답을 확인하세요."));
         const auto fir = convolve (room, branch, cancel);
         if (! installDiagnostics (analysis, fir, cancel)) { failure (r, cancel, "Crossover FIR generation failed."); return r; }
         out.crossover = std::move (analysis); out.composed = out.crossover;
@@ -667,16 +685,26 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
         std::vector<RoomCorrectionSystemResponse> inputs;
         for (const auto& out : r.outputs) if (out.speakerPosition == "FL" || out.speakerPosition == "FR")
         { auto response = out.predicted; response.source = out.speakerPosition == "FL" ? OutputSourceSelect::programBusLeft : OutputSourceSelect::programBusRight; inputs.push_back (std::move (response)); }
-        RoomCorrectionSystemResponse group; group.isSubwoofer = true; group.source = OutputSourceSelect::both;
-        // Use the dense original FFT axis, not the display log grid, for scoring interpolation.
-        group.frequenciesHz = r.outputs.front().predicted.frequenciesHz; group.correctedComplex.assign (group.frequenciesHz.size(), {});
+        const auto feeds = resolveRoomCorrectionFeeds (routing, r.feedSettings);
+        // Keep Both on the original grid, but do not average away one-sided cancellations.
+        std::array<RoomCorrectionSystemResponse, 3> groups;
         for (const auto& out : r.outputs) if (out.measurement.outputRole == OutputRole::lfe)
         {
-            const auto mask = outputSourceInputMask (routing.outputChannels[(size_t) out.outputIndex].source);
-            const auto scale = .5 * ((mask & 1U ? 1 : 0) + (mask & 2U ? 1 : 0));
-            for (size_t i = 0; i < group.frequenciesHz.size(); ++i) group.correctedComplex[i] += scale * sampleAt (out.predicted, group.frequenciesHz[i]);
+            const auto& feed = feeds.outputs[(size_t) out.outputIndex];
+            const auto mask = outputSourceInputMask (feed.source) & 3U;
+            if (mask == 0) continue;
+            auto& group = groups[mask - 1];
+            if (group.frequenciesHz.empty())
+            {
+                group.source = (OutputSourceSelect) mask;
+                group.isSubwoofer = true;
+                group.frequenciesHz = r.outputs.front().predicted.frequenciesHz;
+                group.correctedComplex.assign (group.frequenciesHz.size(), {});
+            }
+            for (size_t i = 0; i < group.frequenciesHz.size(); ++i)
+                group.correctedComplex[i] += feed.bassGain * sampleAt (out.predicted, group.frequenciesHz[i]);
         }
-        inputs.push_back (std::move (group));
+        for (auto& group : groups) if (group.isSubwoofer) inputs.push_back (std::move (group));
         const auto alignment = alignRoomCorrectionSystem (inputs, settings.crossover.crossoverFrequencyHz, settings.targetLevelDb, settings.alignment, cancel);
         if (! alignment.valid) { failure (r, cancel, alignment.error); return r; }
         const auto mainAddition = std::max (0.0, -alignment.relativeSubDelayMs);
@@ -689,10 +717,10 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
         appendWarning (r, alignment.warning);
     }
     for (const auto& out : r.outputs) if (! std::isfinite (out.mixDelayMs) || out.mixDelayMs < 0 || out.mixDelayMs > 999.0)
-    { failure (r, cancel, "Required causal alignment exceeds the Mix delay capacity."); return r; }
+    { failure (r, cancel, juce::String::fromUTF8 ("필요한 정렬 지연이 출력 지연 한도를 넘습니다. 측정 타이밍과 지연 탐색 범위를 확인하세요.")); return r; }
     inspectBoost (r, routing, settings.crossover.maximumBoostDb);
     r.hasCrossover = true;
-    r.valid = refresh (r, routing); return r;
+    r.valid = refresh (r, routing, true); return r;
 }
 
 RoomCorrectionStageResult designRoomCorrectionFullCorrection (const RoomCorrectionStageResult& crossover,
@@ -703,8 +731,9 @@ RoomCorrectionStageResult designRoomCorrectionFullCorrection (const RoomCorrecti
     if (! crossover.valid || ! crossover.hasCrossover || ! validSettings (settings)
         || crossover.plantSignature != stagePlantSignature (routing)
         || crossover.crossoverRecipe != settings.crossover
+        || ! crossover.matchesIntegration (settings)
         || crossover.crossoverTargetLevelDb != settings.targetLevelDb
-        || crossover.microphoneCalibration != (mic ? *mic : MicrophoneCalibrationState {})) { failure (r, cancel, "Generate a valid crossover stage first."); return r; }
+        || crossover.microphoneCalibration != (mic ? *mic : MicrophoneCalibrationState {})) { failure (r, cancel, juce::String::fromUTF8 ("크로스오버를 먼저 생성하세요.")); return r; }
     // A previously completed result still carries its crossover stage. Always
     // rebuild this plant, so regenerating full correction never stacks it twice.
     for (auto& out : r.outputs) { out.composed = out.crossover; out.directSoundFrequenciesHz.clear(); out.directSoundMagnitudeDb.clear(); }
@@ -714,7 +743,7 @@ RoomCorrectionStageResult designRoomCorrectionFullCorrection (const RoomCorrecti
     const bool directHigh = settings.useCommonDirectSoundHighFrequency && settings.correction.correctionHighHz > 500.0;
     r.commonHighFrequencyFilter.clear(); r.prediction.reset();
     if (directHigh && ! prepareDirectSound (r, routing, cancel, mic))
-    { failure (r, cancel, "Direct-sound HF requires a validated direct arrival for every main speaker."); return r; }
+    { failure (r, cancel, juce::String::fromUTF8 ("모든 메인 스피커의 직접음 시점이 필요합니다. 타이밍을 확인하고 다시 측정하세요.")); return r; }
     const int commonLength = std::min (512, settings.correction.firLength / 4);
     std::vector<float> commonSubCorrection;
     if (hasSub)
@@ -797,11 +826,11 @@ RoomCorrectionStageResult designRoomCorrectionFullCorrection (const RoomCorrecti
             if (! installDiagnostics (out.correction, correction, cancel) || ! installDiagnostics (out.composed, composed, cancel))
             { failure (r, cancel, "Common direct-sound HF composition failed."); return r; }
         }
-        appendWarning (r, "Common HF: separate 6-cycle direct windows, 1/6-octave magnitude dB average; transition 500-2000 Hz. Identical HF factor for main speakers; final correction stage length preserved.");
+        appendWarning (r, juce::String::fromUTF8 ("스피커 공통 고역은 직접음 6주기를 1/6옥타브로 평활해 설계했습니다. 전환 대역 500~2000 Hz."));
     }
     inspectBoost (r, routing, settings.correction.maximumBoostDb);
-    if (! settings.useLegacyDesignConditioning) appendWarning (r, "Log-octave design conditioning; common MAIN/SUB bandwidth, finer bass peak cuts, unchanged boost protection and FIR length.");
-    appendWarning (r, "Full correction retains crossover delays and polarity. Review the actual composed sum before Apply.");
-    r.valid = refresh (r, routing); return r;
+    if (! settings.useLegacyDesignConditioning) appendWarning (r, juce::String::fromUTF8 ("메인과 SUB에 공통 평활 대역을 사용하고 저역 피크를 세밀하게 줄였습니다."));
+    appendWarning (r, juce::String::fromUTF8 ("크로스오버 지연과 극성을 유지합니다. 적용 전 합산 응답을 확인하세요."));
+    r.valid = refresh (r, routing, true); return r;
 }
 } // namespace xtc::measurements

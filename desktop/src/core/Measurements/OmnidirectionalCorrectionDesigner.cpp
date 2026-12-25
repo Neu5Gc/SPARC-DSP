@@ -1627,7 +1627,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
 
     if (path.acousticTiming.status == AcousticTimingStatus::referenceAligned)
     {
-        error = "Reference-aligned LFE correction requires the full retained impulse; direct arrival is unknown.";
+        error = juce::String::fromUTF8 ("직접음 시점을 모르는 SUB는 전체 응답이 필요합니다. IR 창을 끄세요.");
         preparedImpulse.clear();
         return false;
     }
@@ -1635,7 +1635,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
     auto irStart = ImpulseIrStartEstimate {};
     if (path.impulseWindow.referenceMode == ImpulseReferenceMode::irStart)
     {
-        irStart = findRewStyleIrStart (path.impulseSamples, directPeak);
+        irStart = findRewStyleIrStart (path.impulseSamples, directPeak, path.sampleRate);
         if (! irStart.reliable)
         {
             error = irStart.warning.isNotEmpty()
@@ -1653,7 +1653,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
         (int) path.impulseSamples.size(), path.sampleRate, settings);
     if (! window.isEnabled() || window.weights.size() != preparedImpulse.size())
     {
-        error = "The impulse window is invalid for the selected measurement.";
+        error = juce::String::fromUTF8 ("IR 창의 기준과 길이를 확인하세요.");
         preparedImpulse.clear();
         return false;
     }

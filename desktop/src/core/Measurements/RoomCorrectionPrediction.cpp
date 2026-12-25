@@ -1,6 +1,7 @@
 #include "Measurements/RoomCorrectionPrediction.h"
 #include "Measurements/RoomCorrectionStages.h"
 #include "Routing/CorrectionEq.h"
+#include "Spatialization/Scene.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,7 +18,6 @@ using Complex = std::complex<float>;
 using Cancel = std::function<bool()>;
 constexpr size_t maximumSamples = 1U << 20;
 constexpr size_t maximumPeqTail = 480000;
-constexpr int acousticSincRadius = 128;
 constexpr double fs = 48000.0;
 bool stopped (const Cancel& cancel) { return cancel && cancel(); }
 bool finite (const std::vector<float>& signal)
@@ -118,7 +118,7 @@ std::vector<float> outputDsp (const std::vector<float>& raw, const ChannelDspCon
         quietBlocks = quiet ? quietBlocks + 1 : 0;
         if (quietBlocks >= 2) return result;
     }
-    error = "Output PEQ still rings after the bounded tail allowance; prediction was rejected rather than truncated.";
+    error = juce::String::fromUTF8 ("출력 PEQ의 울림이 너무 길어 예측할 수 없습니다. PEQ의 Q를 낮추세요.");
     return {};
 }
 
@@ -158,6 +158,100 @@ bool write32 (juce::OutputStream& stream, uint32_t n)
 { const uint8_t b[] { (uint8_t) n, (uint8_t) (n >> 8), (uint8_t) (n >> 16), (uint8_t) (n >> 24) }; return stream.write (b, 4); }
 }
 
+double RoomCorrectionFeed::frontAverage() const noexcept
+{
+    const auto mask = outputSourceInputMask (source);
+    return .5 * ((mask & 1U ? 1 : 0) + (mask & 2U ? 1 : 0)) * bassGain;
+}
+
+RoomCorrectionFeeds resolveRoomCorrectionFeeds (const RoutingState& routing, const RoomCorrectionFeedSettings& settings)
+{
+    using Mode = RoomCorrectionFeedSettings::Mode;
+    RoomCorrectionFeeds result;
+    const auto& outputs = routing.outputChannels;
+    result.outputs.resize (outputs.size());
+    bool assignedFront = false, explicitFront = false;
+    double norm = 0;
+    for (const auto& o : outputs)
+    {
+        if (o.role == OutputRole::speaker && (o.speakerPosition == "FL" || o.speakerPosition == "FR"))
+        {
+            assignedFront = true;
+            explicitFront |= o.source != OutputSourceSelect::off;
+        }
+        if (o.role == OutputRole::lfe || (o.role == OutputRole::speaker && o.endpoint.bassSupport))
+            norm += o.endpoint.bassWeight * o.endpoint.bassWeight;
+    }
+    norm = std::sqrt (norm);
+    const bool scene = settings.mode == Mode::automatic ? assignedFront && ! explicitFront
+                                                        : settings.mode != Mode::legacy;
+    const bool redirect = scene && settings.mode != Mode::bypass && settings.redirectBass && norm > 0;
+    const auto lanes = spatial::pcmScene (maximumProcessorInputChannels, settings.sideFirst);
+    unsigned redirected = 0;
+    for (size_t i = 0; i < outputs.size(); ++i)
+    {
+        const auto& o = outputs[i];
+        auto& feed = result.outputs[i];
+        feed.source = o.source;
+        if (o.role != OutputRole::speaker) continue;
+        if (o.source == OutputSourceSelect::off && (settings.mode != Mode::legacy
+            || o.speakerPosition == "FL" || o.speakerPosition == "FR"))
+            for (const auto& lane : lanes)
+                if (lane.id == o.speakerPosition && lane.kind != spatial::SceneSourceKind::lfe)
+                    feed.source = outputSourceForInputChannel (lane.input);
+        if (redirect && (o.endpoint.redirectBass || o.endpoint.bassSupport))
+            redirected |= outputSourceInputMask (feed.source);
+    }
+    if (settings.mode == Mode::stereo) redirected &= 3U;
+    for (size_t i = 0; i < outputs.size(); ++i)
+    {
+        const auto& o = outputs[i];
+        if (o.role != OutputRole::lfe) continue;
+        auto& feed = result.outputs[i];
+        const auto label = o.speakerPosition.isNotEmpty() ? o.speakerPosition
+            : juce::String::fromUTF8 ("출력 ") + juce::String ((int) i + 1);
+        if (settings.mode == Mode::bypass)
+        {
+            result.error = label + juce::String::fromUTF8 ("은 LFE 전용입니다. 공간 우회를 끄고 스피커 저역 전달을 켜세요.");
+            break;
+        }
+        if (scene && o.endpoint.direct == 0 && o.endpoint.early == 0 && o.endpoint.late == 0)
+        {
+            result.error = label + juce::String::fromUTF8 ("의 출력 성분이 모두 0입니다. 장면 믹스에서 직접음이나 반사음의 레벨을 올리세요.");
+            break;
+        }
+        // A new Scene layout stores the discrete LFE selector separately from redirected bass.
+        if (scene && (o.source == outputSourceForInputChannel (3) || o.source == OutputSourceSelect::off))
+        {
+            feed.bassGain = norm > 0 ? o.endpoint.bassWeight / norm : 0;
+            if (settings.mode == Mode::stereo) feed.bassGain *= .5;
+            feed.lfeGain = feed.bassGain * o.endpoint.lfe;
+            if (feed.bassGain > 0)
+                for (int bus = 0; bus < maximumProcessorInputChannels; ++bus)
+                    if ((redirected & (1U << bus)) != 0)
+                        feed.source = setOutputSourceProgramBusAssignment (feed.source, bus, true);
+        }
+        if (feed.frontAverage() <= 0 || ! std::isfinite (feed.bassGain))
+        {
+            result.error = label + (scene
+                ? juce::String::fromUTF8 ("에 좌우 저역이 없습니다. 스피커 저역 전달, FL·FR 저역 재분배와 SUB 가중치를 확인하세요.")
+                : juce::String::fromUTF8 ("에 좌우 저역이 없습니다. 이 출력에 L 또는 R을 연결하세요."));
+            break;
+        }
+    }
+    return result;
+}
+
+std::vector<float> delayAcousticFraction (const std::vector<float>& signal, double fraction,
+    const std::function<bool()>& cancel, juce::String& error)
+{
+    if (! std::isfinite (fraction) || fraction < 0 || fraction >= 1)
+    { error = juce::String::fromUTF8 ("측정 시간 기준을 다시 확인하세요."); return {}; }
+    const auto kernel = acousticFraction (fraction, error);
+    if (kernel.empty()) return {};
+    return convolve (signal, kernel, cancel, error);
+}
+
 RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionStageResult& stage,
     const RoutingState& routing, const std::function<bool()>& cancel)
 {
@@ -166,6 +260,8 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
     { result.valid = false; result.error = message; result.channels.clear(); result.outputs.clear(); result.frequenciesHz.clear(); return result; };
     if (! stage.valid || stage.outputs.empty() || stage.outputs.size() > 16 || routing.outputChannels.size() > 16)
         return fail ("A valid bounded correction stage and output snapshot are required.");
+    const auto feeds = resolveRoomCorrectionFeeds (routing, stage.feedSettings);
+    if (feeds.error.isNotEmpty()) return fail (feeds.error);
     std::vector<OutputPrediction> rendered;
     std::array<bool, 16> seen {};
     unsigned activeInputs = 0; int reference = -1;
@@ -178,7 +274,8 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
             || seen[(size_t) output.outputIndex]) return fail ("Prediction has duplicate or missing output bindings.");
         seen[(size_t) output.outputIndex] = true;
         const auto& config = routing.outputChannels[(size_t) output.outputIndex];
-        if (config.source == OutputSourceSelect::off || config.role == OutputRole::tr || config.role == OutputRole::none) continue;
+        const auto source = feeds.outputs[(size_t) output.outputIndex].source;
+        if (source == OutputSourceSelect::off || config.role == OutputRole::tr || config.role == OutputRole::none) continue;
         if (config.role != OutputRole::speaker && config.role != OutputRole::lfe)
             return fail ("Acoustic prediction supports measured Speaker and LFE outputs only.");
         const auto& path = output.measurement;
@@ -187,8 +284,8 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
             || path.outputRole != config.role || path.impulseSamples.empty() || path.impulseSamples.size() > 262144
             || fir.empty() || fir.size() > 65536 || ! finite (path.impulseSamples) || ! finite (fir))
             return fail ("Prediction requires finite raw 48 kHz IRs and complete composed FIRs matching each output role.");
-        if (! isValidOutputSource (config.source)) return fail ("Prediction output source is invalid.");
-        const auto mask = outputSourceInputMask (config.source);
+        if (! isValidOutputSource (source)) return fail ("Prediction output source is invalid.");
+        const auto mask = outputSourceInputMask (source);
         if (mask == 0 || (mask & ~0xffffU)) return fail ("Prediction output source exceeds the post-bus channel capacity.");
         if (! isUsableAcousticTiming (path.acousticTiming) || path.acousticTiming.referenceOutputIndex < 0
             || (reference >= 0 && reference != path.acousticTiming.referenceOutputIndex))
@@ -220,9 +317,7 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
         if (std::abs (shift - std::round (shift)) < 1.e-9) shift = std::round (shift);
         else
         {
-            const auto kernel = acousticFraction (shift - std::floor (shift), error);
-            if (kernel.empty()) return fail (error);
-            signal = convolve (signal, kernel, cancel, error);
+            signal = delayAcousticFraction (signal, shift - std::floor (shift), cancel, error);
             if (signal.empty()) return fail (error);
             guard = acousticSincRadius;
         }
@@ -231,7 +326,7 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
             : "Output " + juce::String (output.outputIndex + 1), mask, shift, guard, std::move (signal) });
     }
     for (size_t i = 0; i < routing.outputChannels.size(); ++i)
-        if (! seen[i] && routing.outputChannels[i].source != OutputSourceSelect::off
+        if (! seen[i] && feeds.outputs[i].source != OutputSourceSelect::off
             && (routing.outputChannels[i].role == OutputRole::speaker || routing.outputChannels[i].role == OutputRole::lfe))
             return fail ("An active Speaker/LFE route has no measured response in the correction stage.");
     if (rendered.empty()) return fail ("No active measured Speaker/LFE output is routed to a post-bus input.");
@@ -254,11 +349,13 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
             for (const auto& output : rendered)
                 if (output.mask & (1U << input))
                 {
+                    const auto& feed = feeds.outputs[(size_t) output.index];
+                    const auto gain = (float) (input == 3 ? feed.lfeGain : feed.bassGain);
                     const auto offset = (size_t) (std::floor (output.shift) + result.timeOriginSamples - output.sincGuard);
                     for (size_t i = 0; i < output.samples.size(); ++i)
                     {
                         if ((i & 4095U) == 0 && stopped (cancel)) return fail ("Prediction cancelled.");
-                        channel.impulse[i + offset] += output.samples[i];
+                        channel.impulse[i + offset] += output.samples[i] * gain;
                     }
                 }
             if (! finite (channel.impulse)) return fail ("Summed prediction became nonfinite.");

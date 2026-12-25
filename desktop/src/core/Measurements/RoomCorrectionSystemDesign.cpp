@@ -22,9 +22,34 @@ std::complex<double> sample (const RoomCorrectionSystemResponse& r, double f)
 }
 struct Score { double value = 0.0, rms = 0.0, cancel = 0.0, robust = 0.0, delay = 0.0; bool inverted = false; };
 }
+juce::String roomCorrectionSweepReview (const std::vector<const MeasurementPath*>& paths, bool* mismatch)
+{
+    bool different = false, unknown = false;
+    const MeasurementPath* known = nullptr;
+    for (const auto* p : paths)
+    {
+        const auto& first = *paths.front();
+        different |= p->sampleRate != first.sampleRate || p->physicalMicChannel != first.physicalMicChannel
+            || ! responseCalibrationMatches (first.responseCalibrationIdentity, p->responseCalibrationIdentity);
+        if (! p->sweepRangeHz) { unknown = true; continue; }
+        if (known == nullptr) known = p;
+        different |= ! BrirMeasurementProcessor::haveComparableSweepLevels (*known, *p);
+    }
+    // Captures without a range come from versions that scaled the sweep by another reference level.
+    const bool mixedLevels = known != nullptr && unknown;
+    if (mismatch) *mismatch = different || mixedLevels;
+    if (mixedLevels)
+        return juce::String::fromUTF8 ("이전 버전에서 측정한 출력은 레벨 기준이 달라 새 측정과 비교할 수 없습니다. 모든 출력을 같은 스윕 대역·마이크·게인·보정으로 다시 측정하세요.");
+    if (different)
+        return juce::String::fromUTF8 ("스윕 대역이나 입력 조건이 서로 다릅니다. 같은 대역·마이크·게인·보정으로 다시 측정하세요.");
+    if (unknown)
+        return juce::String::fromUTF8 ("스윕 대역 기록이 없는 측정이 있습니다. 모두 같은 대역·마이크·게인으로 측정했는지 확인하세요.");
+    return {};
+}
+
 RoomCorrectionSystemResponse makeRoomCorrectionSystemResponse (
     const MeasurementPath& path, const CorrectionDesignResult& design,
-    OutputSourceSelect source, double delay, double gainDb)
+    OutputSourceSelect source, double delay, double gainDb, bool modelMixDelay)
 {
     RoomCorrectionSystemResponse r;
     r.outputIndex = path.routingOutputIndex;
@@ -39,21 +64,28 @@ RoomCorrectionSystemResponse makeRoomCorrectionSystemResponse (
         || design.frequenciesHz.size() != design.filterComplex.size()) return r;
     r.frequenciesHz = design.frequenciesHz;
     r.correctedComplex.reserve (r.frequenciesHz.size());
+    // Acoustic registration is a time origin. Only the Mix delay uses linear interpolation.
+    const auto samples = (float) std::clamp (delay * path.sampleRate / 1000.0, 0.0, 47999.0);
+    const auto whole = std::floor (samples);
+    const double fraction = modelMixDelay ? samples - whole : 0.0;
+    const double ms = modelMixDelay ? 1000.0 * whole / path.sampleRate : delay;
     const auto seconds = path.acousticTiming.status == AcousticTimingStatus::referenceAligned
-        ? delay * 0.001 - path.acousticTiming.referenceOriginSample / path.sampleRate
-        : (path.acousticTiming.relativeDelayMs + delay) * 0.001
+        ? ms * 0.001 - path.acousticTiming.referenceOriginSample / path.sampleRate
+        : (path.acousticTiming.relativeDelayMs + ms) * 0.001
             - path.validatedDirectPeakSample / path.sampleRate;
     for (size_t i = 0; i < r.frequenciesHz.size(); ++i)
+    {
         r.correctedComplex.push_back (design.measuredComplex[i] * design.filterComplex[i] * std::pow (10.0, gainDb / 20.0)
             * std::polar (1.0, -twoPi * r.frequenciesHz[i] * seconds));
+        if (fraction > 0)
+            r.correctedComplex.back() *= (1.0 - fraction) + std::polar (fraction, -twoPi * r.frequenciesHz[i] / path.sampleRate);
+    }
     return r;
 }
 
-double roomCorrectionHeadroomGainDb (const CorrectionDesignResult& design,
-    const ChannelDspConfig& output, double maximumBoostDb)
+double roomCorrectionPeakDb (const CorrectionDesignResult& design, const ChannelDspConfig& output)
 {
     if (! design.valid || ! std::isfinite (design.sampleRate) || design.sampleRate <= 0.0
-        || ! std::isfinite (maximumBoostDb) || maximumBoostDb < 0.0
         || design.frequenciesHz.empty() || design.frequenciesHz.size() != design.filterComplex.size())
         return std::numeric_limits<double>::quiet_NaN();
     std::vector<juce::dsp::IIR::Coefficients<float>::Ptr> coefficients;
@@ -74,7 +106,42 @@ double roomCorrectionHeadroomGainDb (const CorrectionDesignResult& design,
         if (! std::isfinite (magnitude)) return std::numeric_limits<double>::quiet_NaN();
         peakDb = std::max (peakDb, db (magnitude));
     }
-    return covered ? std::min (0.0, maximumBoostDb - peakDb) : std::numeric_limits<double>::quiet_NaN();
+    if (! covered) return std::numeric_limits<double>::quiet_NaN();
+    if (design.impulseResponse.empty()) return peakDb;
+    const auto high = std::min (20000.0, design.sampleRate * .5);
+    const auto inspect = [&] (double hz)
+    {
+        const auto z = std::polar (1.0, -twoPi * hz / design.sampleRate);
+        std::complex<double> h {};
+        for (auto it = design.impulseResponse.rbegin(); it != design.impulseResponse.rend(); ++it)
+            h = h * z + (double) *it;
+        auto magnitude = std::abs (h);
+        for (const auto& c : coefficients) magnitude *= c->getMagnitudeForFrequency (hz, design.sampleRate);
+        return std::isfinite (magnitude) ? db (magnitude) : std::numeric_limits<double>::quiet_NaN();
+    };
+    for (const auto f : { 20., high })
+    {
+        const auto value = inspect (f);
+        if (! std::isfinite (value)) return value;
+        peakDb = std::max (peakDb, value);
+    }
+    for (const auto& band : output.peqBands)
+        if (band.enabled && band.frequencyHz >= 20 && band.frequencyHz <= high)
+        {
+            const auto value = inspect (band.frequencyHz);
+            if (! std::isfinite (value)) return value;
+            peakDb = std::max (peakDb, value);
+        }
+    return peakDb;
+}
+
+double roomCorrectionHeadroomGainDb (const CorrectionDesignResult& design,
+    const ChannelDspConfig& output, double maximumBoostDb)
+{
+    if (! std::isfinite (maximumBoostDb) || maximumBoostDb < 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const auto peak = roomCorrectionPeakDb (design, output);
+    return std::isfinite (peak) ? std::min (0.0, maximumBoostDb - peak) : peak;
 }
 
 RoomCorrectionSystemAlignment alignRoomCorrectionSystem (
@@ -213,9 +280,9 @@ RoomCorrectionSystemAlignment alignRoomCorrectionSystem (
     result.robustnessErrorDb = best.robust;
     result.score = best.value;
     result.atSearchBoundary = std::abs (best.delay) >= range - settings.coarseStepMs;
-    if (result.atSearchBoundary) result.warning = "Best delay reaches the search boundary; extend the range and review.";
-    if (best.cancel > 3.0) result.warning += " Significant unsmoothed side cancellation remains.";
-    if (std::abs (best.robust - best.rms) > 1.0) result.warning += " Result is sensitive to smoothing or frequency grid.";
+    if (result.atSearchBoundary) result.warning = juce::String::fromUTF8 ("최적 지연이 탐색 한계에 닿았습니다. 범위를 넓혀 확인하세요.");
+    if (best.cancel > 3.0) result.warning += juce::String::fromUTF8 (" 좌우 채널의 상쇄를 확인하세요.");
+    if (std::abs (best.robust - best.rms) > 1.0) result.warning += juce::String::fromUTF8 (" 평활화나 주파수 간격에 따라 결과가 달라집니다.");
     for (size_t i = 0; i < count; ++i)
     {
         const auto m = (left[i] + right[i]) * 0.5;

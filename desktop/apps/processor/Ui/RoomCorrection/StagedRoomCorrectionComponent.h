@@ -4,6 +4,7 @@
 #include "Measurements/RoomCorrectionStages.h"
 #include "Ui/Common/MeasurementResultPlotComponent.h"
 #include "HardwareOutputProcessingComponent.h"
+#include "RoomCorrectionContext.h"
 #include <atomic>
 
 namespace xtc {
@@ -34,9 +35,13 @@ public:
     void apply();
     void choosePredictionExport();
     bool isPredictionCurrent() const;
+    bool applying() const { return feedback.pending(); }
     void useDelays(RoomCorrectionStage);
+    void observe() { changeListenerCallback(nullptr); }
     bool isCurrent(RoomCorrectionStage) const;
     int subCount() const;
+    /** The current outputs with the gains an installation would write: a cut made by an earlier set is undone. */
+    RoutingState plannedRouting() const;
     std::shared_ptr<const measurements::RoomCorrectionStageResult> result(RoomCorrectionStage) const;
     std::function<void(RoomCorrectionStage)> onStageGenerated;
 private:
@@ -46,8 +51,12 @@ private:
     void finish(std::uint64_t, std::uint64_t, juce::String, juce::String, RoomCorrectionStage,
                 measurements::RoomCorrectionStageResult, std::shared_ptr<const measurements::RoomCorrectionStageResult>);
     void refreshPrediction();
+    void releaseCutsOfRemovedFilters();
+    void followOutputGains();
     void saveRecipe();
+    bool stampMatches(const juce::String& saved) const;
     void loadRecipe();
+    void restoreReadiness();
     void publish();
     std::unique_ptr<juce::FileChooser> predictionChooser;
     AppStateStore& store;
@@ -55,8 +64,12 @@ private:
     std::shared_ptr<std::atomic<std::uint64_t>> generation = std::make_shared<std::atomic<std::uint64_t>>(0);
     std::uint64_t contextRevision = 0, replacementGeneration = 0, observedChangeRevision = 0;
     measurements::MicrophoneCalibrationState calibration;
-    std::vector<double> displayedDelays;
-    juce::String subSignature, crossoverSignature, correctionSignature, lastRoutingSignature;
+    std::vector<double> displayedDelays, predictedDelays;
+    bool awaitingTarget = false;
+    float lastCrossoverLevelDb = -30; // Level before an edit, to see whether the correction target was equal to it.
+    room_ui::ApplyFeedback feedback;
+    juce::String subSignature, crossoverSignature, correctionSignature, lastRoutingSignature, lastSignatureWithoutGain;
+    std::vector<bool> filteredOutputs; // Outputs that had a correction FIR at the last observation.
     JUCE_DECLARE_WEAK_REFERENCEABLE(RoomCorrectionStageSession)
 };
 
