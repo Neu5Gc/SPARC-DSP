@@ -73,7 +73,8 @@ public:
     void reset();
     // Control path with primary producer paused. Reprimes against the next
     // timestamped source block; it never replays a previous clock generation.
-    void setCommonPresentationFrames (int frames, std::uint64_t expectedTimingRevision);
+    void setCommonPresentationFrames (int frames, std::uint64_t expectedTimingRevision,
+                                      bool resetPrimaryHistory = true);
     struct TimingSnapshot { int block, latency; std::uint64_t revision; };
     TimingSnapshot getTimingSnapshot(); // control path; coherent across device restart
     int getNegotiatedBlockSize() const noexcept { return deviceBlockSize.load(); }
@@ -145,6 +146,7 @@ private:
     int ringCapacityFrames = 0;
     std::uint64_t ringMask = 0;
     std::atomic<bool> enabled { false };
+    std::atomic<bool> changingTiming { false };
     std::atomic<bool> running { false };
     std::atomic<bool> virtualAvrEndpoint { false };
     std::atomic<double> primarySampleRate { 0.0 };
