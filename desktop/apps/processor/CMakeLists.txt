@@ -155,21 +155,37 @@ set(SPARC_PROCESSOR_SOURCES
     Ui/MainWindow/ProcessorWindow.h
 )
 
+set(SPARC_APPLE_APP_ARGS)
+if (APPLE)
+    # The hardened runtime is required for notarization. Without these two entitlements macOS then
+    # refuses the microphone without asking, and plug-ins signed by other vendors cannot be loaded.
+    set(SPARC_APPLE_APP_ARGS
+        ICON_BIG "${CMAKE_SOURCE_DIR}/branding/sparc-dsp-mac.png"
+        HARDENED_RUNTIME_ENABLED TRUE
+        HARDENED_RUNTIME_OPTIONS
+            com.apple.security.device.audio-input
+            com.apple.security.cs.disable-library-validation)
+endif()
+
 juce_add_gui_app(SPARCDSP
     VERSION ${PROJECT_VERSION}
     PRODUCT_NAME "SPARC DSP"
     COMPANY_NAME "SPARC DSP"
     BUNDLE_ID "com.sparcdsp.app"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "SPARC DSP uses audio input for playback routing and acoustic measurements."
-    PLIST_TO_MERGE [[
+    MICROPHONE_PERMISSION_TEXT "물리 입력 재생과 스피커·귀 측정에 마이크 입력을 사용합니다."
+    PLIST_TO_MERGE "
         <plist>
             <dict>
+                <key>LSMinimumSystemVersion</key>
+                <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+                <key>CFBundleDevelopmentRegion</key>
+                <string>ko</string>
                 <key>NSAudioCaptureUsageDescription</key>
-                <string>SPARC DSP captures system audio via Core Audio Process Tap to apply spatial processing without capturing its own output.</string>
+                <string>다른 앱의 재생음을 받아 공간 음향과 보정을 적용합니다. SPARC DSP가 내보내는 소리는 받지 않습니다.</string>
             </dict>
-        </plist>
-    ]]
+        </plist>"
+    ${SPARC_APPLE_APP_ARGS}
 )
 
 if (WIN32)

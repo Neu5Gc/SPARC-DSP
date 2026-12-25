@@ -96,6 +96,8 @@ def schema():
                 spec.update(kind='enum', choices=bounds[0])
             elif bounds:
                 spec.update(minimum=bounds[0], maximum=bounds[1])
+            if key == 'iir_max_decay_ms':
+                spec['active_when'] = dict(backend='iir', iir_pole_strategy='adaptive')
             if key in ('reference_delay_ms', 'new_runtime_latency_ms', 'max_additional_delay_ms'):
                 spec['display_scale'] = 48
                 spec['label'] = label.replace('(ms)', '(48 kHz samples)')
@@ -204,6 +206,8 @@ def run(request_path):
         # Display curves are decimated; acceptance above uses complete existing grids.
         nfft = model['nfft']
         bins = np.unique(np.clip(np.rint(np.geomspace(12, 22000, min(256, max(32, 40000//(len(dataset.positions)*len(dataset.inputs)))))*nfft/48000).astype(int), 0, nfft//2))
+        bins *= report['evaluation_fft_size']//nfft
+        nfft = report['evaluation_fft_size']
         f = bins*48000/nfft
         h = np.fft.rfft(dataset.impulses, nfft, axis=2)[:, :, bins].transpose(0, 2, 1)
         g = matrix_response(model, bins, nfft)
@@ -227,6 +231,9 @@ def run(request_path):
                        phase_rms_deg=report.get('worst_position_phase_rms_deg'),
                        maximum_row_gain_db=report['maximum_coherent_row_gain_db'],
                        added_delay_ms=report['additional_reference_delay_ms'],
+                       reserved_delay_ms=report['reserved_delay_ms'],
+                       processing_latency_samples=report['processing_latency_samples'],
+                       iir_decay_limit_active=report['iir_decay_limit_active'],
                        curves=curves, late_energy=report.get('late_energy', []),
                        selected_solver=stats.get('selected_solver','linear constrained ADMM'),
                        source_acoustic_refinement=stats.get('source_acoustic_refinement'),

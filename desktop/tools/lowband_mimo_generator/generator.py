@@ -546,9 +546,14 @@ def evaluate(dataset, model, stats):
     qualified = s.design_domain == 'physical' and dataset.timing_qualified and len(dataset.train) >= 3 and has_holdout
     from .objectives import evaluate_objective
     objective_report = evaluate_objective(dataset, model)
+    partitioned = s.backend == 'fir' and s.design_domain == 'physical' and np.any(model['fir'][:, :, 1:])
+    buffer = 256 if partitioned else 0
     result = {"format": "sparc-offline-mimo-v1", "backend": s.backend, "source": dataset.sources,
               "settings": asdict(s), "positions": seats, "warnings": dataset.warnings,
-              "solver": stats, "additional_reference_delay_ms": s.reference_delay_ms+s.new_runtime_latency_ms,
+              "solver": stats, "additional_reference_delay_ms": (model['reference_delay_samples']+buffer)*1000/sr,
+              "reserved_delay_ms": s.reference_delay_ms+s.new_runtime_latency_ms,
+              "processing_latency_samples": buffer, "evaluation_fft_size": nfft,
+              "iir_decay_limit_active": s.backend == 'iir' and s.iir_pole_strategy == 'adaptive',
               "evaluation_band_hz": [s.correction_low_hz, .65*s.support_high_hz],
               "target_level_db": model["target_level_db"], "worst_position_magnitude_rms_db": worst_mag,
               "worst_position_phase_rms_deg": worst_phase, "worst_position_worsening_db": worst_worsening,

@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-**SPARC DSP는 영화와 공연 실황, 음악, 게임의 공간감을 조절하고 내 방과 스피커를 측정해 소리를 보정하는 Windows 앱입니다.** 헤드폰으로 콘서트를 들을 때 가상 스피커를 무대처럼 펼쳐 보세요. 영화의 대사와 주변 소리가 어느 방향에서 들리는지 같은 장면을 일반 재생과 공간 재생으로 바꿔 가며 비교할 수 있습니다.
+**SPARC DSP는 영화와 공연 실황, 음악, 게임의 공간감을 조절하고 내 방과 스피커를 측정해 소리를 보정하는 Windows·macOS 앱입니다.** 헤드폰으로 콘서트를 들을 때 가상 스피커를 무대처럼 펼쳐 보세요. 영화의 대사와 주변 소리가 어느 방향에서 들리는지 같은 장면을 일반 재생과 공간 재생으로 바꿔 가며 비교할 수 있습니다.
 
 [**Windows x64 다운로드**](https://github.com/Neu5Gc/SPARC-DSP/releases) · [처음 소리 내기](docs/first-playback.ko.md) · [English](#english-quick-start)
 
@@ -16,7 +16,7 @@
 | 설치해서 사용하기 | `SPARC-DSP-Setup-x64.exe` | 현재 Windows 계정에 설치합니다. 웹캠 트래커는 나중에 설정에서 추가할 수 있습니다. |
 | 설치 없이 사용하기 | `SPARC-DSP-Windows-x64.zip` | 새 폴더에 전부 풀고 **SPARC DSP.exe**를 실행합니다. |
 
-**Code → Download ZIP**은 개발용 소스입니다. 예전 ZIP 사용자는 새 파일을 따로 받으세요. 이후에는 **장치 설정 → 장치·환경 설정 → 업데이트 확인**에서 새 버전을 확인할 수 있습니다. [설치·업데이트·제거 안내](desktop/installer/README.md)
+**Code → Download ZIP**은 개발용 소스입니다. 예전 ZIP 사용자는 새 파일을 따로 받으세요. 이후 Windows에서는 **장치 설정 → 장치·환경 설정 → 업데이트 확인**에서 새 버전을 확인할 수 있습니다. [설치·업데이트·제거 안내](desktop/installer/README.md)
 
 ## 처음 듣는다면
 
@@ -49,7 +49,7 @@
 
 일반 Windows 오디오 재생에는 가상 AVR이 필요 없습니다. **MAT 2.1은 실험 기능**입니다. 호환 [SPARC Virtual AVR](desktop/driver/README.md)이 이미 동작하는 PC에서 입력을 선택하고 **재생 → 재생 환경·출력 배정 → MAT 2.1 실험**을 켭니다. 고정 7.1.4 채널과 최대 20개 동적 슬롯을 처리합니다. 실제 게임에서의 객체 위치와 음질은 검증 중입니다. [시험 범위](docs/development/mat21.ko.md)
 
-Windows 설치기에서 **가상 AVR 시험 드라이버 파일 포함**을 선택하면 [전용 시험 PC용 파일과 안내](desktop/driver/TESTING.ko.md)를 앱 옆에 풉니다. 기본값은 꺼짐입니다. 장치 등록과 일반 계정용 SPARCAVRAccess 서비스 설치는 별도입니다. 휴대용 ZIP에는 시험 파일이 없습니다. ASIO와 FDRP는 지원하지 않습니다. [macOS 이식](https://github.com/Neu5Gc/SPARC-DSP/pull/18)은 진행 중입니다.
+Windows 설치기에서 **가상 AVR 시험 드라이버 파일 포함**을 선택하면 [전용 시험 PC용 파일과 안내](desktop/driver/TESTING.ko.md)를 앱 옆에 풉니다. 기본값은 꺼짐입니다. 장치 등록과 일반 계정용 SPARCAVRAccess 서비스 설치는 별도입니다. 휴대용 ZIP에는 시험 파일이 없습니다. ASIO와 FDRP는 지원하지 않습니다. macOS 14.2 이상의 Apple silicon Mac에서도 [직접 빌드해](desktop/README.md#macos) 시스템 재생음 처리와 측정을 쓸 수 있습니다. 가상 AVR, MAT 2.1과 웹캠 추적은 Windows 전용이며 내려받을 Mac 파일은 아직 없습니다.
 
 [앱 빌드 및 검증](desktop/README.md) · [출시 절차](docs/development/desktop-release.ko.md) · [기여 안내](CONTRIBUTING.md) · [라이선스](#라이선스)
 
@@ -80,7 +80,7 @@ C++20으로 만든 두 명령줄 도구를 사용합니다. 두 도구 모두 �
 
 [각도별 BRIR 준비](docs/measured-yaw.ko.md)에서 측정 폴더를 가상공간용 WAV와 전면 스피커 쌍의 4채널 응답으로 나누는 방법을 확인할 수 있습니다. 전면 응답을 앱의 XTC 설계 입력으로 쓰고, 내보낸 필터 WAV를 오프라인 도구에 넣을 수 있습니다.
 
-64비트 Windows 또는 Linux에서 CMake 3.20 이상과 C++20 컴파일러를 준비합니다. 예제는 리틀 엔디언 환경을 사용합니다. 소스와 측정 파일을 내려받은 뒤 저장소 루트에서 실행하세요. 빌드 도중 네트워크를 사용하지 않습니다.
+64비트 Windows, Linux 또는 macOS에서 CMake 3.20 이상과 C++20 컴파일러를 준비합니다. 예제는 리틀 엔디언 환경을 사용합니다. macOS는 26 이상이 필요합니다. 소스와 측정 파일을 내려받은 뒤 저장소 루트에서 실행하세요. 빌드 도중 네트워크를 사용하지 않습니다.
 
 ### Windows
 
@@ -94,9 +94,9 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\sparc_decay.exe | Set-Content -Encoding ascii decay.csv
 ```
 
-### Linux
+### Linux와 macOS
 
-GCC와 Ninja를 사용한 예시입니다.
+GCC 또는 Clang과 Ninja를 사용한 예시입니다.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
