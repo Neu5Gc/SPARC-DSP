@@ -4,6 +4,7 @@
 #include "UxLabKorean.h"
 #include <map>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <juce_cryptography/juce_cryptography.h>
@@ -13,7 +14,13 @@ namespace xtc
 namespace
 {
 void put(juce::var& v,const juce::String& key,const juce::var& x){v.getDynamicObject()->setProperty(juce::Identifier(key),x);}
-juce::String number(double x){return juce::String(x,17).trimCharactersAtEnd("0").trimCharactersAtEnd(".");}
+// The shortest text that reads back as the same value: 0.1, not 0.10000000000000001.
+juce::String number(double x)
+{
+    char text[512];
+    const auto end=std::to_chars(text,text+sizeof(text),x,std::chars_format::fixed);
+    return end.ec==std::errc{}?juce::String(text,(size_t)(end.ptr-text)):juce::String(x);
+}
 juce::String gateLabel(const juce::String& key)
 {
     static const std::map<juce::String,juce::String> labels{{"solver",juce::String::fromUTF8("해법 수렴")},{"realized_drive_grid",juce::String::fromUTF8("구현 계수의 구동 그리드")},
@@ -46,7 +53,7 @@ juce::String fieldDisplay(const juce::String& raw)
         {"Helper path limit (dB)",juce::String::fromUTF8("보조 경로 한도 (dB)")},{"Helper stop-band limit (dB)",juce::String::fromUTF8("보조 경로 저지 대역 한도 (dB)")},
         {"FIR basis count",juce::String::fromUTF8("FIR 기저 개수")},{"FIR basis spacing (samples)",juce::String::fromUTF8("FIR 기저 간격 (샘플)")},
         {"Correction low-pass taps",juce::String::fromUTF8("보정 저역통과 탭 수")},{"Parallel IIR sections",juce::String::fromUTF8("병렬 IIR 섹션 수")},
-        {"IIR pole placement",juce::String::fromUTF8("IIR 극점 배치")},{"Maximum IIR decay (ms)",juce::String::fromUTF8("최대 IIR 감쇠 시간 (ms)")},
+        {"IIR pole placement",juce::String::fromUTF8("IIR 극점 배치")},{"Maximum IIR decay (ms)",juce::String::fromUTF8("적응형 IIR 최대 감쇠 시간 (ms)")},
         {"Include direct-sound EQ",juce::String::fromUTF8("직접음 EQ 포함")},{"Maximum EQ boost (dB)",juce::String::fromUTF8("최대 EQ 부스트 (dB)")},
         {"Maximum EQ cut (dB)",juce::String::fromUTF8("최대 EQ 감쇠 (dB)")},{"Direct EQ lower edge (Hz)",juce::String::fromUTF8("직접음 EQ 하한 (Hz)")},
         {"Direct EQ upper edge (Hz)",juce::String::fromUTF8("직접음 EQ 상한 (Hz)")},{"Direct EQ FIR taps",juce::String::fromUTF8("직접음 EQ FIR 탭 수")},
@@ -80,6 +87,7 @@ juce::String fieldExplanation(const juce::String& key)
     if(key=="weight"||key=="seat_normalize")return juce::String::fromUTF8("목표 함수의 위치별 비중에 대한 설정입니다. 측정 신호의 게인을 바꾸지 않습니다.");
     if(key=="arrival_sample"||key=="direct_end_sample")return juce::String::fromUTF8("공통 64샘플 보호 구간을 포함한 보존 응답 안의 샘플 좌표입니다. 새 지연을 추가하는 설정이 아닙니다.");
     if(key=="backend")return juce::String::fromUTF8("fir: 유한 임펄스 응답 / iir: 무한 임펄스 응답.");
+    if(key=="iir_max_decay_ms")return juce::String::fromUTF8("필터 형식이 iir이고 극점 배치가 adaptive일 때만 사용합니다.");
     if(key=="iir_pole_strategy")return juce::String::fromUTF8("logarithmic: 로그 간격 / adaptive: 적응형 극점 배치.");
     return {};
 }
@@ -162,11 +170,13 @@ public:
     }
     bool matches()const{for(const auto& r:rows)if(r->agrees&&!r->agrees())return false;return true;}
     void flush(){for(auto& r:rows)if(r->agrees&&!r->agrees()&&r->commit)r->commit();}
-    void realization(bool iir)
-    {for(auto& r:rows)if(!r->isTitle)
+    static bool decayLimitUsed(const juce::var& settings)
+    {return settings["backend"].toString()=="iir"&&settings["iir_pole_strategy"].toString()=="adaptive";}
+    void realization(const juce::var& settings)
+    {const bool iir=settings["backend"].toString()=="iir";for(auto& r:rows)if(!r->isTitle)
      {const bool firOnly=r->key.startsWith("fir_")||r->key=="lowpass_taps"||r->key=="direct_fir_taps"||r->key=="reference_delay_ms"||r->key=="new_runtime_latency_ms"||r->key=="helper_extra_ms";
       const bool iirOnly=r->key.startsWith("iir_")||r->key=="direct_iir_sections"||r->key=="direct_peq_refine";
-      const bool enabled=!(firOnly&&iir)&&!(iirOnly&&!iir);r->label.setEnabled(enabled);r->text.setEnabled(enabled);r->choice.setEnabled(enabled);r->toggle.setEnabled(enabled);}}
+      const bool enabled=!(firOnly&&iir)&&!(iirOnly&&!iir)&&(r->key!="iir_max_decay_ms"||decayLimitUsed(settings));r->label.setEnabled(enabled);r->text.setEnabled(enabled);r->choice.setEnabled(enabled);r->toggle.setEnabled(enabled);}}
     int preferredHeight(int outerWidth) const {return layoutRows(outerWidth,false);}
     void resized()override
     {
@@ -398,11 +408,12 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
         {if(key=="backend")
          {const bool iir=settings["backend"].toString()=="iir";for(auto name:{"reference_delay_ms","new_runtime_latency_ms","helper_extra_ms"})
           {double value=0;if(!iir)for(const auto& spec:*schema["fields"].getArray())if(spec["key"].toString()==name)value=(double)spec["default"];put(settings,name,value);}
-          for(auto& row:optionForm->rows)if(row->sync&&(row->key=="reference_delay_ms"||row->key=="new_runtime_latency_ms"||row->key=="helper_extra_ms"))row->sync();optionForm->realization(iir);
+          for(auto& row:optionForm->rows)if(row->sync&&(row->key=="reference_delay_ms"||row->key=="new_runtime_latency_ms"||row->key=="helper_extra_ms"))row->sync();optionForm->realization(settings);
           status.setText(iir?juce::String::fromUTF8("IIR의 명시적 MIMO 지연·버퍼는 0입니다. 시간 설정을 0으로 되돌렸습니다. 오디오 장치 버퍼 설정과는 별개입니다."):juce::String::fromUTF8("FIR 시간 설정을 표준 샘플 예산으로 복원했습니다. 생성 전에 확인하세요."),juce::dontSendNotification);}
+         else if(key=="iir_pole_strategy")optionForm->realization(settings);
          changed();});
     }
-    optionForm->realization(settings["backend"].toString()=="iir");
+    optionForm->realization(settings);
     status.setJustificationType(juce::Justification::topLeft);
     status.setText(error.isEmpty()?juce::String::fromUTF8("측정을 추가하고 시간 기준을 확인한 뒤 생성하세요. 기존 재생은 유지됩니다."):error,juce::dontSendNotification);generateButton.setEnabled(error.isEmpty());apply.setEnabled(false);stop.setEnabled(false);rebuildMeasurements();
     if(error.isEmpty()&&(bool)reference.getProperties()["mimo.automaticSourceReference"])status.setText(juce::String::fromUTF8("머리 중심 디지털 기준을 준비했습니다. 수동 확인 없이 생성해 응답을 검토하세요."),juce::dontSendNotification);
@@ -484,7 +495,12 @@ void MimoDesigner::rebuildMeasurements()
 }
 void MimoDesigner::capture()
 {
-    if(capturing||applying||!captureFactory)return;auto work=captureFactory();if(!work)return;
+    if(capturing||applying||!captureFactory)return;auto work=captureFactory();
+    if(!work)
+    {
+        status.setText(juce::String::fromUTF8("측정을 가져올 수 없습니다. 출력 환경이나 원본이 바뀌었거나 다른 작업이 진행 중입니다. 작업을 마친 뒤 이 편집기를 닫고 다시 여세요."),juce::dontSendNotification);
+        return;
+    }
     job.cancel();stopTimer();capturing=true;beginOperation("Preparing measurement snapshot");startTimerHz(5);captureStop=std::make_shared<std::atomic<bool>>(false);const auto token=captureStop;const auto generation=++captureGeneration;const auto capturedRevision=revision;const auto captureRoot=managedDirectory.getChildFile("measurements");
     add.setEnabled(false);stop.setEnabled(true);apply.setEnabled(false);status.setText(juce::String::fromUTF8("변경되지 않는 전체 응답 측정 스냅샷 읽는 중..."),juce::dontSendNotification);juce::Component::SafePointer<MimoDesigner> safe(this);
     juce::Thread::launch([safe,token,generation,capturedRevision,captureRoot,work=std::move(work)]
@@ -592,8 +608,29 @@ void MimoDesigner::reviewResult(const juce::var& result)
         notes+=juce::String::fromUTF8("소스 전용 · 물리 출력 보정에 설치할 수 없습니다.\n필터 기준 지연  ")
             +juce::String((double)review["settings"]["reference_delay_ms"],2)+" ms\n";
     else
-        notes+=juce::String::fromUTF8("최대 출력 행 게인  ")+juce::String((double)review["maximum_row_gain_db"],2)
-            +juce::String::fromUTF8(" dB\n추가 지연  ")+juce::String((double)review["added_delay_ms"],2)+" ms\n";
+    {
+        notes+=juce::String::fromUTF8("최대 출력 행 게인  ")+juce::String((double)review["maximum_row_gain_db"],2)+" dB\n";
+        const auto added=juce::String((double)review["added_delay_ms"],2)+" ms\n";
+        if(!review.hasProperty("reserved_delay_ms")||!review.hasProperty("processing_latency_samples"))
+            // Reviews saved before these keys existed stored the reservation only.
+            notes+=juce::String::fromUTF8("예약한 지연  ")+added;
+        else
+        {
+            const int needed=(int)review["processing_latency_samples"];
+            const int budget=juce::roundToInt((double)review["settings"]["new_runtime_latency_ms"]*48);
+            notes+=juce::String::fromUTF8("추가 지연 (예상)  ")+added
+                +juce::String::fromUTF8("예약한 한도  ")+juce::String((double)review["reserved_delay_ms"],2)+" ms\n"
+                +juce::String::fromUTF8("처리 버퍼  ")+juce::String(needed)+juce::String::fromUTF8("샘플 (48 kHz)\n");
+            if(needed>budget)
+                blockers+=juce::String::fromUTF8("필요한 처리 버퍼 ")+juce::String(needed)+juce::String::fromUTF8("샘플이 처리 버퍼 한도보다 큽니다 (한도 ")
+                    +juce::String(budget)+juce::String::fromUTF8("샘플). ‘새 처리 버퍼 한도’를 ")+juce::String(needed)+juce::String::fromUTF8(" 이상으로 바꾸고 다시 생성하세요.\n");
+        }
+    }
+    {
+        const auto active=review["iir_decay_limit_active"];
+        if(active.isBool()?(bool)active:Form::decayLimitUsed(review["settings"]))
+            notes+=juce::String::fromUTF8("적응형 IIR 최대 감쇠 시간  ")+number((double)review["settings"]["iir_max_decay_ms"])+" ms\n";
+    }
     if((bool)reference.getProperties()["mimo.automaticSourceReference"])
         notes+=juce::String::fromUTF8("머리 중심 정수 샘플 좌표 · 공통 앞 여백 ")
             +juce::String((int)recipe["measurement"]["source_virtual_reference"]["common_guard_samples"])

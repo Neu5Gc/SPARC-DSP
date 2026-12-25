@@ -495,7 +495,7 @@ ManagedOpenSeeFaceProcess::ManagedOpenSeeFaceProcess()
 ManagedOpenSeeFaceProcess::~ManagedOpenSeeFaceProcess()
 {
     juce::String ignored;
-    stop (1500, ignored);
+    ManagedOpenSeeFaceProcess::stop (1500, ignored);
 }
 
 OpenSeeFaceCameraListResult ManagedOpenSeeFaceProcess::listCameras (

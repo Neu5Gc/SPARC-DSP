@@ -2,6 +2,8 @@
 #include "Ui/Spatial/WindowsInputController.h"
 #include "Ui/Routing/PlaybackInputMonitor.h"
 #include "ProcessorWindow.h"
+#include "MeasurementCloseGuard.h"
+#include "PlatformText.h"
 #include "SignalWorkbench.h"
 #include "Ui/Workflow/SetupAssistant.h"
 #include "SpatialTabOrder.h"
@@ -9,6 +11,7 @@
 #include "Spatialization/SpatialModePolicy.h"
 #include "Ui/Spatial/SpatialSession.h"
 #include "Ui/Spatial/PlaybackPresentation.h"
+#include "Ui/Spatial/SpatialMessageText.h"
 #include "Ui/Spatial/RendererRoutingSync.h"
 #include "Ui/Project/ProjectComponent.h"
 #include "Ui/Project/ProjectController.h"
@@ -157,7 +160,7 @@ static XtcReportPresentation xtcReportPresentation(const spatial::SpatialConfigu
     result.text=result.installedVirtual
         ?juce::String::fromUTF8("\uac00\uc0c1 \uc2a4\ud53c\ucee4 XTC \ubcf4\uace0\uc11c \u00b7 \uc2e4\uc81c \uc801\uc6a9\ub41c \ud544\ud130\n\uc774 \ubcf4\uace0\uc11c\ub294 \ud604\uc7ac \uc218\ub77d\ub41c \ud5e4\ub4dc\ud3f0 XTC \uadf8\ub798\ud504\uc758 \uc124\uacc4 \uae30\ub85d\uc785\ub2c8\ub2e4. \ud3b8\uc9d1 \uc911\uc778 \uac12\uc740 \uc544\uc9c1 \uc801\uc6a9 \uacb0\uacfc\uac00 \uc544\ub2d0 \uc218 \uc788\uc2b5\ub2c8\ub2e4.\n")
             +(unapplied?juce::String::fromUTF8("\ud604\uc7ac \ud3b8\uc9d1\uc5d0 \ubbf8\uc801\uc6a9 \ubcc0\uacbd\uc774 \uc788\uc2b5\ub2c8\ub2e4.\n"):juce::String{})
-            +"\n"+report
+            +"\n"+spatial::spatialReportText(report)
         :juce::String::fromUTF8("\uac00\uc0c1 \uc2a4\ud53c\ucee4 XTC \ubcf4\uace0\uc11c \u00b7 \uc801\uc6a9 \uacb0\uacfc \uc5c6\uc74c\n\ud604\uc7ac \ud5e4\ub4dc\ud3f0 \ucd9c\ub825\uc5d0 \uc2e4\uc81c \uc801\uc6a9\ub41c \uac00\uc0c1 XTC \uc124\uacc4 \ubcf4\uace0\uc11c\uac00 \uc5c6\uc2b5\ub2c8\ub2e4. XTC\ub97c \uba85\uc2dc\uc801\uc73c\ub85c \uc124\uacc4\u00b7\uc801\uc6a9\ud55c \ub4a4 \ud655\uc778\ud558\uc138\uc694. \ubb3c\ub9ac \uc2a4\ud53c\ucee4 \ubd84\uc11d\uc774\ub098 \ubc29\u00b7BRIR \uc804\ucc98\ub9ac \uadf8\ub798\ud504\ub97c \ub300\uc2e0 \ud45c\uc2dc\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.");
     return result;
 }
@@ -339,8 +342,8 @@ public:
             const auto preparation=session->getPreparationStatus();
             if(preparation.preparing||preparation.loading)return preparation.detail;
             if(preparation.retryAvailable)return preparation.detail;
-            if(preparation.unappliedSettings)return "Changes not applied: "+preparation.detail;
-            if(engine->isSpatialModeTransitionActive())return juce::String("Installing prepared Renderer / warming playback...");
+            if(preparation.unappliedSettings)return juce::String::fromUTF8("미적용 변경: ")+preparation.detail;
+            if(engine->isSpatialModeTransitionActive())return juce::String::fromUTF8("준비한 렌더러로 전환하는 중입니다.");
             const auto accepted=engine->getAcceptedSpatialState();
             if(accepted.graph&&accepted.spatialEnabled)
                 return engine->getFixedRmsStatus();
@@ -383,7 +386,7 @@ public:
             const auto snapshot = headTrackingService.snapshot();
             if (!snapshot.config.enabled || !snapshot.source.latestPose || !snapshot.referenceSample) return {};
             const auto settings = processPage->getContent().getHeadTrackingMonitorState().listenerSettings;
-            const auto pose = head_tracking::sceneListenerPose(snapshot,settings);
+            const auto pose = head_tracking::trackedListenerPose(snapshot,settings);
             if (!pose) return {};
             auto reading = measurement_ui::BrirPose::fromListener(*pose);
             reading.source = head_tracking::headTrackingSourceIdentity(snapshot);
@@ -569,7 +572,7 @@ public:
             }
             else if (edit.kind == BusMatrixEditKind::chooseFir && found != routes.end() && ! busFirChooser)
             {
-                busFirChooser = std::make_unique<juce::FileChooser> ("Choose FIR for this matrix connection", juce::File(), "*.wav");
+                busFirChooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("이 연결에 쓸 FIR 파일 선택"), juce::File(), "*.wav");
                 const juce::Component::SafePointer<SpatialProcessingTabbedContent> safe (this);
                 busFirChooser->launchAsync (juce::FileBrowserComponent::openMode
                     | juce::FileBrowserComponent::canSelectFiles,
@@ -617,6 +620,12 @@ public:
     LayoutSweepMeasurementComponent& sweepMeasurement(bool headphones)
     {return *static_cast<LayoutSweepMeasurementComponent*>(measurementTabs->getTabContentComponent(headphones?2:0));}
     MeasurementComponent& stereoMeasurement() {return binauralPage->getContent();}
+    void stopMeasurements()
+    {
+        // Pages of tabs that are not selected have no parent, so visit each one.
+        for(int i=0;i<measurementTabs->getNumTabs();++i)
+            if(auto* page=measurementTabs->getTabContentComponent(i))ui::pressStopControls(*page);
+    }
     bool requiresBrirPreparation() const {return SpatialSession::requiresPreparedBrirSource(session->configuration());}
     bool selectLayoutMicrophones(bool binaural)
     {
@@ -643,9 +652,9 @@ public:
         if(measuring)
             if(auto* measurement=dynamic_cast<juce::TabbedComponent*>(tabs.getTabContentComponent(3)))
                 measurement->setCurrentTabIndex(layoutCapture?0:page==ui::WorkbenchPage::binauralMeasurement?1:2);
-        // The nested speaker tab can already be selected while its parent
-        // was hidden. Explicit entry must not depend on visibilityChanged.
-        if(layoutCapture)sweepMeasurement(false).activatePage();
+        // The nested speaker or headphone tab can already be selected while its
+        // parent was hidden. Explicit entry must not depend on visibilityChanged.
+        if(layoutCapture||page==ui::WorkbenchPage::headphoneMeasurement)sweepMeasurement(!layoutCapture).activatePage();
         if(openEditor)
         {
             if(page==ui::WorkbenchPage::source)renderer->openSourceTone();
@@ -942,6 +951,11 @@ public:
     void showOutputAssignments() { tabs.setCurrentTabIndex(0); }
     SpeakerLayoutComponent& detachOutputAssignments()
     {return layoutPage->detachContentForExternalHost();}
+    void stopMeasurements()
+    {
+        if(measurementPage)ui::pressStopControls(measurementPage->getContent());
+        if(headphoneMeasurement)ui::pressStopControls(*headphoneMeasurement);
+    }
     PlaybackMeasurementOwner activeMeasurementOwner() const
     {
         auto* room=measurementPage?&measurementPage->getContent():nullptr;
@@ -1006,8 +1020,8 @@ private:
         const bool transferAllowed=transferBlocker==PlaybackOutputController::CorrectionTransferBlocker::none;
         const auto transferReason=PlaybackOutputController::correctionTransferReason(transferBlocker);
         exportOutput.setEnabled(transferAllowed);importOutput.setEnabled(transferAllowed);
-        exportOutput.setTooltip(transferAllowed?"Export correction for the selected output type.":transferReason);
-        importOutput.setTooltip(transferAllowed?"Import correction into the selected output type, then review it before playback.":transferReason);
+        exportOutput.setTooltip(transferAllowed?juce::String::fromUTF8("선택한 출력 종류의 보정을 파일로 저장합니다."):transferReason);
+        importOutput.setTooltip(transferAllowed?juce::String::fromUTF8("보정 파일을 불러와 선택한 출력 종류에 바로 적용합니다. 장치와 채널 배정은 바꾸지 않습니다."):transferReason);
     }
     void refreshOutputContext()
     {
@@ -1084,8 +1098,7 @@ public:
           tabs (juce::TabbedButtonBar::TabsAtTop)
     {
         getProperties().set("sparc.canonicalNavigation",true);
-        const bool establishedSetup=appStateStore.loadAudioDeviceStateXml().isNotEmpty()
-            ||appStateStore.recentProjectFile().existsAsFile()||appStateStore.loadWindowState().isNotEmpty();
+        const bool establishedSetup=setupHasEarlierSettings(appStateStore);
         appStateStore.beginProjectSession();
         auto mainViewState = appStateStore.loadMainViewState();
         audioEngine.setXtcInputGainDb (0);
@@ -1118,7 +1131,7 @@ public:
         headTrackingConfig.enabled = ! ux_lab::isReviewMode() && mainViewState.headTrackingEnabled;
         headTrackingConfig.openTrackPort = mainViewState.headTrackingOpenTrackPort;
         headTrackingConfig.staleTimeoutSeconds = mainViewState.headTrackingStaleTimeoutMs * 0.001;
-        headTrackingConfig.inputSource = head_tracking::HeadTrackingInputSource::managedWebcam;
+        headTrackingConfig.inputSource = head_tracking::platformHeadTrackingInputSource();
         headTrackingConfig.managedWebcam.cameraIndex = mainViewState.headTrackingWebcamCameraIndex;
         headTrackingConfig.managedWebcam.cameraName = mainViewState.headTrackingWebcamCameraName;
         // Release-local tracking runtime; never restore paths into older packages.
@@ -1178,9 +1191,9 @@ public:
                 {
                     const auto physical=final.destinationIds.empty()?output:final.destinationIds[(size_t)output];
                     const auto status = routing.getHardwareOutputFirStatus (physical);
-                    if (status.sourceText == "No channel FIR") continue;
-                    stages[2].status += " Output " + juce::String (physical + 1) + ": "
-                        + status.sourceText + " (after sum);";
+                    if (! status.hasFilter) continue;
+                    stages[2].status += juce::String::fromUTF8 (" 출력 ") + juce::String (physical + 1) + ": "
+                        + status.sourceText + juce::String::fromUTF8 (" (합산 뒤);");
                 }
                 roomCorrectionPage->outputSettings().setStages (stages);
                 routing.setBusMatrixStages (std::move (stages));
@@ -1246,7 +1259,7 @@ public:
             s.windowsAvailable=state.available&&audioEngine.isUsingVirtualAvrInput();s.windowsBusy=windowsInput.busy();
             s.windowsStatus=juce::String(state.error.empty()?state.description:state.error);
             if(waitingForStereoInput)s.windowsStatus=juce::String::fromUTF8("Windows PCM 스테레오를 적용했습니다. 실제 PCM 2채널 입력을 기다립니다. Atmos 입력이 계속되면 재생 앱이나 트랙을 다시 시작하세요.");
-            if(!audioEngine.isUsingVirtualAvrInput())s.windowsStatus=juce::String::fromUTF8("PCM은 선택한 캡처 형식을 사용합니다. 다운믹스와 FL/FR 선택은 Windows 형식과 독립적입니다.");
+            if(!audioEngine.isUsingVirtualAvrInput())s.windowsStatus=ui::platformText("PCM은 선택한 캡처 형식을 사용합니다. 다운믹스와 FL/FR 선택은 Windows 형식과 독립적입니다.","입력은 선택한 장치의 채널을 그대로 사용합니다. 다운믹스와 FL/FR 선택은 따로 정합니다.");
         };
         spatialPage->rendererControls().editWindowsInput=[this](avr::WindowsInputFormat f)
         {if(audioEngine.isUsingVirtualAvrInput()&&!audioEngine.getMeasurementSession().isMeasurementWorkflowBusy()&&spatialPage->rendererControls().isEnabled())
@@ -1359,7 +1372,7 @@ public:
         {
             const bool phones=playbackOutputs->state().selected==PlaybackOutputType::headphones;
             if((next.destination==spatial::RenderDestination::headphones)==phones)return true;
-            error="Playback held: this Renderer mode requires Speakers. Select Speakers in Playback, or choose Spatial rendering for Headphones.";
+            error=juce::String::fromUTF8("이 렌더링 방식은 선택한 재생 출력에서 쓸 수 없습니다. 재생 출력이나 렌더링 방식을 바꾸세요.");
             playbackOutputs->holdForIncompatibleRenderer(error);return false;
         };
         playbackOutputs->onPreferences=[this]{if(!ui::usesCanonicalNavigation(*this))tabs.setCurrentTabIndex(3);};
@@ -1378,7 +1391,7 @@ public:
         spatialPage->rendererControls().setPlaybackManaged(true);
         spatialPage->rendererControls().setWorkbenchMode(true);
         playbackOutputs->syncEditDestination();
-        projectController->capturePlaybackOutputs=[this](persistence::SystemPresetSnapshot& snapshot,juce::String& error){return playbackOutputs->captureProject(snapshot,error);};
+        projectController->capturePlaybackOutputs=[this](persistence::SystemPresetSnapshot& snapshot,juce::String& error,bool& busy){return playbackOutputs->captureProject(snapshot,error,&busy);};
         projectController->restorePlaybackOutputs=[this](const persistence::SystemPresetSnapshot& snapshot){playbackOutputs->restore(snapshot);};
         projectController->readPlaybackOutputRevision=[this]{return playbackOutputs->revision();};
         projectToolbar.bind(*projectPageToAdd);
@@ -1390,9 +1403,9 @@ public:
         spatialPage->onExportRequested=[this]{if(!ui::usesCanonicalNavigation(*this)){exportPage->getContent().selectInstalledBrir();tabs.setCurrentTabIndex(6);}};
         optionsPage->getContent().setAudioDeviceResetHandler([this]() -> juce::String
         {
-            if(projectController&&projectController->isBusy())return "Finish the Project operation before resetting audio devices.";
+            if(projectController&&projectController->isBusy())return juce::String::fromUTF8("프로젝트 작업을 마친 뒤 다시 시도하세요.");
             juce::String error;
-            if(!audioEngine.resetAudioDeviceConfiguration(error))return error.isNotEmpty()?error:juce::String("The audio device did not disconnect.");
+            if(!audioEngine.resetAudioDeviceConfiguration(error))return error.isNotEmpty()?error:juce::String::fromUTF8("오디오 장치가 닫히지 않았습니다. 장치를 쓰는 다른 앱을 닫고 다시 시도하세요.");
             appStateStore.saveAudioDeviceStateXml(audioEngine.serialiseDeviceState());
             appStateStore.saveAuxOutputDeviceStateXmls({});
             auto state=appStateStore.loadMainViewState();
@@ -1464,6 +1477,7 @@ public:
         const juce::Component::SafePointer<ui::SignalWorkbench> assignmentHost(workbench.get());
         assignments.setPreferredContentSizeChangedCallback([assignmentHost]{if(assignmentHost)assignmentHost->resized();});
         configureMeasurementExports();
+        spatialPage->stereoMeasurement().xtcBypassSettled=[this]{return audioEngine.isStaticXtcBypassSettled();};
         workbench->onAdvancedDiagnostics=[this]{statusPage->setAdvancedExpanded (true);};
         workbench->onSourceMimo=[this]{if(playbackOutputs&&!playbackOutputs->editsLocked()&&playbackOutputs->state().selected==PlaybackOutputType::headphones)spatialPage->openSourceMimoDesigner();};
         workbench->readSourceMimoPrerequisite=[this]
@@ -1541,9 +1555,10 @@ public:
         appStateStore.deferSelectedTopLevelTabState (currentTopLevelTabLayoutVersion, selectedIndex);
         tabs.setCurrentTabIndex (selectedIndex);
         workbench->reflectLegacyPage(selectedIndex);
-        // Environment configuration is the neutral entry point. Restored Project
-        // data still opens through its existing asynchronous owner below.
-        workbench->go(ui::WorkbenchPage::playback);
+        // The guide opens while it is still due. Otherwise environment configuration
+        // is the neutral entry point. Restored Project data still opens through its
+        // existing asynchronous owner below.
+        workbench->go(setupPage->getContent().shouldOfferOnStartup()?ui::WorkbenchPage::setup:ui::WorkbenchPage::playback);
         const juce::Component::SafePointer<RootTabbedContent> safe(this);
         juce::MessageManager::callAsync([safe]{if(!ux_lab::isReviewMode()&&safe&&safe->projectController)safe->projectController->openRecentProject();});
         constructionComplete = true;
@@ -1555,24 +1570,24 @@ public:
         std::vector<IrExportComponent::MeasurementExport> entries;
         const auto add=[&](const char* title,const char* description,auto ready,auto write)
         {
-            entries.push_back({juce::String::fromUTF8(title),juce::String::fromUTF8(description),ready,write,{}});
+            entries.push_back({juce::String::fromUTF8(title),juce::String::fromUTF8(description),ready,{},{},write});
         };
         const auto room=[this]{return roomCorrectionPage->measurementPage->getContent().getOmnidirectionalMeasurementComponent();};
-        add("전지향성 · 선택한 측정 경로","방 측정에서 선택한 응답을 WAV와 측정 정보로 저장합니다.",
-            [room]{return room()&&room()->canExportSelectedPaths();},[room]{if(auto* owner=room())owner->exportSelectedPaths();});
+        add("무지향 · 선택한 측정 경로","방 측정에서 선택한 응답을 WAV와 측정 정보로 저장합니다.",
+            [room]{return room()&&room()->canExportSelectedPaths();},[room](IrExportComponent::MeasurementExport::Report report){if(auto* owner=room())owner->exportSelectedPaths(std::move(report));});
         const auto addStereo=[&](F format,const char* name,const char* description)
         {
             add(name,description,[this,format]{return spatialPage->stereoMeasurement().canExportMeasurementResult(format);},
-                [this,format]{spatialPage->stereoMeasurement().exportMeasurementResult(format);});
+                [this,format](IrExportComponent::MeasurementExport::Report report){spatialPage->stereoMeasurement().exportMeasurementResult(format,std::move(report));});
         };
         addStereo(F::measurementSet,"프로세서 입력 · 선택한 경로","프로세서 입력·머리 추적에서 선택한 경로의 WAV와 측정 정보를 저장합니다.");
         addStereo(F::brir4Channel,"프로세서 입력 · 4채널 BRIR","FLL, FLR, FRL, FRR 순서의 4채널 BRIR WAV를 저장합니다.");
         addStereo(F::headTrackedBrirBundle,"프로세서 입력 · 머리 추적 BRIR","여러 머리 방향에서 측정한 응답을 한 묶음으로 저장합니다.");
         for(bool headphones:{false,true})
-            add(headphones?"양이 · 헤드폰 측정 결과":"스피커·방 · 배치 측정 결과",
-                headphones?"헤드폰 보정에서 측정한 응답을 저장합니다.":"Stereo·Quad 등 마지막 배치 측정의 BRIR 또는 전지향성 응답을 WAV와 위치 정보로 저장합니다.",
+            add(headphones?"양 귀 · 헤드폰 측정 결과":"스피커·방 · 배치 측정 결과",
+                headphones?"헤드폰 보정에서 측정한 응답을 저장합니다.":"Stereo·Quad 등 마지막 배치 측정의 BRIR 또는 무지향 응답을 WAV와 위치 정보로 저장합니다.",
                 [this,headphones]{return spatialPage->sweepMeasurement(headphones).canExportImpulseResponses();},
-                [this,headphones]{spatialPage->sweepMeasurement(headphones).exportImpulseResponses();});
+                [this,headphones](IrExportComponent::MeasurementExport::Report report){spatialPage->sweepMeasurement(headphones).exportImpulseResponses(std::move(report));});
         exportPage->getContent().setMeasurementExports(std::move(entries));
     }
     void updateSetupReturnBanner()
@@ -1663,25 +1678,17 @@ public:
                 input.transport==SparcMat21?(input.channels==32?"MAT 2.1 실험 · 7.1.4 + 객체 수신 중":input.channels==12?"MAT 2.1 실험 · 7.1.4 수신 중":"MAT 2.1 동기화 대기"):"SPARC Virtual AVR · 오디오 수신 중");
         }
         else if(inputMode==ProcessorInputSourceMode::physicalInput){s.inputReady=d.audioRunning&&audioEngine.getActiveInputChannelCount()>0;s.input=juce::String::fromUTF8 ("물리 입력: ")+juce::String(audioEngine.getActiveInputChannelCount())+juce::String::fromUTF8 ("채널");}
-        else{const auto input=audioEngine.getLoopbackCaptureDiagnostics();s.inputReady=input.running&&input.sourceChannels>0;s.input=juce::String(audioEngine.isUsingPhysicalInput()?juce::String::fromUTF8 ("WASAPI 캡처: "):juce::String::fromUTF8 ("루프백: "))+input.deviceName;}
-        const auto labels=playbackOutputs->outputLabels();const int count=(int)labels.size();
-        s.connectionsReady=false;
-        if(s.headphones)s.connectionsReady=bank.headphoneLeft>=0&&bank.headphoneRight>=0&&bank.headphoneLeft<count&&bank.headphoneRight<count&&bank.headphoneLeft!=bank.headphoneRight;
-        else
-        {
-            bool any=false,missing=false;
-            for(size_t i=0;i<state.layout.outputChannels.size();++i)if(state.layout.outputChannels[i].role==OutputRole::speaker)
-            {any=true;missing|=(int)i>=count||!ui::hasSpeakerPosition(state.layout.outputChannels[i].speakerPosition);}
-            s.connectionsReady=any&&!missing;
-        }
-        for(size_t i=0;i<state.layout.outputChannels.size();++i)
-        {
-            const auto role=state.layout.outputChannels[i].role;
-            if((role==OutputRole::lfe&&bank.includeSubs)||(role==OutputRole::tr&&bank.includeTr))
-                if((int)i>=count||(s.headphones&&((int)i==bank.headphoneLeft||(int)i==bank.headphoneRight)))s.connectionsReady=false;
-        }
+        else{const auto input=audioEngine.getLoopbackCaptureDiagnostics();s.inputReady=input.running&&input.sourceChannels>0;s.input=(audioEngine.isUsingPhysicalInput()?ui::separateInputName()+": ":ui::platformText("루프백: ","시스템 재생음: "))+input.deviceName;}
+        const int count=audioEngine.getActiveOutputChannelCount();const auto topology=audioEngine.getOutputTopologyIdentifier();
+        s.connectionsReady=playbackOutputsConnected(state,count,topology)&&(s.headphones||std::none_of(state.layout.outputChannels.begin(),state.layout.outputChannels.end(),
+            [](const auto& output){return output.role==OutputRole::speaker&&!ui::hasSpeakerPosition(output.speakerPosition);}));
         s.connections=playbackOutputName(state.selected)+" / "+juce::String(count)+juce::String::fromUTF8 ("개 출력 사용 가능");
-        if(s.headphones)s.connections+=" / L "+juce::String(bank.headphoneLeft+1)+", R "+juce::String(bank.headphoneRight+1);
+        const auto ear=[&](bool right)
+        {
+            const int output=playbackOutputs->headphoneOutput(right);
+            return output<0?juce::String::fromUTF8("미배정"):output>=count?juce::String::fromUTF8("연결 안 됨"):juce::String(output+1);
+        };
+        if(s.headphones)s.connections+=" / L "+ear(false)+", R "+ear(true);
         s.rendererReady=accepted.graph&&accepted.spatialEnabled&&!d.spatialTransitionActive&&!preparation.unappliedPluginState&&!preparation.preparing&&!preparation.loading&&!preparation.unappliedSettings&&!preparation.retryAvailable&&!d.spatialFaultCode
             &&((accepted.graph->design().configuration.destination==spatial::RenderDestination::headphones)==s.headphones);
         s.outputReviewed=bank.configured&&bank.correctionReviewed&&playbackOutputs->selectedRoutingInstalled()&&!d.playbackOutputHeld&&!d.spatialFaultCode&&!d.outputMatrixFaultCode&&!d.programSuppressed&&!audioEngine.isFixedRmsCalibrationPending();
@@ -1694,11 +1701,27 @@ public:
 
     bool handleShortcutKeyPress (const juce::KeyPress& key)
     {
-        return workbench&&workbench->handleShortcut(key);
+        if(workbench&&workbench->handleShortcut(key))return true;
+        // Only Esc is forwarded. Letters and Space belong to ordinary controls here.
+        return key==juce::KeyPress::escapeKey&&stopVisibleMeasurement();
+    }
+    bool stopVisibleMeasurement()
+    {
+        const juce::KeyPress escape(juce::KeyPress::escapeKey);
+        return (spatialPage&&spatialPage->handleShortcutKeyPress(escape))||(roomCorrectionPage&&roomCorrectionPage->handleShortcutKeyPress(escape));
     }
 
     void requestClose(std::function<void()> close)
-    {if(projectController)projectController->requestClose(std::move(close));}
+    {
+        closeGuard.isMeasuring=[this]{return audioEngine.getMeasurementSession().isMeasurementWorkflowBusy();};
+        closeGuard.stopMeasuring=[this]
+        {
+            if(spatialPage)spatialPage->stopMeasurements();
+            if(roomCorrectionPage)roomCorrectionPage->stopMeasurements();
+            audioEngine.getMeasurementSession().cancelMeasurementCapture(); // A capture that no page holds.
+        };
+        closeGuard.request([this,close=std::move(close)]()mutable{if(projectController)projectController->requestClose(std::move(close));});
+    }
 
     void resized() override
     {
@@ -2171,12 +2194,15 @@ private:
         const bool headphones=outputState.selected==PlaybackOutputType::headphones;
         const bool hasSub=std::any_of(outputState.layout.outputChannels.begin(),outputState.layout.outputChannels.end(),
             [](const auto& output){return output.role==OutputRole::lfe;});
+        const auto hasSpeaker=[&](const char* position){return std::any_of(outputState.layout.outputChannels.begin(),outputState.layout.outputChannels.end(),
+            [&](const auto& output){return output.role==OutputRole::speaker&&output.speakerPosition==position;});};
+        const bool crossoverOpen=(outputState.active().includeSubs&&hasSub)||(!headphones&&hasSpeaker("FL")&&hasSpeaker("FR"));
         bool expectedApplicable=true;
         if(expectedPage==P::headphone||expectedPage==P::sourceMimo)expectedApplicable=headphones;
         else if(expectedPage==P::source||expectedPage==P::timing)expectedApplicable=headphones||spatialPage->requiresBrirPreparation();
         else if(expectedPage==P::correction)expectedApplicable=!headphones;
-        else if(expectedPage==P::subs)expectedApplicable=ownerPage==P::outputMatrix?!headphones:outputState.active().includeSubs&&hasSub;
-        else if(expectedPage==P::crossover)expectedApplicable=outputState.active().includeSubs&&hasSub;
+        else if(expectedPage==P::subs)expectedApplicable=ownerPage==P::outputMatrix?!headphones:ownerPage==P::crossover?crossoverOpen:outputState.active().includeSubs&&hasSub;
+        else if(expectedPage==P::crossover)expectedApplicable=crossoverOpen;
         const auto* reason=dynamic_cast<juce::Label*>(reviewControl(*workbench,"workbench.lowband.reason"));
         const bool taskEnabled=task&&task->isEnabled(),taskSelected=task&&task->getToggleState();
         const bool reasonVisible=reason&&reason->isVisible();
@@ -2206,8 +2232,8 @@ private:
             ?playbackOutputs->state().selected==PlaybackOutputType::speakers&&roomCorrectionPage->tabs.getCurrentTabIndex()==4
             :expectedPage!=P::outputFilters||roomCorrectionPage->tabs.getCurrentTabIndex()==6;
         const bool familyCaptionMatches=expectedLeaf==P::binauralMeasurement
-            ?task&&task->getButtonText()==juce::String::fromUTF8("양이 측정")
-            :expectedLeaf!=P::roomMeasurement||(task&&task->getButtonText()==juce::String::fromUTF8("전지향성 측정"));
+            ?task&&task->getButtonText()==juce::String::fromUTF8("양 귀 측정")
+            :expectedLeaf!=P::roomMeasurement||(task&&task->getButtonText()==juce::String::fromUTF8("무지향 측정"));
         const bool passed=workbench->currentPage()==expectedPage&&familyCaptionMatches
             &&title&&canonical&&title->getText()==expectedTitle
             &&ui::SignalWorkbench::legacyPage(expectedPage)==tabs.getCurrentTabIndex()
@@ -2251,7 +2277,7 @@ private:
     juce::String currentOutputHoldReason()
     {
         if(!playbackOutputs)return {};
-        const auto setup=playbackOutputSetupError(playbackOutputs->state(),audioEngine.getActiveOutputChannelCount(),audioEngine.getOutputTopologyIdentifier());
+        const auto setup=playbackOutputs->connectionError();
         if(setup.isNotEmpty())return setup;
         return playbackOutputs->selectedRoutingInstalled()
             ?juce::String::fromUTF8("출력 연결 적용됨 · 프로그램 재생 대기 중")
@@ -2305,20 +2331,23 @@ private:
             :d.inputPeakDb>-150?juce::String::fromUTF8("입력 신호 감지 · 음원 버스 신호 미확인")
             :juce::String::fromUTF8("입력 신호 대기");
         result.recovery=playbackRecoveryAction(d,transaction,stale,makeup,accepted.graph!=nullptr,disconnected,blocked,owner);
-        result.recovery=playbackOutputRecoveryAction(result.recovery,playbackOutputs->state(),audioEngine.getActiveOutputChannelCount(),preparation.retryAvailable);
-        const auto& output=playbackOutputs->state();const auto& bank=output.active();const auto available=audioEngine.getActiveOutputChannelCount();
+        const auto& output=playbackOutputs->state();const auto available=audioEngine.getActiveOutputChannelCount();
+        result.recovery=playbackOutputRecoveryAction(result.recovery,output,available,preparation.retryAvailable,audioEngine.getOutputTopologyIdentifier());
+        const PlaybackEars ears(playbackOutputs->outputOrder(),output.active(),available);
         PlaybackProblemFacts facts;facts.inputDisconnected=disconnected;facts.inputBlocked=blocked;facts.mat21Muted=mat21Muted;
         facts.outputRunning=d.audioRunning;facts.outputRateReady=d.outputRateReady;facts.callbacksStalled=stale;
         facts.spatialFault=d.spatialFaultCode;facts.matrixFault=d.outputMatrixFaultCode;
-        facts.headphonesUnmapped=output.selected==PlaybackOutputType::headphones
-            &&(bank.headphoneLeft<0||bank.headphoneRight<0||bank.headphoneLeft>=available||bank.headphoneRight>=available||bank.headphoneLeft==bank.headphoneRight);
+        const bool phones=output.selected==PlaybackOutputType::headphones;
+        facts.headphonesUnmapped=phones&&!ears.assigned;facts.headphonesLost=phones&&ears.assigned&&!ears.connected;
         facts.preparationFailed=preparation.retryAvailable;facts.draftUnapplied=preparation.unappliedSettings;facts.rendererInstalled=accepted.graph!=nullptr;
+        if(playbackOutputs->waitsForFilterFile())facts.missingFilter=playbackOutputs->status();
+        facts.speakerXtcMuted=spatialPage->playbackPresentation().mutedReason;
         const auto problem=playbackProblemText(facts);
         if(problem.headline.isNotEmpty())
         {
             result.headline=problem.headline;result.detail=problem.detail;
             if(preparation.retryAvailable&&preparation.detail.isNotEmpty()&&!disconnected&&!blocked
-                &&!d.spatialFaultCode&&!d.outputMatrixFaultCode&&d.audioRunning&&d.outputRateReady&&!stale&&!facts.headphonesUnmapped)
+                &&!d.spatialFaultCode&&!d.outputMatrixFaultCode&&d.audioRunning&&d.outputRateReady&&!stale&&!facts.headphonesUnmapped&&!facts.headphonesLost&&facts.speakerXtcMuted.isEmpty())
                 result.detail=preparation.detail.upToFirstOccurrenceOf("\n",false,false);
         }
         else if(result.recovery==PlaybackRecoveryAction::roomMeasurement||result.recovery==PlaybackRecoveryAction::headphoneWornMeasurement||
@@ -2341,6 +2370,7 @@ private:
     double nextDockMeterUpdate=0,dockProtectionUntil=0,dockLateUntil=0;
     std::uint64_t dockLateCallbacks=0;
     juce::String dockMeterText;
+    ui::MeasurementCloseGuard closeGuard{*this};
     std::unique_ptr<ui::SignalWorkbench> workbench;
     std::unique_ptr<ProjectController> projectController;
     ProjectToolbarComponent projectToolbar;
@@ -2376,7 +2406,7 @@ private:
 
             status << "\nInput source: "
                    << (audioEngine.isUsingVirtualAvrInput() ? "SPARC Virtual AVR" : audioEngine.getInputSourceMode() == ProcessorInputSourceMode::wasapiSystemLoopback
-                           ? "WASAPI System Loopback"
+                           ? ui::platformText ("WASAPI System Loopback", "Core Audio system tap")
                            : "Physical input")
                    << " | active input " << audioEngine.getActiveInputChannelCount() << " ch"
                    << " | active output " << audioEngine.getActiveOutputChannelCount() << " ch";

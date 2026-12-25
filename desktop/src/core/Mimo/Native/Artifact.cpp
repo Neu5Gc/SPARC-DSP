@@ -170,11 +170,13 @@ void reload (Model& m, const juce::MemoryBlock& bytes)
     }
 }
 
-Var curves (const Dataset& d, const Model& m, const Control& control)
+Var curves (const Dataset& d, const Model& m, int nfft, const Control& control)
 {
-    const auto bins = logBins (12, 22000, std::clamp (40000/(d.P*d.K), 32, 256), m.nfft);
-    const Vec f = frequencies (bins, m.nfft);
-    const auto transfer = matrixResponse (d, m, m.nfft, bins);
+    auto bins = logBins (12, 22000, std::clamp (40000/(d.P*d.K), 32, 256), m.nfft);
+    // Keep the display frequencies but include the entire held-out measurement.
+    for (auto& bin : bins) bin *= nfft / m.nfft;
+    const Vec f = frequencies (bins, nfft);
+    const auto transfer = matrixResponse (d, m, nfft, bins);
     const auto targets = targetResponse (d, m, f);
     juce::Array<Var> result;
     for (int p = 0; p < d.P; ++p)
@@ -183,7 +185,7 @@ Var curves (const Dataset& d, const Model& m, const Control& control)
         CMat room (f.size(), d.N);
         for (int i = 0; i < d.N; ++i)
         {
-            const auto h = rfft (d.ir (p,i), m.nfft);
+            const auto h = rfft (d.ir (p,i), nfft);
             for (int b = 0; b < f.size(); ++b) room(b,i) = h[bins[b]];
         }
         for (int j = 0; j < d.K; ++j)
@@ -288,7 +290,10 @@ Var design (const Var& payload, const juce::File& directory, const Control& cont
     put (review, "phase_rms_deg", report["worst_position_phase_rms_deg"]);
     put (review, "maximum_row_gain_db", report["maximum_coherent_row_gain_db"]);
     put (review, "added_delay_ms", report["additional_reference_delay_ms"]);
-    put (review, "curves", curves (d, m, control));
+    put (review, "reserved_delay_ms", report["reserved_delay_ms"]);
+    put (review, "processing_latency_samples", report["processing_latency_samples"]);
+    put (review, "iir_decay_limit_active", report["iir_decay_limit_active"]);
+    put (review, "curves", curves (d, m, int (report["evaluation_fft_size"]), control));
     put (review, "late_energy", report["late_energy"]);
     put (review, "selected_solver", m.stats.getProperty ("selected_solver", "linear constrained ADMM"));
     put (review, "source_acoustic_refinement", m.stats["source_acoustic_refinement"]);

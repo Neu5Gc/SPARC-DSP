@@ -2,11 +2,13 @@
 
 #include "Routing/TrOutputProcessing.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace xtc::persistence
 {
-juce::String serialiseRoutingState (const RoutingState& state)
+static juce::var routingValue (const RoutingState& state)
 {
     auto root = std::make_unique<juce::DynamicObject>();
 
@@ -31,6 +33,7 @@ juce::String serialiseRoutingState (const RoutingState& state)
         const auto config = sanitiseTrSlopeShapingConfig (rawConfig);
         auto object = std::make_unique<juce::DynamicObject>();
         object->setProperty ("slopeCapSchemaVersion", 1);
+        object->setProperty ("responseLawVersion", 1);
         object->setProperty ("enabled", config.enabled);
         object->setProperty ("pivotFrequencyHz", config.pivotFrequencyHz);
         object->setProperty ("slopeDbPerOct", config.slopeDbPerOct);
@@ -120,10 +123,62 @@ juce::String serialiseRoutingState (const RoutingState& state)
     }
     root->setProperty ("links", juce::var (linkArray));
 
-    return juce::JSON::toString (juce::var (root.release()));
+    return juce::var (root.release());
 }
 
-RoutingState deserialiseRoutingState (const juce::String& json)
+juce::String serialiseRoutingState (const RoutingState& state)
+{
+    return juce::JSON::toString (routingValue(state));
+}
+
+namespace
+{
+void migrateTrLevel (ChannelDspConfig& dsp)
+{
+    const auto& slope = dsp.trSlope;
+    if (!isTrSlopeShapingActive(slope)) return;
+
+    // Use the original float coefficients. JUCE zeroes very deep cuts before
+    // shelf design, so the mean of the two requested gains is not reliable.
+    using Shelf = juce::dsp::IIR::Coefficients<float>;
+    const auto gain = [&](double hz) {
+        return juce::Decibels::decibelsToGain((float)evaluateTrSlopeGainDbAtFrequency(slope,hz,48000));
+    };
+    const float pivot = (float)slope.pivotFrequencyHz;
+    const auto lo = Shelf::makeLowShelf(48000,pivot,.70710678f,gain(10));
+    const auto hi = Shelf::makeHighShelf(48000,pivot,.70710678f,gain(21600));
+    const double legacy = 20 * std::log10(lo->getMagnitudeForFrequency(slope.pivotFrequencyHz,48000)
+                                       * hi->getMagnitudeForFrequency(slope.pivotFrequencyHz,48000));
+    if (!std::isfinite(legacy))
+    {
+        dsp.gainDb = -120;
+        dsp.trDeviceGainDb = -60;
+        return;
+    }
+    const double old = std::isfinite(dsp.trDeviceGainDb) ? std::clamp(dsp.trDeviceGainDb,-60.,12.) : 0.;
+    // Round down to avoid a positive gain error from float conversion.
+    const double target = old + std::floor(legacy * 100.) / 100.;
+    // A lower clamp alone would raise the level. Spend that remainder before TR.
+    const double trim = std::min(0.,target + 60.);
+    if (trim < 0.)
+    {
+        const double pre = std::isfinite(dsp.gainDb) ? std::clamp(dsp.gainDb,-120.,24.) : 0.;
+        dsp.gainDb = std::max(-120.,pre + trim);
+    }
+    dsp.trDeviceGainDb = std::clamp(target,-60.,12.);
+    auto& c = dsp.trCompressor;
+    if (c.enabled && c.ratio > 1.)
+    {
+        // Device gain is post-compressor. Keep the detector's over-threshold
+        // level unchanged. At the threshold floor, forgo any unsafe boost.
+        const double threshold = c.thresholdDb + trim - legacy;
+        c.thresholdDb = std::clamp(threshold,-80.,0.);
+        if (threshold < -80.)
+            dsp.trDeviceGainDb = std::clamp(target + threshold + 80.,-60.,12.);
+    }
+}
+
+RoutingState readRoutingState (const juce::String& json, bool* canonical)
 {
     RoutingState state;
 
@@ -363,6 +418,41 @@ RoutingState deserialiseRoutingState (const juce::String& json)
         }
     }
 
+    if (canonical)
+    {
+        // Only the new field may be absent. Retain the existing strict check
+        // on every other field, including the unadjusted gain and threshold.
+        auto encoded = routingValue(state);
+        for (const auto* key : { "inputs", "outputs" })
+            if (auto* channels = encoded[key].getArray())
+                for (int i=0; i<channels->size(); ++i)
+                    if (!parsed[key][i]["dsp"]["trSlope"].hasProperty("responseLawVersion"))
+                        channels->getReference(i)["dsp"]["trSlope"].getDynamicObject()->removeProperty("responseLawVersion");
+        *canonical = juce::JSON::toString(encoded) == json;
+        if (!*canonical) return {};
+    }
+    for (int i=0; i<(int)state.outputChannels.size(); ++i)
+    {
+        auto& output = state.outputChannels[(size_t)i];
+        // A playback bank keeps the TR settings when an excluded lane is saved as None.
+        if ((isTrOutput(output.role) || output.role == OutputRole::none)
+            && !parsed["outputs"][i]["dsp"]["trSlope"].hasProperty("responseLawVersion"))
+            migrateTrLevel(output.dsp);
+    }
     return state;
+}
+}
+
+RoutingState deserialiseRoutingState (const juce::String& json)
+{
+    return readRoutingState(json,nullptr);
+}
+
+bool deserialiseCanonicalRoutingState (const juce::String& json, RoutingState& result)
+{
+    bool canonical = false;
+    auto state = readRoutingState(json,&canonical);
+    if (canonical) result = std::move(state);
+    return canonical;
 }
 } // namespace xtc::persistence

@@ -1,8 +1,10 @@
 #include "SpatialRendererComponent.h"
+#include "SpatialMessageText.h"
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
 #include "Spatialization/SphericalHrtfBank.h"
 #include "SceneInputEditor.h"
 #include "ListeningRoomProjection.h"
+#include "RendererPackageRequest.h"
 #include "Ui/Xtc/GeneratorSettingsComponent.h"
 #include "SpatialImpulseImportComponent.h"
 #include "InlineFeatureHost.h"
@@ -62,7 +64,7 @@ public:
                 add(direction);
             }
         }
-        else for(const auto& d:listeningLayoutFor(c).channels)add(d);
+        else for(const auto& s:c.scene.sources.empty()?pcmScene(c.inputCount,c.directPcmSideSurround):c.scene.sources)add(sceneDirection(s));
         updateLayout();
     }
     void resized() override {updateLayout();}
@@ -83,7 +85,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(ui::bodyColour());g.setColour(ui::textColour());g.setFont(16.f);
-        g.drawText(measured?juce::String::fromUTF8("가상 청취실 · BRIR 방향"):juce::String::fromUTF8("가상 청취실 · 스피커 배치"),
+        g.drawText(measured?juce::String::fromUTF8("가상 청취실 · BRIR 방향"):juce::String::fromUTF8("가상 청취실 · 입력 소스 배치"),
                    getLocalBounds().removeFromTop(28),juce::Justification::centred);
         if(room.bounds.isEmpty())return;
         g.setFont(13.f);room.draw(g);
@@ -230,7 +232,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     prepareBrirButton.onClick=[this]{if(isEnabled()&&onPrepareBrirSource)onPrepareBrirSource(originalBrirButton.getToggleState());};
     originalBrirButton.onClick=[this]{resized();};
     originalBrirButton.setTooltip(juce::String::fromUTF8("정렬·저역 교체·양귀 저역 MIMO·기록 앞부분 제거·소스 감쇠·소스 MIMO를 해제한 원본을 준비합니다. 프로젝트 파일 저장과 공간 구성의 실제 재생 적용은 별도입니다."));
-    prepareBrirButton.setTooltip(juce::String::fromUTF8("반영된 처리 설정으로 현재 원본 응답을 처리합니다. 완료된 최신 응답만 Armed로 표시하며 실제 재생 필터는 바꾸지 않습니다."));
+    prepareBrirButton.setTooltip(juce::String::fromUTF8("반영된 처리 설정으로 현재 원본 응답을 처리합니다. 준비가 완료돼도 실제 재생 필터는 바꾸지 않습니다."));
     responseListModel=std::make_unique<ResponseListModel>(*this);responseList.setModel(responseListModel.get());
     responseList.setRowHeight(48);responseList.setMultipleSelectionEnabled(false);
     responseList.setComponentID("renderer.brirPreparation.sources");responseList.setOutlineThickness(1);
@@ -281,9 +283,9 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     learnedHrtf.setButtonText(juce::String::fromUTF8("가져온 HRTF 모델 사용"));learnedHrtf.setComponentID("renderer.learnedHrtf");
     learnedHrtf.setColour(juce::ToggleButton::textColourId,ui::textColour());learnedHrtfStatus.setColour(juce::Label::textColourId,ui::textColour());
     learnedHrtfImport.setComponentID("renderer.learnedHrtfImport");ui::styleSecondaryButton(learnedHrtfImport);
-    learnedHrtfClear.setComponentID("renderer.learnedHrtfRemove");ui::styleSecondaryButton(learnedHrtfClear);learnedHrtfClear.setTooltip("Remove this model from the project and return to the measured-response field. The original file is retained.");
+    learnedHrtfClear.setComponentID("renderer.learnedHrtfRemove");ui::styleSecondaryButton(learnedHrtfClear);learnedHrtfClear.setTooltip(juce::String::fromUTF8("프로젝트에서 이 모델을 제거하고 실측 응답 필드로 돌아갑니다. 원본 파일은 지우지 않습니다."));
     learnedHrtfClear.onClick=[this]{removeHrtfModel();};
-    learnedHrtf.setTooltip("Explicit prepared personal model. Direct-sound conditioning is saved in the model; BRIR preprocessing cannot refit it. Full support is retained and baked once; room reflections and late reverberation use the selected field recipe.");
+    learnedHrtf.setTooltip(juce::String::fromUTF8("미리 만든 개인 HRTF 모델을 사용합니다. 직접음 처리는 모델 안에 저장되어 있어 BRIR 전처리로 바꿀 수 없습니다. 모델 응답은 전체 길이를 유지합니다. 초기 반사와 후기 잔향은 선택한 가상 공간 설정을 따릅니다."));
     learnedHrtf.onClick=[this]{configuration.learnedHrtfEnabled=learnedHrtf.getToggleState();if(onDraftEdited)onDraftEdited();scheduleApply();updateEnabled();resized();};
     learnedHrtfImport.onClick=[this]{importHrtfModel();};
     for(auto* item:std::initializer_list<juce::Component*>{&assetsTitle,&brirAssetLabel,&orirAssetLabel,&brirAssets,&orirAssets})panel.addAndMakeVisible(*item);
@@ -318,10 +320,10 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     int id=1;for(const auto& d:channelCatalogue().channels)if(!d.isLfe)directions.addItem(juce::String(d.id),id++);directions.setText("FC",juce::dontSendNotification);
     destination.addItem(juce::String::fromUTF8("헤드폰 / 이어폰"),1);destination.addItem(juce::String::fromUTF8("스피커"),2);
     pcmOrder.addItem("PCM: FL FR FC LFE BL BR SL SR",1);pcmOrder.addItem("PCM: FL FR FC LFE SL SR BL BR",2);
-    pcmOrder.setTooltip("Physical PCM order for bypass / BED direct. Choose side or rear 5.1 as supplied by the device. Virtual AVR uses its negotiated channel mask and canonical identities.");
+    pcmOrder.setTooltip(juce::String::fromUTF8("우회·BED 직접 재생에 쓰는 실제 PCM 채널 순서입니다. 장치가 보내는 5.1의 서라운드가 측면(SL/SR)인지 후면(BL/BR)인지에 맞춰 고르세요. 가상 AVR 입력은 연결할 때 정해진 채널 배치를 사용합니다."));
     speakerXtc.setButtonText("Stereo XTC");speakerXtc.setColour(juce::ToggleButton::textColourId,ui::textColour());
     mode.addItem(juce::String::fromUTF8("측정 전체 응답"),1);mode.addItem(juce::String::fromUTF8("직접음 중심"),2);mode.addItem(juce::String::fromUTF8("직접음 + 초기 반사"),3);mode.addItem(juce::String::fromUTF8("직접음 + 초기 반사 + 공통 FDN"),4);mode.addItem(juce::String::fromUTF8("직접음 + 공통 FDN"),5);
-    for(int n:{8192,16384,32768,65536,131072})length.addItem(juce::String(n)+" samples",n);
+    for(int n:{8192,16384,32768,65536,131072})length.addItem(juce::String(n)+juce::String::fromUTF8(" 샘플"),n);
     timing.addItem(juce::String::fromUTF8("녹음 앞 여백 유지"),1);timing.addItem(juce::String::fromUTF8("공통 녹음 앞 여백 제거"),2);
     timing.setTooltip("Only removes the same recording lead-in from every ear and direction. Direct alignment and paired ITD adjustment are separate Source preparation options.");
     directPolicy.addItem(juce::String::fromUTF8("직접음 기준: 주파수별 억제"),2);directPolicy.addItem(juce::String::fromUTF8("직접음 기준: 양 귀 연동 짧은 창"),1);directPolicy.setComponentID("renderer.directPolicy");
@@ -329,7 +331,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     decoderReference.setComponentID("renderer.decoderReference");decoderReferenceStatus.setComponentID("renderer.decoderReferenceStatus");
     decoderReference.addItem(juce::String::fromUTF8("방 기준: 직접음 따름 (기본)"),1);
     decoderReference.addItem(juce::String::fromUTF8("방 기준: 별도 짧은 창"),2);
-    decoderReference.setTooltip("Choose the response used to synthesize Early and Late. Separate uses a short measured window before Direct decay processing; audible Direct keeps its own policy. Timbre and level may change. This is not a measured anechoic HRIR.");
+    decoderReference.setTooltip(juce::String::fromUTF8("초기 반사와 후기 잔향을 만들 때 쓸 응답을 고릅니다. ‘별도 짧은 창’은 직접음 감쇠 처리 전의 실측 응답을 짧은 창으로 잘라 씁니다. 들리는 직접음의 처리는 바뀌지 않습니다. 음색과 음량이 달라질 수 있습니다. 무향실에서 잰 HRIR은 아닙니다."));
     decoderReferenceStatus.setColour(juce::Label::textColourId,ui::textColour());
     autoApply.setButtonText(juce::String::fromUTF8("편집 내용 자동 적용"));autoApply.setToggleState(true,juce::dontSendNotification);autoApply.setTooltip("Prepare after edits settle for 650 ms. Playback retains its installed filters until the replacement is ready. Project save stores exact prepared filters.");
     virtualXtcSettings.setButtonText(juce::String::fromUTF8("가상 XTC 설정..."));virtualXtcSettings.onClick=[this]{openVirtualXtc();};
@@ -443,7 +445,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     candidates.setComponentID("renderer.candidate");inputs.setComponentID("renderer.input");directions.setComponentID("renderer.direction");applyButton.setComponentID("renderer.apply");keepEq.setComponentID("renderer.keepEq");
     mode.setComponentID("renderer.fieldMode");destination.setComponentID("renderer.destination");
     details.setMultiLine(true);details.setReadOnly(true);details.setScrollbarsShown(true);details.setColour(juce::TextEditor::backgroundColourId,ui::bodyColour());details.setColour(juce::TextEditor::textColourId,ui::textColour());
-    candidates.onChange=[this]{updatePreview();updateEnabled();};inputs.onChange=[this]{updateEnabled();updatePreview();scheduleApply();};destination.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();if(!workbenchMode&&destination.getSelectedId()==2&&onOutputToolsActivated)onOutputToolsActivated();};mode.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();};
+    candidates.onChange=[this]{updatePreview();updateEnabled();resized();};inputs.onChange=[this]{updateEnabled();updatePreview();scheduleApply();};destination.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();if(!workbenchMode&&destination.getSelectedId()==2&&onOutputToolsActivated)onOutputToolsActivated();};mode.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();};
     processing.onChange=[this]{if(!isEnabled()||pending)return;if(processing.getSelectedId()==4){editConventionalPlayback();return;}invalidHeadphoneBed=false;listeningBypass=false;updateEnabled();updatePreview();resized();scheduleApply();};
     directions.onChange=[this]{updatePreview();scheduleApply();};directPolicy.onChange=[this]{updateEnabled();resized();scheduleApply();};length.onChange=timing.onChange=pcmOrder.onChange=[this]{scheduleApply();};
     decoderReference.onChange=[this]{updateEnabled();resized();scheduleApply();};
@@ -453,7 +455,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     eqButton.onClick=[this]{openHeadphoneCorrection();};
     sourceButton.onClick=[this]{openSourceTone();};
     timingButton.onClick=[this]{openFilterTiming();};
-    reportButton.onClick=[this]{auto report=std::make_unique<juce::TextEditor>();report->setReadOnly(true);report->setMultiLine(true);report->setScrollbarsShown(true);report->setText((readPlaybackSummary?readPlaybackSummary()+"\n\n":juce::String())+lastPreparationReport+"\n\n"+details.getText(),false);report->setSize(1000,700);showEditor(std::move(report),"Field preparation report");};
+    reportButton.onClick=[this]{auto report=std::make_unique<juce::TextEditor>();report->setReadOnly(true);report->setMultiLine(true);report->setScrollbarsShown(true);report->setText((readPlaybackSummary?spatialReportText(readPlaybackSummary())+"\n\n":juce::String())+lastPreparationReport+"\n\n"+details.getText(),false);report->setSize(1000,700);showEditor(std::move(report),juce::String::fromUTF8("공간 준비 보고서"));};
     for(auto* box:{&processing,&candidates,&inputs,&directions,&destination,&mode,&length,&timing,&pcmOrder,&directPolicy,&decoderReference})ui::styleComboBox(*box);
     refreshFromConfiguration();setStatus(juce::String::fromUTF8("공간 편집은 자동 반영됩니다. BRIR 전처리는 명시적으로 적용하며 준비 중에는 기존 재생을 유지합니다."));
 }
@@ -493,24 +495,36 @@ void SpatialRendererComponent::setWorkbenchMode(bool value)
     workbenchMode=value;scene->compact=value;
     refreshSceneEditor();updateEnabled();resized();
 }
+bool SpatialRendererComponent::editablePcm() const
+{
+    if(!readWindowsInput)return usesHardwareInput&&usesHardwareInput();
+    ListeningSelection selection;readWindowsInput(selection);
+    return !selection.virtualAvrInput;
+}
+juce::String SpatialRendererComponent::sceneIdentity(bool editable) const
+{
+    return juce::JSON::toString(serialiseScene(configuration.scene))+" / "+juce::String(configuration.inputCount)
+        +" / "+juce::String((int)configuration.directPcmSideSurround)+" / "+juce::String((int)editable);
+}
 void SpatialRendererComponent::refreshSceneEditor()
 {
     if(!workbenchMode){if(sceneEditor)sceneEditor->setVisible(false);return;}
-    const bool hardware=usesHardwareInput&&usesHardwareInput();
-    const auto identity=juce::JSON::toString(serialiseScene(configuration.scene))+" / "+juce::String(configuration.inputCount)
-        +" / "+juce::String((int)configuration.directPcmSideSurround)+" / "+juce::String((int)hardware);
+    const bool hardware=editablePcm();
+    const auto identity=sceneIdentity(hardware);
     if(!sceneEditor)
     {
         const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
         sceneEditor=std::make_unique<SceneInputEditor>(configuration.scene,configuration.inputCount,configuration.directPcmSideSurround,
             [safe](const SceneSettings& value)
             {
-                if(!safe||!safe->isEnabled()||!safe->usesHardwareInput||!safe->usesHardwareInput())return;
-                juce::String error;if(!validateScene(value,safe->configuration.inputCount,error)){safe->setStatus(error);return;}
+                if(!safe||!safe->isEnabled()||!safe->editablePcm())return;
+                juce::String error;if(!validateScene(value,safe->configuration.inputCount,error)){safe->setStatus(spatialErrorText(error,"입력 배치를 적용하지 못했습니다. 바꾼 값을 확인하세요."));return;}
                 safe->configuration.scene=value;safe->inputs.setSelectedId(1,juce::dontSendNotification);
                 safe->candidates.setSelectedId(1,juce::dontSendNotification);
-                safe->sceneEditorIdentity.clear();
-                if(safe->onDraftEdited)safe->onDraftEdited();safe->scheduleApply();
+                safe->sceneEditorIdentity=safe->sceneIdentity(true);
+                safe->scene->refresh(safe->configuration);
+                if(safe->onDraftEdited)safe->onDraftEdited();
+                if(safe)safe->scheduleApply();
             });
         sceneEditor->setImmediateApply(true);sceneEditor->setCompactLayout(true);panel.addAndMakeVisible(*sceneEditor);
     }
@@ -519,6 +533,9 @@ void SpatialRendererComponent::refreshSceneEditor()
         sceneEditor->setScene(configuration.scene,configuration.inputCount,configuration.directPcmSideSurround,hardware);
         sceneEditorIdentity=identity;
     }
+    const bool measured=(configuration.destination==RenderDestination::headphones||rendererUsesXtc(configuration))
+        &&std::any_of(configuration.virtualBrirs.begin(),configuration.virtualBrirs.end(),[](const auto& a){return a.hasMeasuredDirection;});
+    sceneEditor->setPositionHint(listeningStereo,measured||processing.getSelectedId()==4);
     sceneEditor->setVisible(true);
 }
 bool SpatialRendererComponent::openHeadphoneCorrection(const juce::File& measurement)
@@ -526,17 +543,17 @@ bool SpatialRendererComponent::openHeadphoneCorrection(const juce::File& measure
     if (!isEnabled() || !createHeadphoneEditor)return false;
     if(editorWindow||hasFeatureEditor())
     {
-        if(measurement!=juce::File{})setStatus("Close the current Renderer editor, then use the saved headphone measurement again.");
+        if(measurement!=juce::File{})setStatus(juce::String::fromUTF8("열려 있는 편집 창을 닫은 뒤 저장한 헤드폰 측정을 다시 사용하세요."));
         if(editorWindow)editorWindow->toFront(true);return false;
     }
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     const auto factory=createHeadphoneEditor;
     auto content=factory(measurement);
     if(!safe || !safe->isEnabled() || safe->editorWindow || safe->hasFeatureEditor())return false;
-    if(!content){safe->setStatus("The correction draft could not be created. The saved measurement is retained.");return false;}
+    if(!content){safe->setStatus(juce::String::fromUTF8("헤드폰 보정 초안을 만들지 못했습니다. 저장한 측정은 그대로입니다."));return false;}
     safe->showEditor(std::move(content),juce::String::fromUTF8("헤드폰 보정"));
     const bool opened=safe && (safe->editorWindow!=nullptr||safe->hasFeatureEditor());
-    if(safe && !opened)safe->setStatus("The correction draft window could not open. The saved measurement is retained.");
+    if(safe && !opened)safe->setStatus(juce::String::fromUTF8("헤드폰 보정 창을 열지 못했습니다. 저장한 측정은 그대로입니다."));
     return opened;
 }
 void SpatialRendererComponent::showPreparationSection(bool prefix)
@@ -608,7 +625,7 @@ void SpatialRendererComponent::importResponses()
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     auto editor=std::make_unique<xtc::SpatialImpulseImportComponent>(configuration.listeningLayout,configuration.speakerDistanceMetres,[safe](const auto& batch)
     {
-        if(!safe)return;juce::String error;if(!safe->attachResponses(batch,error)){if(safe->responseImporter)safe->responseImporter->showAttachError(error);safe->setStatus(error);}
+        if(!safe)return;juce::String error;if(!safe->attachResponses(batch,error)){error=spatialErrorText(error,"응답을 연결하지 못했습니다. 응답 파일을 다시 확인하세요.");if(safe->responseImporter)safe->responseImporter->showAttachError(error);safe->setStatus(error);}
         else if(safe->workbenchMode&&safe->workspaceSurface==WorkspaceSurface::headphoneBrirPreparation){if(safe->responseImporter)safe->responseImporter->showAttachSuccess((int)batch.assignments.size());safe->resized();}
         else {safe->responseEditorOpen=false;if(safe->responseImporter)safe->responseImporter->setVisible(false);safe->resized();}
     },true);
@@ -620,14 +637,14 @@ void SpatialRendererComponent::importResponses()
 void SpatialRendererComponent::importHrtfModel()
 {
     if(!isEnabled()||chooser)return;
-    chooser=std::make_unique<juce::FileChooser>("Import prepared personal HRTF model",juce::File(),"*.sparchrtf");
+    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("개인 HRTF 모델 가져오기"),juce::File(),"*.sparchrtf");
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const auto& dialog)
     {
         if(!safe)return;const auto file=dialog.getResult();
         if(file!=juce::File())
         {
-            const auto context=juce::JSON::toString(serialise(safe->configuration));const auto generation=++safe->modelImportGeneration;safe->setStatus("Loading and checking the personal HRTF model...");
+            const auto context=juce::JSON::toString(serialise(safe->configuration));const auto generation=++safe->modelImportGeneration;safe->setStatus(juce::String::fromUTF8("개인 HRTF 모델을 읽고 확인하는 중입니다."));
             safe->pool.addJob([safe,file,context,generation]
             {
                 auto loaded=LearnedHrtfModel::load(file.getFullPathName().toStdString());juce::String error,hash;
@@ -641,9 +658,9 @@ void SpatialRendererComponent::importHrtfModel()
                 juce::MessageManager::callAsync([safe,file,context,generation,error,hash]
                 {
                     if(!safe||safe->modelImportGeneration!=generation)return;
-                    if(error.isNotEmpty()){safe->setStatus("HRTF import failed: "+error);return;}
+                    if(error.isNotEmpty()){safe->setStatus(spatialFailureText("HRTF 모델을 가져오지 못했습니다.",error));return;}
                     if(!safe->isEnabled()||context!=juce::JSON::toString(serialise(safe->configuration)))
-                    {safe->setStatus("HRTF import cancelled: the project settings changed.");return;}
+                    {safe->setStatus(juce::String::fromUTF8("프로젝트 설정이 바뀌어 HRTF 모델 가져오기를 취소했습니다."));return;}
                     safe->configuration.learnedHrtfFile=file.getFullPathName();safe->configuration.learnedHrtfSha256=hash;safe->configuration.learnedHrtfEnabled=true;
                     safe->configuration.continuousBrir=true;safe->modelledField.setToggleState(true,juce::dontSendNotification);
                     // refreshFromConfiguration reads the recipe, not the old
@@ -665,20 +682,20 @@ void SpatialRendererComponent::removeHrtfModel()
 }
 bool SpatialRendererComponent::attachResponses(const ImpulseBatchResult& batch,juce::String& error)
 {
-    if(!isEnabled()){error="Project editing is locked.";return false;}
+    if(!isEnabled()){error=juce::String::fromUTF8("지금은 프로젝트를 편집할 수 없습니다.");return false;}
     if(!applyImpulseBatch(configuration,batch,error))return false;
     if(onDraftEdited)onDraftEdited();
     candidates.setSelectedId(1,juce::dontSendNotification);scene->refresh(configuration);updatePreview();
     if(workbenchMode&&workspaceSurface==WorkspaceSurface::headphoneBrirPreparation)
     {setStatus(juce::String::fromUTF8("원본 연결이 변경되었습니다. 준비 결과를 확인한 뒤 공간 구성에서 명시적으로 적용하세요."));updateEnabled();resized();return true;}
-    setStatus("Responses attached. Preparing the selected Renderer; source files are unchanged.");requestApply();return true;
+    setStatus(juce::String::fromUTF8("응답을 연결했습니다. 선택한 재생 방식으로 필터를 준비합니다. 원본 파일은 바꾸지 않습니다."));requestApply();return true;
 }
 void SpatialRendererComponent::browse()
 {
-    if(chooser)return;chooser=std::make_unique<juce::FileChooser>("Open optional renderer lab package",package.manifest,"*.json");
+    if(chooser)return;chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("렌더러 프리셋 열기"),package.manifest,"*.json");
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const auto& dialog)
-    {if(!safe)return;const auto file=dialog.getResult();if(file!=juce::File())safe->loadPackage(file);juce::MessageManager::callAsync([safe]{if(safe)safe->chooser.reset();});});
+    {if(!safe)return;const auto file=dialog.getResult();if(safe->isEnabled()&&file!=juce::File())safe->loadPackage(file);juce::MessageManager::callAsync([safe]{if(safe)safe->chooser.reset();});});
 }
 void SpatialRendererComponent::loadPackage(const juce::File& file){beginLoad(file,false);}
 void SpatialRendererComponent::beginLoad(const juce::File& file,bool apply)
@@ -692,7 +709,7 @@ void SpatialRendererComponent::beginLoad(const juce::File& file,bool apply)
         job->useXtc=speakerXtc.getToggleState();
     }
     pending=job;pool.addJob([job,file]{job->result=loadRendererPackage(file,[job]{return job->cancelled.load();});job->ready.store(true);});
-    setStatus(apply?"Validating package before preparing the common field...":"Reading optional lab package...");updateEnabled();startTimer(40);
+    setStatus(juce::String::fromUTF8(apply?"프리셋 파일을 확인 중입니다. 기존 재생을 유지합니다.":"프리셋 파일을 읽는 중입니다."));updateEnabled();startTimer(40);
 }
 void SpatialRendererComponent::timerCallback()
 {
@@ -705,35 +722,51 @@ void SpatialRendererComponent::timerCallback()
     if(isShowing()){updateStatusDisplay();listeningControls.refresh();}
     if(isShowing())
     {
-        const bool hardware=!usesHardwareInput||usesHardwareInput();
+        const bool hardware=workbenchMode?editablePcm():!usesHardwareInput||usesHardwareInput();
         if(workbenchMode)
-        {if(sceneEditor&&sceneEditor->isSceneEditable()!=(usesHardwareInput&&usesHardwareInput())){refreshSceneEditor();resized();}}
+        {if(sceneEditor&&sceneEditor->isSceneEditable()!=editablePcm()){refreshSceneEditor();resized();}}
         else if(sceneButton.isVisible()!=hardware){updateEnabled();resized();}
     }
     if(applyDue>0&&juce::Time::getMillisecondCounterHiRes()>=applyDue){applyDue=0;juce::String error;requestApply(error);}
     if(!pending){if(!isShowing()&&applyDue==0)stopTimer();return;}if(!pending->ready.load())return;
     auto job=std::move(pending);if(!isShowing())stopTimer();
-    if(!job->result){setStatus("Package could not be loaded: "+job->result.error);updateEnabled();return;}
+    if(!job->result)
+    {
+        setStatus(juce::String::fromUTF8("프리셋의 JSON과 응답 WAV를 확인한 뒤 다시 여세요."),job->apply);
+        status.setTooltip(spatialErrorText(job->result.error,"프리셋을 읽지 못했습니다."));updateEnabled();return;
+    }
     if(job->apply)
     {
-        if(job->expectedHash!=job->result.hash||job->configurationSnapshot!=juce::JSON::toString(serialise(configuration)))setStatus("Package or draft changed during preparation. Review and apply again.");
-        else if(!isEnabled())setStatus("Project lock cancelled the pending apply.");
+        if(job->expectedHash!=job->result.hash||job->configurationSnapshot!=juce::JSON::toString(serialise(configuration)))setStatus(juce::String::fromUTF8("준비 중 프리셋이나 설정이 바뀌었습니다. 프리셋을 다시 선택해 적용하세요."));
+        else if(!isEnabled())setStatus(juce::String::fromUTF8("프로젝트 편집이 잠겨 적용을 취소했습니다."));
         else
         {
             const auto found=std::find_if(job->result.presets.begin(),job->result.presets.end(),[&](const auto& p){return p.id==job->presetId;});
             SpatialConfiguration next;juce::String error;
-            if(found==job->result.presets.end())setStatus("Candidate identity changed.");
-            else if(!configureRendererPreset(configuration,*found,job->input,job->direction,job->retainEq,next,error))setStatus(error);
-            else if(onApplyPreset){next.destination=job->destination;next.speakerXtcEnabled=job->useXtc;next.rendererMode=RendererMode::spatial;next.roleManagedOutputs=true;next.fixedRmsGain=true;next.spatialAutoGain=true;next.spatialGainTrimDb=0;next.headphoneGainDb=0;next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;for(auto& cell:next.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}setStatus("Preparing package field for the selected output adapter...");submitPlaybackConfiguration(next);}
+            if(found==job->result.presets.end())setStatus(juce::String::fromUTF8("프리셋 파일이 바뀌었습니다. 프리셋을 다시 여세요."));
+            else if(!configureRendererPreset(configuration,*found,job->input,job->direction,job->retainEq,next,error))setStatus(spatialErrorText(error));
+            else if(onApplyPreset)
+            {
+                next.destination=job->destination;next.speakerXtcEnabled=job->useXtc;
+                next.rendererMode=RendererMode::spatial;next.roleManagedOutputs=next.fixedRmsGain=true;
+                next.spatialAutoGain=true;next.spatialGainTrimDb=next.headphoneGainDb=0;
+                next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;
+                for(auto& cell:next.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}
+                next.spatialBypassed=next.stereoListening=next.stereoXtc=next.stereoXtcTracking=false;
+                setStatus(juce::String::fromUTF8("선택한 출력으로 프리셋을 준비 중입니다."));
+                const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
+                submitPlaybackConfiguration(next,nullptr,true);
+                if(!safe)return;
+            }
         }
     }
     else
     {
         package=std::move(job->result);candidates.clear(juce::dontSendNotification);candidates.addItem(juce::String::fromUTF8("현재 프로젝트 · BRIR"),1);
         for(size_t i=0;i<package.presets.size();++i)candidates.addItem(package.presets[i].label,(int)i+2);
-        candidates.setSelectedId(2,juce::dontSendNotification);updatePreview();setStatus("Package reviewed; no filters installed yet.");
+        candidates.setSelectedId(2,juce::dontSendNotification);updatePreview();setStatus(juce::String::fromUTF8("프리셋을 확인했습니다. 목록에서 고른 뒤 필터 준비·적용을 누르세요."));
     }
-    updateEnabled();
+    updateEnabled();resized();
 }
 void SpatialRendererComponent::openHardwareInputMapping()
 {
@@ -751,19 +784,22 @@ void SpatialRendererComponent::openHardwareInputMapping()
 void SpatialRendererComponent::selectCandidate(int index){candidates.setSelectedId(index+2,juce::sendNotificationSync);}
 PerceptualFieldSettings SpatialRendererComponent::readFieldControls() const
 {
+    // A slider rounds to its steps, so -7 reads back as -6.999999999999997. Keep the stored value while the slider still shows it.
+    const auto read=[](const juce::Slider& slider,double& stored,double scale=1.0)
+    {if(slider.getNormalisableRange().snapToLegalValue(stored*scale)!=slider.getValue())stored=slider.getValue()/scale;};
     auto f=configuration.field;f.directPolicy=directPolicy.getSelectedId()-1;f.decoderReference=decoderReference.getSelectedId()==2?1:0;f.enabled=true;f.mode=mode.getSelectedId()-1;f.taps=length.getSelectedId();
-    f.directDb=parameters[0].getValue();f.earlyDb=parameters[1].getValue();f.lateDb=parameters[2].getValue();f.directWindowMs=parameters[3].getValue();f.earlyLowpassHz=20000;f.earlyAllpass=0;
-    f.latePredelayMs=parameters[6].getValue();f.rtLowSeconds=parameters[7].getValue();f.rtHighSeconds=parameters[8].getValue();f.dampingHz=parameters[9].getValue();f.lateWidth=parameters[10].getValue();f.seed=(int)parameters[11].getValue();
+    read(parameters[0],f.directDb);read(parameters[1],f.earlyDb);read(parameters[2],f.lateDb);read(parameters[3],f.directWindowMs);f.earlyLowpassHz=20000;f.earlyAllpass=0;
+    read(parameters[6],f.latePredelayMs);read(parameters[7],f.rtLowSeconds);read(parameters[8],f.rtHighSeconds);read(parameters[9],f.dampingHz);read(parameters[10],f.lateWidth);f.seed=(int)parameters[11].getValue();
     f.lateModel=lateModel.getSelectedId()==2?1:0;f.hasDirectionalLateRecipe=f.hasDirectionalLateRecipe||directionalRecipeAuthored||f.lateModel==1;
     f.directionalScattering=lateScattering.getToggleState();f.directionalMeanCompensation=lateMeanCompensation.getToggleState();
-    for(size_t i=0;i<directionalRt.size();++i)f.directionalRtSeconds[i/3][i%3]=directionalRt[i].getValue();
+    for(size_t i=0;i<directionalRt.size();++i)read(directionalRt[i],f.directionalRtSeconds[i/3][i%3]);
     f.room.profile=roomProfile.getSelectedId();f.room.algorithm=3;
     if(f.room.profile>0||f.mode<=1){f.archivedRecipe=juce::var{};if(f.room.profile==0)f.room=perceptualRoomPreset(1);}
-    f.room.size=roomParameters[0].getValue()/100;f.room.scattering=roomParameters[1].getValue()/100;
-    f.room.audience=roomParameters[2].getValue()/100;f.room.earlyBuildMs=roomParameters[3].getValue();
-    f.room.wallSplayDegrees=roomParameters[4].getValue();f.room.horizontalBeamDegrees=roomParameters[5].getValue();
-    f.room.verticalBeamDegrees=roomParameters[6].getValue();f.room.earlyCeilingDb=roomParameters[7].getValue();
-    for(size_t group=0;group<3;++group)for(size_t band=0;band<3;++band)f.room.absorption[group][band]=roomParameters[8+group*3+band].getValue()/100;
+    read(roomParameters[0],f.room.size,100);read(roomParameters[1],f.room.scattering,100);
+    read(roomParameters[2],f.room.audience,100);read(roomParameters[3],f.room.earlyBuildMs);
+    read(roomParameters[4],f.room.wallSplayDegrees);read(roomParameters[5],f.room.horizontalBeamDegrees);
+    read(roomParameters[6],f.room.verticalBeamDegrees);read(roomParameters[7],f.room.earlyCeilingDb);
+    for(size_t group=0;group<3;++group)for(size_t band=0;band<3;++band)read(roomParameters[8+group*3+band],f.room.absorption[group][band],100);
     return f;
 }
 SpatialConfiguration SpatialRendererComponent::decoderReferenceDraft() const
@@ -823,7 +859,7 @@ void SpatialRendererComponent::syncFieldControls(bool force)
     for(size_t i=0;i<directionalRt.size();++i)slider(directionalRt[i],f.directionalRtSeconds[i/3][i%3]);
     toggle(modelledField,configuration.continuousBrir);
     toggle(learnedHrtf,configuration.learnedHrtfEnabled);
-    learnedHrtfStatus.setText(configuration.learnedHrtfFile.isNotEmpty()?juce::File(configuration.learnedHrtfFile).getFileName():"No imported model; measured-response field is retained.",juce::dontSendNotification);
+    learnedHrtfStatus.setText(configuration.learnedHrtfFile.isNotEmpty()?juce::File(configuration.learnedHrtfFile).getFileName():juce::String::fromUTF8("가져온 모델 없음 · 실측 응답 필드 사용"),juce::dontSendNotification);
     const double values[]={f.directDb,f.earlyDb,f.lateDb,f.directWindowMs,f.earlyLowpassHz,f.earlyAllpass,f.latePredelayMs,f.rtLowSeconds,f.rtHighSeconds,f.dampingHz,f.lateWidth,(double)f.seed};
     for(int i=0;i<12;++i)slider(parameters[(size_t)i],values[i]);
     const bool retired=f.archivedRecipe.isObject()&&(fieldHasEarly(f.mode)||fieldHasLate(f.mode));
@@ -892,10 +928,10 @@ bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool spe
 bool SpatialRendererComponent::selectPlaybackDestination(bool headphones,juce::String& error,bool speakerXtcChoice)
 {
     error.clear();
-    if(!isEnabled()||pending){error="Finish the current Renderer operation.";return false;}
+    if(!isEnabled()||pending){error=juce::String::fromUTF8("진행 중인 공간 처리 작업이 끝난 뒤 다시 시도하세요.");return false;}
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     if(!stagePlaybackDestination(headphones,speakerXtcChoice)||!safe)
-    {error="The Renderer closed while staging the selected output.";return false;}
+    {error=juce::String::fromUTF8("출력을 바꾸는 중에 공간 구성이 닫혔습니다.");return false;}
     return requestApply(error);
 }
 void SpatialRendererComponent::editListeningSelection(bool stereo,bool xtc)
@@ -983,11 +1019,11 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
     const auto reject=[this,&error](const juce::String& reason,bool retry=true)
     {error=reason;setStatus(reason,retry);return false;};
     applyDue=0;
-    if(pending||!isEnabled())return reject("Finish the current Renderer operation.",false);
+    if(pending||!isEnabled())return reject(juce::String::fromUTF8("진행 중인 공간 처리 작업이 끝난 뒤 다시 시도하세요."),false);
     if(invalidHeadphoneBed&&!listeningBypass&&!listeningStereoXtc)
     {return reject(juce::String::fromUTF8("저장된 헤드폰 + BED 직접 출력은 사용할 수 없습니다. 공간 처리 또는 스테레오 XTC를 명시적으로 선택하세요."));}
-    controlEditsPending=true;
     if(processing.getSelectedId()==2&&candidates.getSelectedId()>=2){beginLoad(package.manifest,true);return pending!=nullptr;}
+    controlEditsPending=true;
     auto next=configuration;next.spatialBypassed=listeningBypass;next.stereoXtc=listeningStereoXtc;next.stereoListening=listeningStereo;next.rendererMode=processing.getSelectedId()==2?RendererMode::spatial:RendererMode::direct;
     next.stereoXtcTracking=listeningTracking&&listeningStereoXtc&&destination.getSelectedId()==1;next.trackingDistanceMetres=listeningDistance;
     if(listeningStereo)next.rendererMode=destination.getSelectedId()==2&&speakerXtc.getToggleState()?RendererMode::xtcOnly:RendererMode::direct;
@@ -995,18 +1031,17 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
     const auto editedField=readFieldControls();
     if(validPerceptualField(editedField))next.field=editedField;
     else if(!next.spatialBypassed&&next.rendererMode==RendererMode::spatial&&!listeningStereo)
-    {return reject(editedField.archivedRecipe.isObject()?"Stored filters are retained. Choose RFZ, Hall or Intimate before generating new room filters.":"Check field parameters: high-band decay must not exceed low-band decay.");}
+    {return reject(editedField.archivedRecipe.isObject()?juce::String::fromUTF8("저장된 필터를 유지합니다. 새 공간 필터를 만들려면 공간 모델을 먼저 선택하세요."):juce::String::fromUTF8("공간 설정을 확인하세요. 고역 잔향 시간은 저역보다 길 수 없습니다."));}
     // Invalid, unapplied field edits must not prevent switching to PCM bypass
     // or Stereo XTC. Keep the last valid stored recipe for these dry modes.
     next.field.enabled=next.rendererMode==RendererMode::spatial&&!listeningStereo;
-    if(next.field.enabled&&next.field.mode==0)next.brirPlaybackTaps=next.field.taps;
     next.enabled=true;next.rawBrirPlayback=true;next.projectWorkflow=true;next.sharedModel=false;
     next.roleManagedOutputs=true;next.fixedRmsGain=true;
     const bool virtualStereo=destination.getSelectedId()==1&&speakerXtc.getToggleState();
     next.headphoneRoom.mode=virtualStereo?1:0;next.headphoneRoom.matchReferenceLevel=false;
     if(virtualStereo){next.rendererMode=RendererMode::spatial;next.headphoneRoom.useSpeakerGenerator=true;}
     if(regenerateVirtualReference&&virtualStereo&&!next.spatialBypassed)next.headphoneRoom.physicalReferencePlayback=true;
-    if(virtualStereo&&next.inputCount<2)return reject("Virtual Stereo XTC requires two active inputs.");
+    if(virtualStereo&&next.inputCount<2)return reject(juce::String::fromUTF8("가상 스테레오 XTC에는 사용 중인 입력이 2개 필요합니다."));
     next.destination=next.rendererMode==RendererMode::xtcOnly?RenderDestination::speakers:destination.getSelectedId()==1?RenderDestination::headphones:RenderDestination::speakers;
     next.continuousBrir=modelledField.getToggleState(); // Retain the preference while auditioning Stereo or XTC.
     next.speakerXtcEnabled=processing.getSelectedId()!=4&&(next.rendererMode==RendererMode::xtcOnly||speakerXtc.getToggleState());
@@ -1014,49 +1049,80 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
     next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;
     clearRetiredNativeInputProcessing(next);
     for(auto& cell:next.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}
-    next.rawHeadphoneEqEnabled=keepEq.getToggleState();next.spatialAutoGain=true;next.spatialGainTrimDb=0;next.spatialBypassGainDb=0;next.headphoneGainDb=0;
+    next.rawHeadphoneEqEnabled=keepEq.getToggleState();next.spatialBypassGainDb=0;
+    // Fixed RMS ignores the older gain settings. Reset them when that policy is
+    // chosen, not on every later apply, which would alter an opened Project.
+    if(!configuration.fixedRmsGain){next.spatialAutoGain=true;next.spatialGainTrimDb=next.headphoneGainDb=0;}
     if((!usesHardwareInput||usesHardwareInput())&&!next.stereoListening&&inputs.getSelectedId()!=1)
     {
-        if(inputs.getSelectedId()==2&&next.inputCount<2)return reject("Stereo input requires two active inputs.");
+        if(inputs.getSelectedId()==2&&next.inputCount<2)return reject(juce::String::fromUTF8("스테레오 입력에는 사용 중인 입력이 2개 필요합니다."));
         next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;next.matrix.clear();
         next.virtualLayout=inputs.getSelectedId()==3&&directions.getText()=="BC"?LayoutKind::monoRear:LayoutKind::combined;
         if(inputs.getSelectedId()==2)next.matrix={{0,"FL",1},{1,"FR",1}};else next.matrix={{0,directions.getText().toStdString(),1}};
         next.scene.sources.clear();
         if(inputs.getSelectedId()==2)next.scene.sources=pcmScene(2,false);
-        else {const auto catalogue=channelCatalogue();const int at=findChannel(catalogue,directions.getText().toStdString());if(at<0)return reject("Choose an object direction.");const auto& d=catalogue.channels[(size_t)at];next.scene.sources.push_back({"Object 1",0,SceneSourceKind::object,{d.azimuthDegrees,d.elevationDegrees,1},1,0});}
+        else {const auto catalogue=channelCatalogue();const int at=findChannel(catalogue,directions.getText().toStdString());if(at<0)return reject(juce::String::fromUTF8("오브젝트 방향을 선택하세요."));const auto& d=catalogue.channels[(size_t)at];next.scene.sources.push_back({"Object 1",0,SceneSourceKind::object,{d.azimuthDegrees,d.elevationDegrees,1},1,0});}
     }
-    SpatialConfiguration checked;if(!deserialise(serialise(next),checked,error))return reject(error);
-    setStatus("Preparing Renderer; existing playback remains active...");return submitPlaybackConfiguration(next,&error);
+    SpatialConfiguration checked;if(!deserialise(serialise(next),checked,error))return reject(spatialErrorText(error,"공간 설정이 올바르지 않습니다. 바꾼 값을 확인하세요."));
+    setStatus(juce::String::fromUTF8("공간 필터를 준비하는 중입니다. 기존 재생을 유지합니다."));return submitPlaybackConfiguration(next,&error);
 }
-bool SpatialRendererComponent::submitPlaybackConfiguration(const SpatialConfiguration& next,juce::String* failure)
+bool SpatialRendererComponent::submitPlaybackConfiguration(const SpatialConfiguration& next,juce::String* failure,bool packageCandidate)
 {
     juce::String error;
     if(failure)failure->clear();
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
-    const auto closed=[failure]{if(failure)*failure="The Renderer closed while validating the selected output.";return false;};
+    const auto closed=[failure]{if(failure)*failure=juce::String::fromUTF8("설정을 확인하는 중에 공간 구성이 닫혔습니다.");return false;};
     const auto reject=[this,failure](juce::String reason)
-    {if(reason.isEmpty())reason="The Renderer request was not accepted.";if(failure)*failure=reason;setStatus(reason,true);return false;};
-    const bool brirAccepted=!validateBrirPreparation||validateBrirPreparation(next,error);
+    {if(reason.isEmpty())reason=juce::String::fromUTF8("공간 처리 요청이 받아들여지지 않았습니다. 설정을 확인하고 다시 적용하세요.");if(failure)*failure=reason;setStatus(reason,true);return false;};
+    // Package files have just passed manifest and PCM validation. The session
+    // verifies the replacement bank on its worker before publishing anything.
+    const bool brirAccepted=packageCandidate||!validateBrirPreparation||validateBrirPreparation(next,error);
     if(!safe)return closed();
     if(!brirAccepted)
     {
         if(onBrirPreparationDraft)onBrirPreparationDraft(next);
-        if(!safe){if(failure)*failure="The Renderer closed while staging the selected output.";return false;}
+        if(!safe){if(failure)*failure=juce::String::fromUTF8("출력을 바꾸는 중에 공간 구성이 닫혔습니다.");return false;}
         return reject(error);
     }
     const bool playbackAccepted=!validatePlaybackConfiguration||validatePlaybackConfiguration(next,error);
     if(!safe)return closed();
     if(!playbackAccepted)return reject(error);
-    if(onApplyPreset){controlEditsPending=false;onApplyPreset(next);return true;}
-    return reject("The Renderer apply owner is unavailable.");
+    if(onApplyPreset)
+    {
+        controlEditsPending=false;
+        if(packageCandidate)
+        {
+            modelledField.getProperties().remove("renderer.sourceValue");
+            candidates.setSelectedId(1,juce::dontSendNotification);
+            const RendererPackageRequest scope(next);
+            onApplyPreset(next);return true;
+        }
+        onApplyPreset(next);return true;
+    }
+    return reject(juce::String::fromUTF8("지금은 공간 처리를 적용할 수 없습니다. 창을 다시 여세요."));
 }
 void SpatialRendererComponent::requestBypass(){if(pending){pending->cancelled.store(true);pending.reset();updateEnabled();}editSpatialBypass(true);requestApply();}
 void SpatialRendererComponent::enablementChanged()
 {
-    if(!isEnabled()){applyDue=0;controlEditsPending=false;headphonePresets->cancelRequests();syncFieldControls();updateEnabled();}
-    else {syncFieldControls(true);updateEnabled();resized();headphonePresets->refresh();}
-    if(!isEnabled()){invalidateFeatureEditors();if(editorWindow)delete editorWindow.getComponent();}
-    if(!isEnabled()&&pending&&pending->apply){pending->cancelled.store(true);pending.reset();updateEnabled();setStatus("Project lock cancelled the pending renderer apply.");}
+    if(!isEnabled())
+    {
+        applyDue=0;controlEditsPending=false;headphonePresets->cancelRequests();
+        responseImporter.reset();responseEditorOpen=false;selectedResponseId.clear();
+        originalBrirButton.getToggleStateValue()=false;
+        ++modelImportGeneration;chooser.reset();
+        if(pending){pending->cancelled.store(true);pending.reset();}
+        package={};candidates.clear(juce::dontSendNotification);
+        candidates.addItem(juce::String::fromUTF8("현재 프로젝트 · BRIR"),1);
+        candidates.setSelectedId(1,juce::dontSendNotification);
+        localRetryAvailable=false;lastPreparationReport.clear();
+        syncFieldControls();updateEnabled();invalidateFeatureEditors();
+        if(editorWindow)delete editorWindow.getComponent();
+    }
+    else
+    {
+        syncFieldControls(true);updateEnabled();resized();headphonePresets->refresh();
+        if(workspaceSurface==WorkspaceSurface::headphoneBrirPreparation&&!responseImporter)importResponses();
+    }
 }
 void SpatialRendererComponent::visibilityChanged()
 {
@@ -1066,16 +1132,14 @@ void SpatialRendererComponent::visibilityChanged()
 }
 void SpatialRendererComponent::setStatus(const juce::String& text, bool retryAvailable)
 {
-    lastPreparationReport=text;
+    lastPreparationReport=spatialReportText(text);
     localRetryAvailable=retryAvailable;
     updateStatusDisplay();
 }
 void SpatialRendererComponent::updateStatusDisplay()
 {
     const auto progress=readPreparationStatus?readPreparationStatus():juce::String();
-    auto text=progress.isNotEmpty()?progress:lastPreparationReport;
-    if(workbenchMode&&text.contains("Assign HPL/HPR for headphones or an FL/FR pair"))
-        text=destination.getSelectedId()==1?juce::String::fromUTF8("재생 구성에서 헤드폰 왼쪽·오른쪽 출력을 지정하세요."):juce::String::fromUTF8("재생 구성에서 전면 스피커 FL·FR 출력을 지정하세요.");
+    const auto text=localRetryAvailable||progress.isEmpty()?lastPreparationReport:spatialReportText(progress);
     const bool retryAvailable=!pending&&applyDue==0
         &&(localRetryAvailable||(readPreparationRetryAvailable&&readPreparationRetryAvailable()));
     if(status.getText()!=text){status.setText(text,juce::dontSendNotification);status.setTooltip(text);}
@@ -1146,7 +1210,7 @@ void SpatialRendererComponent::updateEnabled()
     decoderReferenceStatus.setText(candidates.getSelectedId()!=1?juce::String::fromUTF8("저장된 공간 기준입니다. 변경하려면 가져온 응답·편집 가능한 공간을 선택하세요.")
         :decoderReference.getSelectedId()!=2?juce::String::fromUTF8("다음 준비: 공간 기준은 Direct를 따릅니다.")
         :referencePolicy.decoderContext==DecoderReferenceContext::measuredNonModelledScene?juce::String::fromUTF8("다음 준비: Early·Late에는 별도의 짧은 측정 기준을 사용하고 Direct는 선택한 정책을 유지합니다.")
-        :referencePolicy.inactiveReason.trim(),juce::dontSendNotification);
+        :spatialReportText(referencePolicy.inactiveReason.trim()),juce::dontSendNotification);
     parameterLabels[3].setText(referencePolicy.decoderContext==DecoderReferenceContext::measuredNonModelledScene&&directPolicy.getSelectedId()==2
         ?juce::String::fromUTF8("기준 창 (ms)"):juce::String::fromUTF8("짧은 창 (ms)"),juce::dontSendNotification);
     sourceButton.setEnabled(idle&&measured);timingButton.setEnabled(idle&&measured);timing.setEnabled(idle&&measured);
@@ -1163,7 +1227,7 @@ void SpatialRendererComponent::updateEnabled()
         ?juce::String::fromUTF8("실측 FL/FR 두 방향으로 모델 필드를 만듭니다. 다른 방향은 추가 실측이 아닌 모델 추정입니다. 물리 XTC와 회전 필드는 별도로 준비됩니다.")
         :juce::String::fromUTF8("측정 직접음으로 회전 가능한 모델 필드를 만듭니다. 측정하지 않은 방향은 모델 추정입니다. 실제 공간 응답 전체를 그대로 재현하는 모드가 아닙니다."));
     modelledField.setButtonText(modelledField.getToggleState()&&!modelledActive
-        ?"Modelled BRIR (stored; inactive in this mode)":juce::String::fromUTF8("모델 BRIR + 회전 머리 추적 (실험)"));
+        ?juce::String::fromUTF8("모델 BRIR (저장됨 · 현재 모드에서는 꺼짐)"):juce::String::fromUTF8("모델 BRIR + 회전 머리 추적 (실험)"));
     if(measuredHeadphones)
     {
         modelledField.setButtonText(juce::String::fromUTF8(modelledField.getToggleState()?
@@ -1181,12 +1245,10 @@ void SpatialRendererComponent::updateEnabled()
     lateModel.setEnabled(idle&&(native||trackedStereo)&&hasLate);lateDirection.setEnabled(idle&&(native||trackedStereo)&&directionalLate);
     lateScattering.setEnabled(idle&&(native||trackedStereo)&&directionalLate);lateMeanCompensation.setEnabled(idle&&(native||trackedStereo)&&directionalLate&&lateScattering.getToggleState());
     for(auto& slider:directionalRt)slider.setEnabled(idle&&(native||trackedStereo)&&directionalLate);
-    parameterLabels[1].setText("Early level rel. direct (dB)",juce::dontSendNotification);
-    parameterLabels[2].setText("Late level rel. direct (dB)",juce::dontSendNotification);
-    parameters[1].setTooltip("Scales surviving reflection paths relative to Direct. No per-source energy matching; absorbed or steered-away energy stays removed.");
-    parameters[2].setTooltip("Scales the reserved diffuse sends relative to Direct. No per-source energy matching.");
-    parameters[7].setTooltip("Low-band reference decay before surface loss. Inspect actual rendered decay separately.");
-    parameters[8].setTooltip("High-band reference decay before surface loss. Not a measured room RT60.");
+    parameters[1].setTooltip(juce::String::fromUTF8("남은 초기 반사의 크기를 직접음 기준으로 조절합니다. 소스마다 에너지를 맞추지 않습니다. 흡음되거나 다른 방향으로 빠진 에너지는 되살리지 않습니다."));
+    parameters[2].setTooltip(juce::String::fromUTF8("후기 잔향으로 보내는 확산음의 크기를 직접음 기준으로 조절합니다. 소스마다 에너지를 맞추지 않습니다."));
+    parameters[7].setTooltip(juce::String::fromUTF8("벽면 흡음을 적용하기 전의 저역 기준 감쇠 시간입니다. 실제 결과의 감쇠는 따로 확인하세요."));
+    parameters[8].setTooltip(juce::String::fromUTF8("벽면 흡음을 적용하기 전의 고역 기준 감쇠 시간입니다. 방에서 잰 RT60이 아닙니다."));
     for(size_t i=0;i<roomParameters.size();++i)roomParameters[i].setEnabled(idle&&(native||trackedStereo)&&roomParameterVisible(i));
     listeningControls.refresh();
 }
@@ -1205,10 +1267,10 @@ juce::String SpatialRendererComponent::brirResponseStateText() const
 {
     const bool processing=readBrirSourcePreparing&&readBrirSourcePreparing();
     const bool armed=!processing&&readBrirSourceArmed&&readBrirSourceArmed();
-    const auto state=armed?juce::String::fromUTF8("Armed · 공간 구성에 사용할 현재 응답")
+    const auto state=armed?juce::String::fromUTF8("준비 완료 · 공간 구성에서 필터 준비·적용을 누르세요")
         :processing?juce::String::fromUTF8("응답 처리 중"):juce::String::fromUTF8("현재 원본·설정 응답 미확정");
     const auto detail=readBrirSourcePreparationStatus?readBrirSourcePreparationStatus():juce::String{};
-    return state+(detail.isNotEmpty()?"\n"+detail:juce::String{});
+    return state+(detail.isNotEmpty()?"\n"+detail.upToFirstOccurrenceOf("\n",false,false):juce::String{});
 }
 void SpatialRendererComponent::refreshSelectedResponse()
 {
@@ -1239,31 +1301,33 @@ void SpatialRendererComponent::updatePreview()
     brirAssets.setText(brirs.isEmpty()?"No imported BRIR (built-in HRTF is available)":names(brirs),false);brirAssets.setTooltip(brirs.joinIntoString("\n"));
     orirAssets.setText(orirs.isEmpty()?"No ORIR attached":names(orirs),false);orirAssets.setTooltip(orirs.joinIntoString("\n"));
     const bool nativeSpeakers=processing.getSelectedId()==2&&destination.getSelectedId()==2&&!speakerXtc.getToggleState();
-    const juce::String firstField=nativeSpeakers?"No added field (native speakers)":configuration.virtualBrirs.empty()?"Direct HRTF (no added field)":juce::String::fromUTF8("측정 전체 응답");
+    const juce::String firstField=juce::String::fromUTF8(nativeSpeakers?"공간 추가 없음 (실제 스피커)":configuration.virtualBrirs.empty()?"직접 HRTF (공간 추가 없음)":"측정 전체 응답");
     if(mode.getItemText(0)!=firstField){const int selected=mode.getSelectedId();mode.changeItemText(1,firstField);mode.setSelectedId(selected,juce::dontSendNotification);}
     if(processing.getSelectedId()!=2||listeningStereo)
     {
         if(listeningStereo&&destination.getSelectedId()==1&&speakerXtc.getToggleState())
-        {details.setText("Virtual Stereo XTC uses the FL/FR pair already imported for headphone virtualization. Stereo input -> XTC C -> retained virtual room H -> headphone correction. Virtual XTC settings selects full, gated or frequency-decayed design responses for C; playback retains H. No second virtual BRIR import. Physical speaker XTC measurements remain separate.\n\nProject save stores the exact compiled filters. Preparation is asynchronous; an unsuccessful design keeps the installed audio. This is a one-position simulation, not proof of real-speaker cancellation or preference.",false);return;}
-        details.setText(listeningStereo
-            ?"Stereo target: FL/FR, with optional physical speaker XTC or headphone virtual FL/FR H*C. No added spatial field. Other named channels and objects are excluded from the two-ear target. Windows input format remains independent and is never changed by this selection.\n\nFixed reference RMS calibrates filters; the independent Atmos programme level is applied after decode and is not normalised away."
-            :"BED direct / AVR speakers: named BED channels go directly to matching speaker channels; objects render to the configured geometry. Use Scene / bass to edit sources. Custom outputs receive rendered endpoints; all bass and tactile outputs share the Scene.\n\nNo field or XTC is applied. Fixed reference RMS and Room/output correction remain active.",false);
+        {details.setText(juce::String::fromUTF8("가상 스테레오 XTC는 헤드폰 가상화용으로 가져온 FL·FR 응답을 사용합니다. 스테레오 입력 → XTC(C) → 가상 룸 응답(H) → 헤드폰 보정 순서입니다. 가상 XTC 설정에서 C를 설계할 응답을 전체·짧은 창·주파수별 감쇠 중에서 고르며, 재생에는 H를 그대로 사용합니다. 가상 XTC용 BRIR을 따로 가져오지 않습니다. 실제 스피커의 XTC 측정은 별도입니다.\n\n프로젝트를 저장하면 완성된 필터를 그대로 보관합니다. 필터는 재생과 별도로 준비하며, 설계에 실패하면 지금 재생하는 소리를 유지합니다. 한 위치를 계산한 시뮬레이션이며 실제 스피커의 크로스토크 제거나 청취 선호를 증명하지 않습니다."),false);return;}
+        details.setText(juce::String::fromUTF8(listeningStereo
+            ?"스테레오 재생: FL·FR을 사용하고, 스피커 XTC나 헤드폰 가상 XTC를 선택해 켤 수 있습니다. 공간은 더하지 않습니다. 다른 채널과 오브젝트는 두 귀의 목표에 포함하지 않습니다. Windows 입력 형식은 따로 정하며 이 선택으로 바뀌지 않습니다.\n\n음량 보정은 필터의 음량만 맞춥니다. Atmos 프로그램 음량은 디코딩한 뒤 따로 적용합니다."
+            :"BED 직접 출력 / AVR 스피커: BED 채널은 같은 이름의 스피커로 바로 보내고, 오브젝트는 설정한 스피커 위치에 맞춥니다. 소스는 입력 배치에서 편집합니다. 사용자 지정 출력은 처리된 출력 신호를 받으며, 저역과 진동 출력도 같은 입력 배치를 사용합니다.\n\n공간과 XTC는 적용하지 않습니다. 음량 보정과 룸·출력 보정은 계속 적용합니다."),false);
         return;
     }
     juce::String text;const int index=candidates.getSelectedId()-2;
-    if(juce::isPositiveAndBelow(index,(int)package.presets.size())){const auto& p=package.presets[(size_t)index];text=p.label+"\n"+p.description+"\n"+package.provenance+"\nPackage already contains its full field; no additional Early/Late is added.\n\n";}
+    if(juce::isPositiveAndBelow(index,(int)package.presets.size())){const auto& p=package.presets[(size_t)index];text=p.label+"\n"+p.description+"\n"+package.provenance+juce::String::fromUTF8("\n프리셋에 공간 전체가 들어 있어 초기 반사나 후기 잔향을 더하지 않습니다.\n\n");}
     else
     {
-        text=juce::String((int)configuration.virtualBrirs.size())+" response directions attached. Source files are never rewritten.\n";
+        text=juce::String((int)configuration.virtualBrirs.size())+juce::String::fromUTF8("개 방향의 응답이 연결되어 있습니다. 원본 파일은 바꾸지 않습니다.\n");
         for(const auto& b:configuration.virtualBrirs)text+=juce::String(b.channelId)+": "+juce::File(b.stereoFile).getFileName()+" [L "+juce::String(b.leftChannel+1)+", R "+juce::String(b.rightChannel+1)+"]"+(b.omniFile.isNotEmpty()?" + ORIR":"")+"\n";
     }
-    text+=(!usesHardwareInput||usesHardwareInput())?"\nHardware inputs: see Playback > Hardware input mapping for channel-to-direction assignments.\n":"\nVirtual input: channel identities and object metadata come from the incoming format. See Playback > Live input.\n";
-    text+="BRIR Preparation groups source-room correction, bass replacement and recording-prefix analysis. Direct-feature alignment and paired ITD are separate from removing a shared recording prefix. No shared recording clock can be inferred from WAV files.\n";
-    text+="Direct base uses linked-ear frequency-dependent decay suppression, or an optional short window. Neither isolates a perfectly anechoic HRIR. Early delay is relative to the source direct centre; recording prefix noise adds no hidden guard. Event filters add their own phase. Late uses one shared eight-port FDN. Inspect residual room energy and tail truncation.\n";
-    text+="\nPCM / object descriptors -> common Scene -> Direct/Early/Late and bass allocation -> complete endpoints -> output calibration/protection -> device PCM. No separate original-input SUB/TR route.\n";
-    if(nativeSpeakers)text+="Native speakers use a parametric directional field. Imported ear responses and source-room conditioning apply to headphone / XTC strategies, not this physical-speaker field.\n";
-    text+="Physical speakers use actual geometry. Headphones use the ear target and headphone correction. Static XTC and Custom FIRs are compiled into the same Renderer transfer; output room correction follows. Joint room/XTC optimization is not implemented.\n";
-    text+="Scene / bass edits BED, object and LFE identities in every mode. Object pose events interpolate continuously; the current UI edits their initial pose. New Windows-format switching and headphone virtual-XTC listening require device verification. FDFDN and listening preference are not implemented. Exact Project saves preserve prepared FIRs.";
+    text+=juce::String::fromUTF8(!usesHardwareInput||usesHardwareInput()
+        ?"\n실제 입력: 채널과 방향의 연결은 입력 배치에서 확인하세요.\n"
+        :"\n가상 입력: 채널 이름과 오브젝트 정보는 들어오는 형식을 따릅니다.\n");
+    text+=juce::String::fromUTF8("BRIR 준비에서는 원본 방 보정, 저역 교체, 앞부분 분석을 합니다. 직접음 정렬과 귀 사이 시간차는 공통 앞부분 제거와 별개입니다. WAV 파일만으로는 녹음들이 같은 시간 기준인지 알 수 없습니다.\n"
+        "직접음은 양쪽 귀를 함께 처리하는 주파수별 잔향 감쇠나 짧은 창으로 만듭니다. 어느 쪽도 완전한 무향 HRIR은 아닙니다. 초기 반사의 지연은 원본 직접음의 중심을 기준으로 합니다. 후기 잔향은 8채널 FDN 하나를 함께 사용합니다. 남은 방 에너지와 잘린 뒷부분을 확인하세요.\n"
+        "\nPCM·오브젝트 → 입력 배치 → 직접음·초기 반사·후기 잔향과 저역 배분 → 출력 → 출력 보정·보호 → 장치. SUB·TR에 원본 입력을 따로 보내지 않습니다.\n");
+    if(nativeSpeakers)text+=juce::String::fromUTF8("실제 스피커 재생에는 계산으로 만든 방향별 음장을 사용합니다. 가져온 귀 응답과 BRIR 준비는 헤드폰과 XTC 재생에만 적용합니다.\n");
+    text+=juce::String::fromUTF8("스피커 재생에는 실제 스피커 위치를, 헤드폰 재생에는 귀 응답과 헤드폰 보정을 사용합니다. 고정 XTC와 사용자 지정 FIR은 공간 필터에 합치고 룸 보정은 그 뒤에 적용합니다. 룸 보정과 XTC를 함께 최적화하지는 않습니다.\n"
+        "입력 배치에서 BED·오브젝트·LFE를 편집합니다. 오브젝트가 움직이면 위치를 이어서 바꾸며, 이 화면에서는 처음 위치를 편집합니다. 프로젝트를 저장하면 준비한 필터를 그대로 보관합니다.");
     details.setText(text,false);
 }
 void SpatialRendererComponent::resized()
@@ -1301,8 +1365,11 @@ void SpatialRendererComponent::resized()
     authoringSection.setVisible(!workbenchMode);
     if(!workbenchMode)authoringSection.setBounds(area.removeFromTop(44).reduced(16,2));
     auto progress=workbenchMode?juce::Rectangle<int>{}:area.removeFromTop(40).reduced(16,0);
-    applyButton.setVisible(!sourcePage&&displayedRetryAvailable);applyButton.setButtonText(juce::String::fromUTF8("준비 재시도"));
-    if(!sourcePage&&displayedRetryAvailable)
+    const bool showApply=displayedRetryAvailable||(!dedicatedSurface&&
+        (candidates.getSelectedId()>=2||(readBrirSourceArmed&&readBrirSourceArmed())));
+    applyButton.setVisible(!sourcePage&&showApply);
+    applyButton.setButtonText(juce::String::fromUTF8(displayedRetryAvailable?"준비 재시도":"필터 준비·적용"));
+    if(!sourcePage&&showApply)
     {
         if(workbenchMode){auto retry=area.removeFromTop(34).reduced(16,0);applyButton.setBounds(retry.removeFromLeft(165));}
         else applyButton.setBounds(progress.removeFromRight(165).reduced(2));
@@ -1316,7 +1383,7 @@ void SpatialRendererComponent::resized()
     const int width=std::max(280,viewport.getWidth()-viewport.getScrollBarThickness());
     const bool spatialMode=processing.getSelectedId()==2&&!listeningStereo;
     const bool virtualStereo=destination.getSelectedId()==1&&speakerXtc.getToggleState();
-    const bool hardware=!usesHardwareInput||usesHardwareInput();
+    const bool hardware=workbenchMode?editablePcm():!usesHardwareInput||usesHardwareInput();
     const bool prep=(spatialMode||virtualStereo)&&preparationEditor&&(!workbenchMode||workspaceSurface==WorkspaceSurface::headphoneBrirPreparation);
     const bool columns=width>=1400&&prep;
     const int inner=width-32,gap=16;
@@ -1416,7 +1483,7 @@ void SpatialRendererComponent::resized()
     if(preparationEditor)
     {
         const bool savedPreparation=configuration.learnedHrtfEnabled&&(modelledActive||trackedStereo);
-        preparationEditor->setEnabled(!savedPreparation);learnedHrtfStatus.setTooltip(savedPreparation?"Direct-sound preparation is saved inside the imported model. Refit the model offline to change it, or turn off Use imported HRTF model to edit measured BRIR preprocessing.":juce::String());
+        preparationEditor->setEnabled(!savedPreparation);learnedHrtfStatus.setTooltip(savedPreparation?juce::String::fromUTF8("직접음 처리는 가져온 모델 안에 저장되어 있습니다. 바꾸려면 모델을 이 앱 밖에서 다시 만드세요. 실측 BRIR 전처리를 편집하려면 ‘가져온 HRTF 모델 사용’을 끄세요."):juce::String());
         preparationEditor->setVisible(prep);preparationEditor->setBounds(prepX,prepY,prepWidth,columns?std::max(leftHeight,prepBody):prepBody);
     }
     panel.cards={sourceCard,fieldHeight>0?juce::Rectangle<int>(16,32+topHeight,inner,fieldHeight):juce::Rectangle<int>{}};
@@ -1435,7 +1502,8 @@ void SpatialRendererComponent::resized()
     if(modelledActive && trackingButton.isVisible())trackingButton.setBounds(row.removeFromRight(150));
     const bool physicalPairModel=modelledActive&&!configuration.learnedHrtfEnabled&&destination.getSelectedId()==2&&configuration.virtualBrirs.size()==2;
     modelledHint.setText(physicalPairModel?juce::String::fromUTF8("실측 FL/FR 기준 · 나머지 방향은 모델 추정")
-        :configuration.learnedHrtfEnabled?"Imported full-support HRTF bank; grid and source are recorded in the Preparation report.":trackedStereo?"Current-pose virtual FL/FR plant; same selected XTC generator follows the listener.":juce::String::fromUTF8("직접 HRTF: 양 귀 연동 짧은 창"),juce::dontSendNotification);
+        :configuration.learnedHrtfEnabled?juce::String::fromUTF8("가져온 HRTF 모델 · 전체 길이 사용 · 세부 내용은 준비 보고서")
+        :trackedStereo?juce::String::fromUTF8("현재 머리 위치의 가상 FL/FR · 선택한 XTC 설정이 청취자를 따라감"):juce::String::fromUTF8("직접 HRTF: 양 귀 연동 짧은 창"),juce::dontSendNotification);
     modelledHint.setBounds(row);modelledHint.setVisible((modelledActive||trackedStereo)&&row.getWidth()>=260);
     directPolicy.setBounds(row);directPolicy.setVisible(fieldVisible&&mode.getSelectedId()>1&&spatialMode&&!modelledActive);field.removeFromTop(8);
     const bool learnedVisible=measuredHeadphones?resolveHrtf:(modelledActive||trackedStereo);
@@ -1668,14 +1736,15 @@ void SpatialRendererComponent::layoutWorkspaceSurface()
         y=std::max(columns&&hasSources?y+384:y,detailY);
         place(responseResultHeading,28);
         brirPreparationSummary.setText(brirResponseStateText(),juce::dontSendNotification);
-        brirPreparationSummary.setTooltip(juce::String::fromUTF8("Armed는 현재 원본·처리 설정에 맞는 응답이 공간 구성에 사용할 수 있는 상태입니다. 실제 재생 적용이나 프로젝트 파일 저장을 뜻하지 않습니다.")+"\n"+brirPreparationSummary.getText());
+        brirPreparationSummary.setTooltip(juce::String::fromUTF8("준비 완료는 현재 설정의 응답을 공간 구성에 사용할 수 있다는 뜻입니다. 실제 재생 적용이나 프로젝트 파일 저장을 뜻하지 않습니다.")+"\n"
+            +(readBrirSourcePreparationStatus?readBrirSourcePreparationStatus():brirPreparationSummary.getText()));
         const int resultHeight=std::max(52,(int)std::ceil(ui::calculateTextHeight(brirPreparationSummary.getText(),(float)std::max(1,inner-8),brirPreparationSummary.getFont()))+12);
         place(brirPreparationSummary,resultHeight);
         const bool preparing=readBrirSourcePreparing&&readBrirSourcePreparing();
         const bool usesResponse=headphones||requiresMeasuredBrirPreparation(configuration);
         const bool canPrepare=usesResponse&&!configuration.virtualBrirs.empty()&&!preparing;
         prepareBrirButton.setEnabled(canPrepare);originalBrirButton.setEnabled(canPrepare);
-        prepareBrirButton.setButtonText(juce::String::fromUTF8("적용"));
+        prepareBrirButton.setButtonText(juce::String::fromUTF8("현재 설정으로 BRIR 준비"));
         originalBrirButton.setButtonText(juce::String::fromUTF8("처리 없이 원본 사용"));
         place(originalBrirButton,36);place(prepareBrirButton,36);
         if(readBrirSourceArmed&&readBrirSourceArmed())
@@ -1720,10 +1789,10 @@ bool SpatialRendererComponent::flushPendingControlEdits(juce::String& error)
     if(inlineEditors&&inlineEditors->hasPendingLiveEdits())
     {
         if(!isEnabled()||inlineEditorContext!=featureEditorContext())
-        {error="Playback source changed or editing is locked. Pending feature changes are retained.";return false;}
+        {error=juce::String::fromUTF8("재생 구성이 바뀌었거나 편집이 잠겼습니다. 적용하지 않은 변경은 그대로 둡니다.");return false;}
         const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
         if(!inlineEditors->flushPendingLiveEdits(error))return false;
-        if(!safe){error="Playback closed while saving feature changes.";return false;}
+        if(!safe){error=juce::String::fromUTF8("변경을 저장하는 중에 공간 구성이 닫혔습니다.");return false;}
     }
     if(!controlEditsPending)return true;
     if(!pending)requestApply(error);

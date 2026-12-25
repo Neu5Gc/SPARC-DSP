@@ -17,6 +17,8 @@ namespace xtc
 struct MeasurementAudioEngineTestAccess;
 class AppStateStore;
 
+inline juce::String disconnectedDeviceText() { return juce::String::fromUTF8 ("오디오 장치가 연결되지 않았습니다."); }
+
 enum class MeasurementActionType
 {
     none = 0,
@@ -153,6 +155,10 @@ public:
 
     double getMeasurementChannelTrimDb(int channel) const noexcept
     {return juce::isPositiveAndBelow(channel,128)?measurementChannelTrims[(size_t)channel]:0;}
+    double measurementTrimDbForRoute (MeasurementSignalRoute route, int channel) const noexcept
+    {
+        return route == MeasurementSignalRoute::processorInput ? 0.0 : getMeasurementChannelTrimDb (channel);
+    }
     bool setMeasurementChannelTrimDb(int channel,double db)
     {if(isMeasurementWorkflowBusy()||!juce::isPositiveAndBelow(channel,128)||!std::isfinite(db)||db<-36||db>12)return false;measurementChannelTrims[(size_t)channel]=db;return true;}
     bool initialise (juce::String& error, const juce::String& savedDeviceStateXml = {});
@@ -190,6 +196,20 @@ public:
     juce::String setMeasurementMicrophone (const juce::String& endpointId);
     juce::String measurementMicrophoneId() const;
     juce::String measurementMicrophoneName() const;
+    // A device pair opens under the output name; the microphone is the input side.
+    static juce::String primaryInputName (const juce::String& input, const juce::String& device)
+    { return input.isNotEmpty() ? input : device; }
+    // JUCE joins two Core Audio devices into one callback without a common clock.
+    static bool usesSeparateDeviceClocks (const juce::String& deviceType, const juce::String& input, const juce::String& output)
+    { return deviceType == "CoreAudio" && input.isNotEmpty() && output.isNotEmpty() && input != output; }
+    // Stricter than the rule above, for arrival times compared between two sweeps. A Windows driver pairs
+    // any two endpoints without a common clock and names the interface in the last parentheses.
+    static bool inputSharesOutputClock (const juce::String& deviceType, const juce::String& input, const juce::String& output);
+    bool measurementSharesOneClock() const;
+    /** True when played and recorded samples do not share one clock. */
+    bool measurementUsesSeparateClocks() const;
+    /** Korean notice for the page before a sweep; empty when one clock is used. */
+    juce::String separateClockNotice() const;
     juce::String measurementMicrophoneStatus() const;
     juce::BigInteger measurementInputMask() const;
     juce::StringArray measurementInputNames() const;
@@ -325,6 +345,7 @@ private:
         MeasurementExcitationPurpose purpose = MeasurementExcitationPurpose::roomResponse;
         juce::String responseCalibrationIdentity;
         juce::String measurementMicrophoneId, measurementMicrophoneName;
+        bool separateClocks = false;
         std::uint64_t microphoneDiscontinuityBaseline = 0;
         int outputChannel = 0;
         std::array<int, 2> levelCheckOutputChannels { 0, -1 };

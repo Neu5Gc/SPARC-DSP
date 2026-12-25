@@ -25,6 +25,7 @@ struct MicCalibrationCompensation
     bool valid = false;
     double sampleRate = 0.0;
     std::array<float, 2> gainLinear { 1.0f, 1.0f };
+    juce::String error;
     std::array<int, 2> sampleShift { 0, 0 };
 };
 

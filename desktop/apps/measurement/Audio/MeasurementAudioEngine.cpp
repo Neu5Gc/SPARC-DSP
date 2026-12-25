@@ -33,12 +33,13 @@ bool applyRequiredMeasurementSampleRate (juce::AudioDeviceManager& manager, juce
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     manager.getAudioDeviceSetup (setup);
     setup.sampleRate = requiredMeasurementSampleRateHz;
-    error = manager.setAudioDeviceSetup (setup, true);
+    // Changing the rate must not turn a default nobody chose into a saved choice.
+    error = manager.setAudioDeviceSetup (setup, manager.createStateXml() != nullptr);
     if (error.isEmpty())
     {
         auto* reopenedDevice = manager.getCurrentAudioDevice();
         if (reopenedDevice == nullptr || ! isRequiredMeasurementSampleRate (reopenedDevice->getCurrentSampleRate()))
-            error = "The selected audio device could not be opened at 48000 Hz.";
+            error = juce::String::fromUTF8 ("선택한 오디오 장치를 48000 Hz로 열 수 없습니다.");
     }
     return error.isEmpty();
 }
@@ -170,8 +171,8 @@ bool validateCaptureInputSelection (const juce::AudioIODevice& device,
         || (inputChannelCount == 2 && inputChannels[0] == inputChannels[1]))
     {
         error = minimumChannelCount == 2
-            ? "Select two distinct active measurement microphone channels."
-            : "Select one or two distinct active measurement microphone channels.";
+            ? juce::String::fromUTF8 ("서로 다른 마이크 입력 2개를 선택하세요.")
+            : juce::String::fromUTF8 ("측정할 마이크 입력을 선택하세요.");
         return false;
     }
 
@@ -181,7 +182,7 @@ bool validateCaptureInputSelection (const juce::AudioIODevice& device,
         const auto channel = inputChannels[(size_t) index];
         if (channel < 0 || ! activeInputs[channel])
         {
-            error = "A selected measurement microphone input is not active.";
+            error = juce::String::fromUTF8 ("선택한 마이크 입력이 꺼져 있습니다. 오디오 장치에서 입력을 켜세요.");
             return false;
         }
     }
@@ -347,7 +348,7 @@ MeasurementAudioEngine::~MeasurementAudioEngine()
 
 bool MeasurementAudioEngine::initialise (juce::String& error, const juce::String& savedDeviceStateXml)
 {
-    if (ux_lab::isReviewMode()) {error=ux_lab::disconnectedReason();return false;}
+    if (ux_lab::isReviewMode()) {error=disconnectedDeviceText();return false;}
     if (! ownsAudioCallback)
     {
         error = "An externally hosted measurement session cannot initialise its own audio device.";
@@ -371,7 +372,7 @@ bool MeasurementAudioEngine::initialise (juce::String& error, const juce::String
                                                         {},
                                                         nullptr);
         else
-            initialiseError = "Saved audio device state could not be parsed.";
+            initialiseError = juce::String::fromUTF8 ("저장된 오디오 장치 설정을 읽을 수 없습니다.");
     }
 
     deviceRecovery.start();
@@ -518,14 +519,14 @@ void MeasurementAudioEngine::attachMicrophonePreferences (AppStateStore& store)
 
 juce::String MeasurementAudioEngine::setMeasurementMicrophone (const juce::String& endpointId)
 {
-    if (ux_lab::isReviewMode()) return ux_lab::disconnectedReason();
+    if (ux_lab::isReviewMode()) return disconnectedDeviceText();
     if (isMeasurementWorkflowBusy()) return juce::String::fromUTF8 ("측정 작업이 끝난 뒤 마이크를 변경하세요.");
     juce::String name;
     if (endpointId.isNotEmpty())
     {
         for (const auto& device : availableMeasurementMicrophones())
             if (device.id == endpointId) { name = device.name; break; }
-        if (name.isEmpty()) return juce::String::fromUTF8 ("선택한 Windows 측정 마이크를 찾을 수 없습니다.");
+        if (name.isEmpty()) return juce::String::fromUTF8 ("측정 마이크를 찾을 수 없습니다. 연결을 확인하세요.");
     }
     {
         const juce::ScopedLock lock (getDeviceManager().getAudioCallbackLock());
@@ -566,16 +567,63 @@ juce::String MeasurementAudioEngine::measurementMicrophoneId() const { return se
 juce::String MeasurementAudioEngine::measurementMicrophoneName() const
 {
     if (independentMicrophoneSelected) return selectedMicrophoneName.isNotEmpty()
-        ? selectedMicrophoneName : juce::String::fromUTF8 ("저장된 Windows 측정 마이크");
-    if (const auto* device = getDeviceManager().getCurrentAudioDevice()) return device->getName();
+        ? selectedMicrophoneName : juce::String::fromUTF8 ("저장된 측정 마이크");
+    if (const auto* device = getDeviceManager().getCurrentAudioDevice())
+        return primaryInputName (getDeviceManager().getAudioDeviceSetup().inputDeviceName, device->getName());
     return juce::String::fromUTF8 ("주 오디오 장치 입력");
+}
+
+bool MeasurementAudioEngine::measurementUsesSeparateClocks() const
+{
+    if (independentMicrophoneSelected) return true;
+    const auto setup = getDeviceManager().getAudioDeviceSetup();
+    return usesSeparateDeviceClocks (getDeviceManager().getCurrentAudioDeviceType(), setup.inputDeviceName, setup.outputDeviceName);
+}
+
+bool MeasurementAudioEngine::inputSharesOutputClock (const juce::String& deviceType, const juce::String& input, const juce::String& output)
+{
+    if (input.isEmpty() || output.isEmpty() || input == output || deviceType.equalsIgnoreCase ("ASIO")) return true;
+    if (usesSeparateDeviceClocks (deviceType, input, output)) return false;
+    const auto interfaceName = [] (const juce::String& endpoint) -> juce::String
+    {
+        const auto name = endpoint.trimEnd();
+        if (! name.endsWithChar (')')) return {};
+        int depth = 0;
+        for (int i = name.length(); --i >= 0;)
+        {
+            if (name[i] == ')') ++depth;
+            else if (name[i] == '(' && --depth == 0)
+            {
+                const auto text = name.substring (i + 1, name.length() - 1).trim();
+                // JUCE numbers repeated names; that number does not identify an interface.
+                return text.containsOnly ("0123456789") ? juce::String() : text;
+            }
+        }
+        return {};
+    };
+    const auto name = interfaceName (input);
+    return name.isNotEmpty() && name == interfaceName (output);
+}
+
+bool MeasurementAudioEngine::measurementSharesOneClock() const
+{
+    if (independentMicrophoneSelected) return false;
+    const auto setup = getDeviceManager().getAudioDeviceSetup();
+    return inputSharesOutputClock (getDeviceManager().getCurrentAudioDeviceType(), setup.inputDeviceName, setup.outputDeviceName);
+}
+
+juce::String MeasurementAudioEngine::separateClockNotice() const
+{
+    if (! measurementUsesSeparateClocks()) return {};
+    return juce::String::fromUTF8 ("입력과 출력이 서로 다른 장치라 시계가 다릅니다. 측정음 앞뒤의 표식 신호로 시간 차이를 보정합니다. "
+                                   "입력과 출력이 함께 있는 장치 하나를 쓰면 더 정확합니다.");
 }
 
 juce::String MeasurementAudioEngine::measurementMicrophoneStatus() const
 {
     if (! independentMicrophoneSelected) return juce::String::fromUTF8 ("주 오디오 장치 입력");
     if (microphoneControlError.isNotEmpty()) return microphoneControlError;
-    if (measurementMicrophone == nullptr) return ux_lab::isReviewMode() ? ux_lab::disconnectedReason()
+    if (measurementMicrophone == nullptr) return ux_lab::isReviewMode() ? disconnectedDeviceText()
         : juce::String::fromUTF8 ("측정 마이크가 준비되지 않았습니다.");
     const auto status = measurementMicrophone->getDiagnostics();
     if (status.lastError.isNotEmpty()) return status.lastError;
@@ -619,7 +667,7 @@ bool MeasurementAudioEngine::validateMeasurementInputs (const std::array<int, 2>
     {
         if (const auto* device = getDeviceManager().getCurrentAudioDevice())
             return validateCaptureInputSelection (*device, inputs, 1, count, error);
-        error = "No audio device is active.";
+        error = juce::String::fromUTF8 ("활성 오디오 장치가 없습니다. 오디오 장치를 선택하세요.");
         return false;
     }
     if (measurementMicrophone == nullptr || ! measurementMicrophone->measurementStreamReady()
@@ -680,7 +728,7 @@ bool MeasurementAudioEngine::applyDeviceStateXml (const juce::String& stateXml, 
 
     if (xml == nullptr)
     {
-        error = "Saved audio device state could not be parsed.";
+        error = juce::String::fromUTF8 ("저장된 오디오 장치 설정을 읽을 수 없습니다.");
         return false;
     }
 
@@ -715,13 +763,13 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
 
     if (device == nullptr)
     {
-        error = "No audio device is active.";
+        error = juce::String::fromUTF8 ("활성 오디오 장치가 없습니다. 오디오 장치를 선택하세요.");
         return false;
     }
 
     if (! isRequiredMeasurementSampleRate (device->getCurrentSampleRate()))
     {
-        error = "SPARC DSP measurements require a 48000 Hz audio device rate.";
+        error = juce::String::fromUTF8 ("측정은 48 kHz에서만 됩니다. 오디오 장치의 샘플레이트를 48000 Hz로 바꾸세요.");
         return false;
     }
 
@@ -770,7 +818,7 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
                 getProcessorOutputChannelCount());
     if (! outputRouteIsValid)
     {
-        error = "The selected level-check output route is unavailable.";
+        error = juce::String::fromUTF8 ("선택한 출력이 꺼져 있습니다. 오디오 장치에서 출력을 켜세요.");
         return false;
     }
 
@@ -797,26 +845,27 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
     newState.playbackGainLinear = playbackGainLinear;
     newState.sampleRate = device->getCurrentSampleRate();
     newState.measurementMicrophoneId = measurementMicrophoneId();
+    newState.separateClocks = measurementUsesSeparateClocks();
     newState.measurementMicrophoneName = measurementMicrophoneName();
     newState.microphoneDiscontinuityBaseline = measurementMicrophone != nullptr
         ? measurementMicrophone->measurementDiscontinuityCount() : 0;
     newState.excitationSignals = excitationSignals;
     for(int channel=0;channel<target.outputChannelCount;++channel)
     {
-        const float trim=juce::Decibels::decibelsToGain((float)getMeasurementChannelTrimDb(target.outputChannels[(size_t)channel]));
-        if(playbackGainLinear*trim>1.f){error="Level-check gain plus channel trim exceeds 0 dBFS.";return false;}
+        const float trim=juce::Decibels::decibelsToGain((float)measurementTrimDbForRoute(target.route,target.outputChannels[(size_t)channel]));
+        if(playbackGainLinear*trim>1.f){error=juce::String::fromUTF8 ("재생 게인과 채널 레벨을 더한 값이 0 dBFS를 넘습니다. 하나를 낮추세요.");return false;}
         for(auto& sample:newState.excitationSignals[(size_t)channel])sample*=trim;
     }
 
     const juce::ScopedLock lock (activeManager.getAudioCallbackLock());
     if(processorPresetTransactionProvider && processorPresetTransactionProvider())
-    { error="Wait for the processor transition to finish before measurement."; return false; }
+    { error=juce::String::fromUTF8 ("소리 설정을 바꾸는 중입니다. 잠시 뒤 다시 측정하세요."); return false; }
 
 
     if (! workflowLeaseAllows (
             measurementWorkflowOwner.load (std::memory_order_acquire), workflowOwner))
     {
-        error = "Another measurement workflow owns the shared audio session.";
+        error = juce::String::fromUTF8 ("다른 측정이 진행 중입니다. 완료하거나 취소한 뒤 다시 시작하세요.");
         return false;
     }
 
@@ -824,7 +873,7 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
         || measurementState.completionPending
         || measurementPostProcessingOwner.load (std::memory_order_acquire) != 0)
     {
-        error = "A measurement action is already running.";
+        error = juce::String::fromUTF8 ("이미 측정이 진행 중입니다.");
         return false;
     }
 
@@ -890,14 +939,14 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
 
     if (device == nullptr)
     {
-        error = "No audio device is active.";
+        error = juce::String::fromUTF8 ("활성 오디오 장치가 없습니다. 오디오 장치를 선택하세요.");
         return false;
     }
 
     const auto sampleRate = device->getCurrentSampleRate();
     if (! isRequiredMeasurementSampleRate (sampleRate))
     {
-        error = "SPARC DSP measurements require a 48000 Hz audio device rate.";
+        error = juce::String::fromUTF8 ("측정은 48 kHz에서만 됩니다. 오디오 장치의 샘플레이트를 48000 Hz로 바꾸세요.");
         return false;
     }
 
@@ -913,10 +962,10 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
             // Simultaneous corrected verification keeps its authored routing weights.
             // Independent trims are only invertible for separate source captures.
             if(segment.outputChannels.empty())
-                segment.gainLinear*=juce::Decibels::decibelsToGain((float)getMeasurementChannelTrimDb(segment.outputChannel));
+                segment.gainLinear*=juce::Decibels::decibelsToGain((float)measurementTrimDbForRoute(plan.route,segment.outputChannel));
             const double gain=segment.gainLinear*plan.gainLinear;
             if(!std::isfinite(gain)||gain<1.e-6||gain>1.0)
-            {error="Measurement level plus channel trim must remain between -120 and 0 dBFS.";return false;}
+            {error=juce::String::fromUTF8 ("재생 게인과 채널 레벨을 더한 값이 0 dBFS를 넘습니다. 하나를 낮추세요.");return false;}
         }
     if (! normaliseMeasurementCaptureTimeline (plan, error))
         return false;
@@ -949,7 +998,7 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
                                         segment.outputChannel,
                                         getProcessorOutputChannelCount()))
         {
-            error = "A segmented measurement output channel is not active.";
+            error = juce::String::fromUTF8 ("선택한 출력이 꺼져 있습니다. 오디오 장치에서 출력을 켜세요.");
             return false;
         }
 
@@ -969,6 +1018,7 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
     newState.outputChannel = plan.recordOnly ? -1 : plan.segments.front().outputChannel;
     newState.inputChannels = plan.inputChannels;
     newState.measurementMicrophoneId = measurementMicrophoneId();
+    newState.separateClocks = measurementUsesSeparateClocks();
     newState.measurementMicrophoneName = measurementMicrophoneName();
     newState.microphoneDiscontinuityBaseline = measurementMicrophone != nullptr
         ? measurementMicrophone->measurementDiscontinuityCount() : 0;
@@ -987,13 +1037,13 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
 
     const juce::ScopedLock lock (activeManager.getAudioCallbackLock());
     if(processorPresetTransactionProvider && processorPresetTransactionProvider())
-    { error="Wait for the processor transition to finish before measurement."; return false; }
+    { error=juce::String::fromUTF8 ("소리 설정을 바꾸는 중입니다. 잠시 뒤 다시 측정하세요."); return false; }
 
 
     if (! workflowLeaseAllows (
             measurementWorkflowOwner.load (std::memory_order_acquire), workflowOwner))
     {
-        error = "Another measurement workflow owns the shared audio session.";
+        error = juce::String::fromUTF8 ("다른 측정이 진행 중입니다. 완료하거나 취소한 뒤 다시 시작하세요.");
         return false;
     }
 
@@ -1001,7 +1051,7 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
         || measurementState.completionPending
         || measurementPostProcessingOwner.load (std::memory_order_acquire) != 0)
     {
-        error = "A measurement action is already running.";
+        error = juce::String::fromUTF8 ("이미 측정이 진행 중입니다.");
         return false;
     }
 
@@ -1380,20 +1430,20 @@ juce::String MeasurementAudioEngine::completionErrorForReason (CompletionReason 
         case CompletionReason::completed:
             return {};
         case CompletionReason::outputUnavailable:
-            return "Measurement output channel is not available in the active audio callback.";
+            return juce::String::fromUTF8 ("측정 중 출력을 사용할 수 없게 됐습니다. 장치 연결을 확인하세요.");
         case CompletionReason::inputUnavailable:
-            return "A selected measurement input is not available in the active audio callback.";
+            return juce::String::fromUTF8 ("측정 중 마이크 입력을 사용할 수 없게 됐습니다. 장치 연결을 확인하세요.");
         case CompletionReason::deviceRestarted:
-            return "Audio device restarted during measurement capture.";
+            return juce::String::fromUTF8 ("측정 중 오디오 장치가 다시 시작됐습니다. 다시 측정하세요.");
         case CompletionReason::deviceStopped:
-            return "Audio device stopped during measurement capture.";
+            return juce::String::fromUTF8 ("측정 중 오디오 장치가 멈췄습니다. 연결을 확인하고 다시 측정하세요.");
         case CompletionReason::unsupportedSampleRate:
-            return "SPARC DSP measurements require a 48000 Hz audio device rate.";
+            return juce::String::fromUTF8 ("측정은 48 kHz에서만 됩니다. 오디오 장치의 샘플레이트를 48000 Hz로 바꾸세요.");
         case CompletionReason::cancelled:
             return "Measurement action cancelled by the control/UI path.";
     }
 
-    return "Measurement capture ended unexpectedly.";
+    return juce::String::fromUTF8 ("측정이 예기치 않게 끝났습니다. 다시 측정하세요.");
 }
 
 void MeasurementAudioEngine::finishMeasurementFromAudioThread (CompletionReason reason) noexcept
@@ -1430,7 +1480,7 @@ void MeasurementAudioEngine::dispatchPendingMeasurementCompletion()
         result.outputChannel = measurementState.outputChannel;
         result.inputChannels = measurementState.inputChannels;
         result.measurementMicrophoneId = measurementState.measurementMicrophoneId;
-        result.independentMicrophoneClock = result.measurementMicrophoneId.isNotEmpty();
+        result.independentMicrophoneClock = measurementState.separateClocks;
         result.measurementMicrophoneName = measurementState.measurementMicrophoneName;
         result.inputChannelCount = measurementState.inputChannelCount;
         fillResultDiagnosticsFromState (result, measurementState);

@@ -1,4 +1,5 @@
 #include "LowbandMimoSerializer.h"
+#include "BoundedJson.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
 #include <cmath>
@@ -12,19 +13,6 @@ namespace
 constexpr std::size_t headerBytes=56, maxMetadata=1024*1024, maxPayload=128u*1024u*1024u;
 template<class T>T le(const std::uint8_t* p){T v=0;for(std::size_t i=0;i<sizeof(T);++i)v|=(T)p[i]<<(8*i);return v;}
 bool fail(juce::String& e,const char* text){e=text;return false;}
-bool boundedJson(const char* p,std::size_t n)
-{
-    char stack[32]{};int depth=0;char quote=0;bool escape=false;
-    for(std::size_t i=0;i<n;++i)
-    {
-        const char c=p[i];if(c==0)return false;
-        if(quote){if(escape)escape=false;else if(c=='\\')escape=true;else if(c==quote)quote=0;continue;}
-        if(c=='"'||c=='\''){quote=c;continue;}
-        if(c=='{'||c=='['){if(depth==32)return false;stack[depth++]=c;}
-        if(c=='}'||c==']'){if(depth==0||stack[--depth]!=(c=='}'?'{':'['))return false;}
-    }
-    return quote==0&&depth==0;
-}
 bool finiteJson(const juce::var& v)
 {
     if(v.isDouble())return std::isfinite((double)v);
@@ -68,7 +56,7 @@ bool decodeLowbandMimoArtifact(const void* data,std::size_t length,std::shared_p
        ||metadataBytes>length-headerBytes||payloadBytes!=(std::uint64_t)(length-headerBytes)-metadataBytes)
         return fail(error,"Truncated or oversized native MIMO sections.");
     const char* json=reinterpret_cast<const char*>(bytes+headerBytes);
-    if(!boundedJson(json,metadataBytes)||!juce::CharPointer_UTF8::isValidString(json,(int)metadataBytes))return fail(error,"Invalid or deeply nested native MIMO JSON.");
+    if(!persistence::detail::boundedJson(json,metadataBytes)||!juce::CharPointer_UTF8::isValidString(json,(int)metadataBytes))return fail(error,"Invalid or deeply nested native MIMO JSON.");
     try
     {
         std::vector<std::uint8_t> signedBytes; signedBytes.reserve(length-32);

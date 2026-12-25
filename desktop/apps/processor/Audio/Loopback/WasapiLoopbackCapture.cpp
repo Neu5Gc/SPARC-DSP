@@ -174,7 +174,7 @@ float sanitiseInput (float sample) noexcept
 } // namespace
 
 WasapiLoopbackCapture::WasapiLoopbackCapture()
-    : juce::Thread ("SPARC DSP WASAPI input capture")
+    : juce::Thread ("SPARC DSP input capture")
 {
     for (auto& channel : ring)
         channel.assign ((size_t) ringCapacityFrames, 0.0f);
@@ -266,14 +266,14 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
     error.clear();
     if (isThreadRunning())
     {
-        error = "WASAPI input producer is still running or stopping. Stop it before restarting.";
+        error = juce::String::fromUTF8("입력 중지 후 다시 연결하세요.");
         setLastError (error);
         return false;
     }
 
     if (! isSupported() && ! (workerTestHooks != nullptr && workerTestHooks->run != nullptr))
     {
-        error = "System audio loopback is not supported on this operating system.";
+        error = juce::String::fromUTF8("시스템 재생음을 지원하지 않습니다. 물리 입력을 선택하세요.");
         setLastError (error);
         return false;
     }
@@ -281,15 +281,16 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
 #if JUCE_MAC
     if (kind != WasapiSourceKind::renderLoopback && ! (workerTestHooks != nullptr && workerTestHooks->run != nullptr))
     {
-        error = "Core Audio system loopback only supports render loopback mode on macOS.";
+        error = juce::String::fromUTF8("macOS에서는 주 오디오 장치의 입력을 선택하세요.");
         setLastError (error);
         return false;
     }
 #endif
 
-    if (expectedSampleRate <= 0.0)
+    if (!std::isfinite(expectedSampleRate) || expectedSampleRate <= 0.0
+        || !std::isfinite(requestedLatencyMs) || !std::isfinite(effectiveLatencyMs) || !std::isfinite(outputCallbackMs))
     {
-        error = "WASAPI input cannot start without a valid output sample rate.";
+        error = juce::String::fromUTF8("출력 샘플레이트와 입력 지연 설정을 확인하세요.");
         setLastError (error);
         return false;
     }
@@ -320,7 +321,11 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
     latestBufferFillMs.store (0.0, std::memory_order_release);
     latestReadRatio.store (1.0, std::memory_order_release);
     resetRing();
-    setLastError ({});
+    {
+        const juce::ScopedLock lock(diagnosticsLock);
+        currentDeviceName.clear();
+        lastErrorMessage.clear();
+    }
 
     const auto started = workerTestHooks != nullptr && workerTestHooks->failStart
         ? false : startThread (juce::Thread::Priority::high);
@@ -328,7 +333,7 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
     {
         requested.store (false, std::memory_order_release);
         priming.store (false, std::memory_order_release);
-        error = "Could not start the WASAPI input capture worker.";
+        error = juce::String::fromUTF8("오디오 입력을 시작할 수 없습니다. 다시 연결하세요.");
         setLastError (error);
         return false;
     }
@@ -348,7 +353,7 @@ bool WasapiLoopbackCapture::stop (int timeoutMs)
             workerTestHooks->joining (workerTestHooks->context);
         if (! waitForThreadToExit (timeoutMs))
         {
-            setLastError ("WASAPI input producer is still stopping; capture storage cannot be reused.");
+            setLastError (juce::String::fromUTF8("오디오 입력을 중지하고 있습니다. 잠시 후 다시 연결하세요."));
             return false;
         }
     }
@@ -508,6 +513,17 @@ void WasapiLoopbackCapture::readInto (juce::AudioBuffer<float>& destination, int
         readPositionFrames += readRatio;
     }
 
+    // A suspended reader may have been lapped during this copy. Slot loads
+    // are atomic, but the block may contain more than one generation.
+    if (writeFrameIndex.load(std::memory_order_acquire) - (std::uint64_t) firstRenderedFrame >= ringCapacityFrames)
+    {
+        destination.clear();
+        requestReadReprime();
+        priming.store(true);
+        recoveryFadeSamples = 128;
+        resyncCounter.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (rendered < numSamples)
     {
         // Only a failed/partial block is altered. Taper its available tail to
@@ -936,7 +952,7 @@ void WasapiLoopbackCapture::run()
 #elif JUCE_MAC
     if (requestedKind.load (std::memory_order_acquire) != WasapiSourceKind::renderLoopback)
     {
-        setLastError ("Core Audio system loopback only supports render loopback mode on macOS.");
+        setLastError (juce::String::fromUTF8("macOS에서는 주 오디오 장치의 입력을 선택하세요."));
         return;
     }
 
@@ -950,21 +966,20 @@ void WasapiLoopbackCapture::run()
     callbacks.context = this;
     callbacks.onAudioBlock = [] (void* ctx,
                                  const float* const* channelData,
+                                 const int* strides,
                                  int numChannels,
-                                 int numFrames,
-                                 bool interleaved,
-                                 const float* interleavedData) noexcept
+                                 int numFrames) noexcept
     {
         if (auto* self = static_cast<WasapiLoopbackCapture*> (ctx))
-            self->pushExternalAudioBlock (channelData, numChannels, numFrames, interleaved, interleavedData);
+            self->pushExternalAudioBlock (channelData, numChannels, numFrames, false, nullptr, strides);
     };
 
     const auto startResult = tap.start (config, callbacks);
-    if (! startResult.started)
+    if (! startResult.started || ! startResult.selfProcessExcluded)
     {
         setLastError (startResult.error.isNotEmpty()
                           ? startResult.error
-                          : "Could not start macOS Core Audio process tap.");
+                          : juce::String::fromUTF8("시스템 재생음 입력을 확인한 뒤 다시 연결하세요."));
         return;
     }
 
@@ -981,7 +996,16 @@ void WasapiLoopbackCapture::run()
     running.store (true, std::memory_order_release);
 
     while (! threadShouldExit())
-        wait (20);
+    {
+        wait (200);
+        if (!threadShouldExit() && !tap.isRunning())
+        {
+            running.store(false, std::memory_order_release);
+            recordMeasurementDiscontinuity();
+            setLastError(juce::String::fromUTF8("시스템 재생음 연결이 바뀌었습니다. 장치와 48 kHz 설정을 확인하세요."));
+            break;
+        }
+    }
 
     running.store (false, std::memory_order_release);
     tap.stop();
@@ -1052,7 +1076,7 @@ void WasapiLoopbackCapture::writeFrame (const std::array<float, maximumCapturedC
     const auto slot = (size_t) (index & ringMask);
     const auto channelsToWrite = juce::jlimit (0, maximumCapturedChannels, channelCount);
     for (int channel = 0; channel < channelsToWrite; ++channel)
-        ring[(size_t) channel][slot] = samples[(size_t) channel];
+        std::atomic_ref<float>(ring[(size_t) channel][slot]).store(samples[(size_t) channel], std::memory_order_release);
     writeFrameIndex.store (index + 1, std::memory_order_release);
     capturedFrameCount.fetch_add (1, std::memory_order_acq_rel);
 }
@@ -1061,7 +1085,8 @@ void WasapiLoopbackCapture::pushExternalAudioBlock (const float* const* channelD
                                                     int numChannels,
                                                     int numFrames,
                                                     bool interleaved,
-                                                    const float* interleavedData) noexcept
+                                                    const float* interleavedData,
+                                                    const int* strides) noexcept
 {
     if (numFrames <= 0 || numChannels <= 0)
         return;
@@ -1088,7 +1113,8 @@ void WasapiLoopbackCapture::pushExternalAudioBlock (const float* const* channelD
             for (int ch = 0; ch < capturedChannels; ++ch)
             {
                 const auto* ptr = channelData[ch];
-                samples[static_cast<size_t> (ch)] = ptr != nullptr ? sanitiseInput (ptr[frame]) : 0.0f;
+                const int stride = strides != nullptr ? strides[ch] : 1;
+                samples[static_cast<size_t> (ch)] = ptr != nullptr ? sanitiseInput (ptr[(size_t)frame * stride]) : 0.0f;
             }
         }
 
@@ -1103,14 +1129,16 @@ void WasapiLoopbackCapture::pushExternalAudioBlock (const float* const* channelD
     latestPeakRight.store (externalPeakRight, std::memory_order_release);
 }
 
-float WasapiLoopbackCapture::readInterpolatedSample (int channel, double position) const noexcept
+float WasapiLoopbackCapture::readInterpolatedSample (int channel, double position) noexcept
 {
     const auto base = (std::int64_t) std::floor (position);
     const auto frac = (float) (position - (double) base);
     const auto slotA = (size_t) (((std::uint64_t) base) & ringMask);
     const auto slotB = (size_t) (((std::uint64_t) (base + 1)) & ringMask);
-    const auto a = ring[(size_t) channel][slotA];
-    const auto b = ring[(size_t) channel][slotB];
+    static_assert(std::atomic_ref<float>::is_always_lock_free);
+    static_assert(std::atomic_ref<float>::required_alignment <= alignof(float));
+    const auto a = std::atomic_ref<float>(ring[(size_t) channel][slotA]).load(std::memory_order_acquire);
+    const auto b = std::atomic_ref<float>(ring[(size_t) channel][slotB]).load(std::memory_order_acquire);
     return a + (b - a) * frac;
 }
 

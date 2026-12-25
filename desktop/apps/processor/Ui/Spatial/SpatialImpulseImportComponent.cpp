@@ -1,6 +1,7 @@
 #include "Persistence/AppPaths.h"
 #include "Persistence/AppPaths.h"
 #include "SpatialImpulseImportComponent.h"
+#include "SpatialMessageText.h"
 
 #include "UiTheme.h"
 #include "Persistence/SystemPresetSerializer.h"
@@ -19,25 +20,44 @@ spatial::ImpulseBatchResult SpatialImpulseImportComponent::reviewProjectResponse
     const auto* configuration=snapshot.spatialDraft?&*snapshot.spatialDraft:snapshot.spatial?&*snapshot.spatial:nullptr;
     if(!configuration){result.error=juce::String::fromUTF8("이 프로젝트에는 공간 측정 응답이 없습니다.");return result;}
     juce::AudioFormatManager formats;formats.registerBasicFormats();std::map<juce::String,int> checked;
-    for(const auto& entry:configuration->virtualBrirs)
+    const auto validate=[&](const spatial::BrirAssignment& entry)
     {
-        if(cancelled&&cancelled()){result.cancelled=true;result.assignments.clear();return result;}
+        if(cancelled&&cancelled()){result.cancelled=true;return false;}
         for(const auto& path:{entry.stereoFile,entry.omniFile})if(path.isNotEmpty()&&checked.count(path)==0)
         {
             std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path)));
             if(!reader||reader->numChannels>64||!spatial::impulse_batch_detail::validateFile(juce::File(path),(int)reader->numChannels,formats,result.error,cancelled))
-            {if(result.error.isEmpty())result.error=juce::String::fromUTF8("프로젝트 측정 WAV가 유효하지 않습니다.");result.assignments.clear();return result;}
+            {if(result.error.isEmpty())result.error=juce::String::fromUTF8("프로젝트 측정 WAV가 유효하지 않습니다.");return false;}
             checked[path]=(int)reader->numChannels;
         }
         if((entry.stereoFile.isNotEmpty()&&(entry.leftChannel<0||entry.rightChannel<0||entry.leftChannel==entry.rightChannel
             ||entry.leftChannel>=checked[entry.stereoFile]||entry.rightChannel>=checked[entry.stereoFile]))
             ||(entry.omniFile.isNotEmpty()&&(entry.omniChannel<0||entry.omniChannel>=checked[entry.omniFile])))
-        {result.error=juce::String::fromUTF8("프로젝트 측정의 채널 대응이 WAV 채널 수를 벗어납니다.");result.assignments.clear();return result;}
+        {result.error=juce::String::fromUTF8("프로젝트 측정의 채널 대응이 WAV 채널 수를 벗어납니다.");return false;}
+        return true;
+    };
+    for(const auto& entry:configuration->virtualBrirs)if(!validate(entry))return result;
+    for(const auto& pose:configuration->measuredYawPoses)
+        for(const auto& entry:pose.assignments)if(!validate(entry))return result;
+    for(const auto& entry:configuration->virtualBrirs)
         if(entry.stereoFile.isNotEmpty()||entry.omniFile.isNotEmpty())result.assignments.push_back(entry);
-    }
+    result.measuredYawPoses=configuration->measuredYawPoses;
     if(result.assignments.empty()){result.error=juce::String::fromUTF8("이 프로젝트에는 연결된 BRIR/ORIR 측정이 없습니다.");return result;}
+    spatial::impulse_batch_detail::measureLength(result);
     result.report=juce::String::fromUTF8("프로젝트 측정 응답: ")+juce::String((int)result.assignments.size())+juce::String::fromUTF8("방향 / ")+file.getFileName()
         +juce::String::fromUTF8(". 저장된 입출력 장치·입력 채널 수·보정 필터·출력 경로는 가져오지 않았습니다. 측정 정렬이나 정규화도 하지 않았습니다.\n");
+    if(!result.measuredYawPoses.empty())
+    {
+        result.report+=juce::String((int)result.measuredYawPoses.size())+juce::String::fromUTF8("개 자세 · 기존 가상 BRIR·ORIR 전체 교체 · 직접음 정렬 끔\n");
+        if(const auto length=spatial::impulse_batch_detail::headTurnReview(result);length.isNotEmpty())result.report+=length+"\n";
+        for(const auto& pose:result.measuredYawPoses)
+        {
+            result.report+=juce::String(pose.yawDegrees,1)+juce::String::fromUTF8("° · 왼귀/오른귀");
+            for(const auto& a:pose.assignments)
+                result.report+=" "+juce::String(a.channelId)+" "+juce::String(a.leftChannel+1)+"/"+juce::String(a.rightChannel+1);
+            result.report+="\n";
+        }
+    }
     return result;
 }
 struct SpatialImpulseImportComponent::SharedState
@@ -47,10 +67,16 @@ struct SpatialImpulseImportComponent::SharedState
     spatial::ImpulseBatchResult completed;
     int completedGeneration = -1;
     bool ready = false;
+    bool prefilled = false;
 };
 
 namespace
 {
+// The review knows the files alone. The space mode decides how long they play.
+juce::String responseReport(const juce::String& report)
+{
+    return ("\n"+report).replace(juce::String::fromUTF8("\n재생 길이 "),juce::String::fromUTF8("\n응답 길이 ")).substring(1);
+}
 class ImpulseReviewJob final : public juce::ThreadPoolJob
 {
 public:
@@ -78,7 +104,7 @@ public:
         }
         catch (...)
         {
-            result.error = "Impulse review failed. No assignments were changed.";
+            result.error = juce::String::fromUTF8("응답을 검토하는 중 오류가 생겼습니다. 기존 연결은 그대로입니다.");
         }
 
         const std::lock_guard<std::mutex> lock (state->mutex);
@@ -121,7 +147,7 @@ SpatialImpulseImportComponent::SpatialImpulseImportComponent (
     orderLabel.setText (juce::String::fromUTF8("채널 순서"), juce::dontSendNotification);
     preservationHelp.setText (
         juce::String::fromUTF8("긴 응답은 복사본에서 5.461333 s 이후 꼬리만 자릅니다. 검토에서 제외 범위를 확인하세요. 원본은 보존합니다.\n"
-        "BRIR 또는 ORIR를 생략하면 기존 연결을 유지합니다. ORIR에는 대응하는 BRIR가 필요합니다. 연결 후 생성·적용하세요."),
+        "BRIR만 바꾸면 기존 ORIR 연결을 해제합니다. ORIR만 바꾸면 기존 BRIR와 위치를 유지합니다."),
         juce::dontSendNotification);
     for (auto* label : { &title, &help, &status, &sourceLabel, &orderLabel, &mappingHelp, &preservationHelp })
     {
@@ -147,13 +173,14 @@ SpatialImpulseImportComponent::SpatialImpulseImportComponent (
     source.addItem (juce::String::fromUTF8("각도별 BRIR 폴더 · 헤드폰 추적"), 4);
     source.setSelectedId (1, juce::dontSendNotification);
     juce::ignoreUnused(receiverDefault);
+    orderPreset.addItem(juce::String::fromUTF8("자동 · SPARC 배치 표 우선, 없으면 아래 Dirac 순서"),5);
     orderPreset.addItem(juce::String::fromUTF8("내장 측정 메타데이터 읽기"),1);
     orderPreset.addItem(juce::String::fromUTF8("Dirac 녹음 (지원 배치)"),2);
     orderPreset.addItem(juce::String::fromUTF8("사용자 지정 WAV 채널 순서"),3);
     orderPreset.addItem(juce::String::fromUTF8("SPARC 생성 측정 (생성기 순서)"),4);
     orderPreset.setComponentID("impulseBatchOrderPreset");
-    orderPreset.setTooltip("Layout-based Dirac response order begins FL, FC, FR. File measurement metadata takes precedence when selected. A device can configure its sequence: review the channel table and use Custom for such recordings. Raw subwoofer/reference sweeps are not directional IR channels.");
-    orderPreset.setSelectedId(2,juce::dontSendNotification);
+    orderPreset.setTooltip(juce::String::fromUTF8("자동은 같은 폴더에서 WAV와 일치하는 layout-response.json을 먼저 확인합니다. 없으면 Dirac 순서를 사용합니다. 연결 전에 아래 귀별 채널 번호를 확인하세요."));
+    orderPreset.setSelectedId(5,juce::dontSendNotification);
     for(auto* box:{&firstProfile,&secondProfile}){addAndMakeVisible(*box);ui::styleComboBox(*box);}
     firstProfile.setComponentID("impulseBatchProfile");secondProfile.setComponentID("impulseBatchAdditionalProfile");
     secondProfile.addItem(juce::String::fromUTF8("추가 프로필 없음"),1000);
@@ -170,7 +197,7 @@ SpatialImpulseImportComponent::SpatialImpulseImportComponent (
     addAndMakeVisible(subwooferSlots);ui::styleComboBox(subwooferSlots);subwooferSlots.setComponentID("impulseBatchSubwoofers");
     for(int n=0;n<=4;++n)subwooferSlots.addItem(juce::String::fromUTF8("뒤쪽 SUB 응답 수: ")+juce::String(n),n+1);
     subwooferSlots.setSelectedId(1,juce::dontSendNotification);subwooferSlots.onChange=[this]{updateProfileOrder();};
-    firstProfile.onChange=secondProfile.onChange=[this]{if(orderPreset.getSelectedId()!=4)orderPreset.setSelectedId(2,juce::dontSendNotification);updateProfileOrder();updateSource();};
+    firstProfile.onChange=secondProfile.onChange=[this]{updateProfileOrder();updateSource();};
     includesLfe.onClick=[this]{updateProfileOrder();};
     addAndMakeVisible(packing);ui::styleComboBox(packing);
     packing.addItem("BRIR: L1 R1 L2 R2 / ORIR: 1 2 ...",1);
@@ -235,7 +262,7 @@ SpatialImpulseImportComponent::SpatialImpulseImportComponent (
     source.onChange = [this] { updateSource(); invalidateReview(); };
     orderPreset.onChange=[this]{updateProfileOrder();updateSource();};
     for (auto* editor : { &brirFile, &omniFile, &folder, &leftMap, &rightMap, &omniMap })
-        editor->onTextChange = [this] { invalidateReview(); };
+        editor->onTextChange = [this,editor] { clearPrefill(*editor);invalidateReview(); };
     channelOrder.onTextChange = [this]
     {
         orderPreset.setSelectedId (3, juce::dontSendNotification);
@@ -256,7 +283,7 @@ SpatialImpulseImportComponent::~SpatialImpulseImportComponent()
 
 void SpatialImpulseImportComponent::updateProfileOrder()
 {
-    if(orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4)
+    if(orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4||orderPreset.getSelectedId()==5)
     {
         const auto first=(spatial::LayoutKind)(firstProfile.getSelectedId()-1);
         const auto layout=secondProfile.getSelectedId()==1000?spatial::makeLayout(first)
@@ -266,7 +293,7 @@ void SpatialImpulseImportComponent::updateProfileOrder()
         if(order.isNotEmpty())for(int i=1;i<subwooferSlots.getSelectedId();++i)order+=", SKIP";
         channelOrder.setText(order,false);
     }
-    const bool profiles=orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4;
+    const bool profiles=orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4||orderPreset.getSelectedId()==5;
     firstProfile.setEnabled(profiles);secondProfile.setEnabled(profiles);includesLfe.setEnabled(profiles);
     subwooferSlots.setEnabled(profiles);
     channelOrder.setReadOnly(orderPreset.getSelectedId()==1);invalidateReview();
@@ -293,7 +320,7 @@ void SpatialImpulseImportComponent::updateSource()
     chooseFolder.setEnabled (!packed&&!project);
     juce::Component* mappingControls[]{&orderPreset,&firstProfile,&secondProfile,&subwooferSlots,&channelOrder};
     for(auto* control:mappingControls)control->setEnabled(!project);
-    const bool profiles=!project&&!yaw&&(orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4);
+    const bool profiles=!project&&!yaw&&(orderPreset.getSelectedId()==2||orderPreset.getSelectedId()==4||orderPreset.getSelectedId()==5);
     firstProfile.setEnabled(profiles);secondProfile.setEnabled(profiles);subwooferSlots.setEnabled(profiles);
     wideUsesFrontOmni.setVisible(false);
     packing.setEnabled(packed);
@@ -382,9 +409,23 @@ void SpatialImpulseImportComponent::choose (juce::TextEditor& target, bool direc
         });
 }
 
+void SpatialImpulseImportComponent::setSourceFiles(const juce::String& brir,const juce::String& orir)
+{
+    brirFile.setText(brir,false);omniFile.setText(orir,false);
+    state->prefilled=true;invalidateReview();
+}
+
+void SpatialImpulseImportComponent::clearPrefill(juce::TextEditor& target)
+{
+    if(!state->prefilled||(&target!=&brirFile && &target!=&omniFile))return;
+    // The other prefilled file is from the old set, not a second selection.
+    (&target==&brirFile?omniFile:brirFile).setText({},false);
+    state->prefilled=false;
+}
+
 void SpatialImpulseImportComponent::commitPickedFile(juce::TextEditor& target,const juce::File& file)
 {
-    target.setText(file.getFullPathName(),false);invalidateReview();
+    clearPrefill(target);target.setText(file.getFullPathName(),false);invalidateReview();
     if(compactPresentation&&target.isVisible())requestAutomaticReview();
 }
 
@@ -402,6 +443,7 @@ spatial::ImpulseBatchOptions SpatialImpulseImportComponent::snapshot() const
     options.packing=packing.getSelectedId()-1;
     options.leftChannels=leftMap.getText();options.rightChannels=rightMap.getText();options.omniChannels=omniMap.getText();
     options.distanceMetres = distanceMetres;
+    options.preferSweepMetadata=source.getSelectedId()==1&&orderPreset.getSelectedId()==5;
     options.useSweepMetadata=source.getSelectedId()==1&&orderPreset.getSelectedId()==1;
     options.wideUsesFrontOmni = source.getSelectedId() == 2 && wideUsesFrontOmni.getToggleState();
     return options;
@@ -459,9 +501,11 @@ void SpatialImpulseImportComponent::timerCallback()
                     juce::dontSendNotification);
     if(result&&!result.measuredYawPoses.empty())
         status.setText(juce::String((int)result.measuredYawPoses.size())+juce::String::fromUTF8("개 자세 · 기존 가상 BRIR·ORIR 전체 교체"),juce::dontSendNotification);
-    resultDetails.setTooltip(result.report+(result.error.isNotEmpty()?"\n"+result.error:juce::String{}));
+    const auto details=responseReport(spatial::spatialReportText(result.report));
+    const auto error=spatial::spatialErrorText(result.error,"측정 파일과 채널 순서를 확인한 뒤 다시 검토하세요.");
+    resultDetails.setTooltip(details+(details.isNotEmpty()&&error.isNotEmpty()?"\n":"")+error);
     status.setTooltip(resultDetails.getTooltip());
-    setResultText(compactPresentation?compactReviewText(result):result ? result.report : result.error);
+    setResultText(compactPresentation?compactReviewText(result):result ? details : error);
     attachButton.setEnabled (static_cast<bool> (result) && ! result.cancelled);
     if(compactPresentation){resultDetails.setVisible(resultText.isNotEmpty());resized();requestPreferredHeightUpdate();}
 }
@@ -481,18 +525,22 @@ void SpatialImpulseImportComponent::attachReviewed()
     status.setText (juce::String::fromUTF8("검토한 응답의 연결을 요청했습니다."), juce::dontSendNotification);
     // The parent owns validation against current assignments and atomic installation.
     if (onImported)
+    {
+        if(!compactPresentation)state->prefilled=true;
         onImported (result);
+    }
 }
 
-void SpatialImpulseImportComponent::showAttachError (const juce::String& error)
+void SpatialImpulseImportComponent::showAttachError (const juce::String& reason)
 {
+    const auto error = spatial::spatialErrorText (reason, "응답 파일과 채널 순서를 다시 확인하세요.");
     status.setText (juce::String::fromUTF8("응답을 연결하지 못했습니다. 기존 연결은 유지했습니다."), juce::dontSendNotification);
     {
         const std::lock_guard<std::mutex> lock (state->mutex);
         const bool validReview = requestKey()==reviewedRequestKey&&state->ready && state->completedGeneration == state->generation.load()
                                  && static_cast<bool> (state->completed) && ! state->completed.cancelled;
-        setResultText(error + (validReview ? "\n\n" + (compactPresentation?compactReviewText(state->completed):state->completed.report) : juce::String()));
-        resultDetails.setTooltip(error+(validReview?"\n"+state->completed.report:juce::String{}));
+        setResultText(error + (validReview ? "\n\n" + (compactPresentation?compactReviewText(state->completed):responseReport(spatial::spatialReportText(state->completed.report))) : juce::String()));
+        resultDetails.setTooltip(error+(validReview?"\n"+responseReport(spatial::spatialReportText(state->completed.report)):juce::String{}));
         attachButton.setEnabled (validReview);
     }
     if(compactPresentation){resultDetails.setVisible(true);resized();requestPreferredHeightUpdate();}
@@ -500,6 +548,7 @@ void SpatialImpulseImportComponent::showAttachError (const juce::String& error)
 
 void SpatialImpulseImportComponent::showAttachSuccess(int directions)
 {
+    state->prefilled=true;
     status.setText(compactPresentation?juce::String(directions)+juce::String::fromUTF8("방향 연결됨")
         :juce::String::fromUTF8("응답 ")+juce::String(directions)+juce::String::fromUTF8("방향을 연결했습니다. 아래에서 원본 또는 처리된 응답을 준비하세요."),juce::dontSendNotification);
     if(source.getSelectedId()==4)
@@ -522,8 +571,10 @@ void SpatialImpulseImportComponent::setCompactPresentation(bool compact)
 
 juce::String SpatialImpulseImportComponent::compactReviewText(const spatial::ImpulseBatchResult& result) const
 {
-    if(result&&!result.measuredYawPoses.empty())return result.report;
+    if(result&&!result.measuredYawPoses.empty())return responseReport(result.report);
     juce::StringArray lines;
+    if(result&&source.getSelectedId()==1&&orderPreset.getSelectedId()!=5&&orderPreset.getSelectedId()!=1)
+        lines.add(juce::String::fromUTF8("채널 순서 · ")+orderPreset.getText()+juce::String::fromUTF8(" (배치 표 미사용)"));
     if(result.error.isNotEmpty())
     {
         auto error=result.error;
@@ -532,17 +583,18 @@ juce::String SpatialImpulseImportComponent::compactReviewText(const spatial::Imp
             .replace("Left and right ears must use different WAV channels.",juce::String::fromUTF8("왼쪽·오른쪽은 서로 다른 WAV 채널을 지정하세요."))
             .replace("Select a measurement WAV first.",juce::String::fromUTF8("측정 WAV를 선택하세요."))
             .replace("Select BRIR, ORIR, or both. No matching response files were found.",juce::String::fromUTF8("대응하는 BRIR 또는 ORIR 파일을 선택하세요."))
-            .replace("Explicit channel lists need one 1-based WAV index per direction/slot (1..64).",juce::String::fromUTF8("각 방향·슬롯에 WAV 채널 번호를 하나씩 지정하세요(1–64)."))
-            .replace(": expected ",juce::String::fromUTF8(": 필요 "))
-            .replace(" WAV channels at 48 kHz, 64..262144 impulse samples; found ",juce::String::fromUTF8("채널 · 48 kHz · 64–262144샘플 / 실제 "))
-            .replace(" channels, ",juce::String::fromUTF8("채널 · "))
-            .replace(" samples. Check the order or use Import sweeps for recordings.",juce::String::fromUTF8("샘플. 채널 순서를 확인하세요. 녹음 파일은 스윕 가져오기를 사용하세요."));
+            .replace("Explicit channel lists need one 1-based WAV index per direction/slot (1..64).",juce::String::fromUTF8("각 방향·슬롯에 WAV 채널 번호를 하나씩 지정하세요(1–64)."));
+        bool translated=false;
+        for(auto ch:error)if(ch>=0xac00&&ch<=0xd7a3){translated=true;break;}
+        if(!translated)error=juce::String::fromUTF8("측정 파일과 채널 순서를 확인한 뒤 다시 검토하세요. 상세 원인은 도움말에서 확인하세요.");
         lines.add(juce::String::fromUTF8("검토 실패 · ")+error);
     }
     for(const auto& line:juce::StringArray::fromLines(result.report))
     {
         const juce::String trimMarker(": tail trimmed from ");
-        if(line.contains(trimMarker))
+        if(line.startsWith(juce::String::fromUTF8("채널 순서 · "))||line.startsWith(juce::String::fromUTF8("도착 시간 · ")))
+            lines.add(line);
+        else if(line.contains(trimMarker))
         {
             const auto range=line.fromFirstOccurrenceOf(trimMarker,false,false);
             const auto start=range.upToFirstOccurrenceOf(" s to ",false,false);
@@ -559,16 +611,18 @@ juce::String SpatialImpulseImportComponent::compactReviewText(const spatial::Imp
             lines.add(line.upToFirstOccurrenceOf(" ORIR -> ",false,false)+" · ORIR "
                 +line.fromFirstOccurrenceOf(" ORIR -> ",false,false).upToFirstOccurrenceOf(" (",false,false)+juce::String::fromUTF8(" 재사용(머리 회전 측정)"));
     }
-    juce::StringArray brirFiles,orirFiles;
-    for(const auto& a:result.assignments){if(a.stereoFile.isNotEmpty())brirFiles.addIfNotAlreadyThere(a.stereoFile);if(a.omniFile.isNotEmpty())orirFiles.addIfNotAlreadyThere(a.omniFile);}
+    juce::StringArray orirFiles;
+    for(const auto& a:result.assignments)if(a.omniFile.isNotEmpty())orirFiles.addIfNotAlreadyThere(a.omniFile);
     for(const auto& a:result.assignments)
     {
         auto line=juce::String(a.channelId)+" · BRIR ";
         line+=a.stereoFile.isEmpty()?juce::String::fromUTF8("기존 유지")
-            :(brirFiles.size()>1?juce::File(a.stereoFile).getFileName()+" ":juce::String{})+"L"+juce::String(a.leftChannel+1)+"/R"+juce::String(a.rightChannel+1);
+            :juce::File(a.stereoFile).getFileName()+" "+"L"+juce::String(a.leftChannel+1)+"/R"+juce::String(a.rightChannel+1);
         line+=" · ORIR ";
-        line+=a.omniFile.isEmpty()?juce::String::fromUTF8("기존 유지")
+        line+=a.omniFile.isEmpty()?juce::String::fromUTF8("기존 연결 해제")
             :(orirFiles.size()>1?juce::File(a.omniFile).getFileName()+" ":juce::String{})+juce::String(a.omniChannel+1);
+        if(a.hasMeasuredDirection)line+=juce::String::fromUTF8(" · 방위각 ")+juce::String(a.azimuthDegrees,1)
+            +juce::String::fromUTF8("° · 고도 ")+juce::String(a.elevationDegrees,1)+juce::String::fromUTF8("° · ")+juce::String(a.distanceMetres,2)+" m";
         lines.add(line);
     }
     return lines.joinIntoString("\n");

@@ -290,8 +290,14 @@ HeadphoneRoomResult prepareHeadphoneRoom (const std::vector<StereoBrir>& source,
                     result.report+=response.direction.id+": design-only ETC late energy "+juce::String(extracted.lateEnergyChangeDb,3)+" dB.\n";
                 }
             }
-            plant={&designResponses[0],&designResponses[1]};
         }
+        // The design FFT needs equal support. Keep playback lengths and sample zero intact.
+        std::size_t support=0;
+        for(const auto& response:designResponses)
+            for(const auto& ear:response.ears)support=std::max(support,ear.size());
+        for(auto& response:designResponses)
+            for(auto& ear:response.ears)ear.resize(support);
+        plant={&designResponses[0],&designResponses[1]};
         result.report+="One imported FL/FR BRIR set: playback H retained; XTC design response = "
             +juce::String(preparation==0?"full response":preparation==1?"short linked-ear gate":"frequency-dependent anechoic decay")
             +". Audition is retained H * C(design response). No separate virtual-XTC measurement import.\n";
@@ -509,7 +515,7 @@ HeadphoneRoomResult prepareHeadphoneRoom (const std::vector<StereoBrir>& source,
         result.transfer.clear();
         result.xtc.clear();
         result.delaySamples = 0;
-        result.error = error.what();
+        result.error = juce::String::fromUTF8 (error.what());
         return result;
     }
 }

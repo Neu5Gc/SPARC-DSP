@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 SETUP = "SPARC-DSP-Setup-x64.exe"
 PORTABLE = "SPARC-DSP-Windows-x64.zip"
+MAC = "SPARC-DSP-macOS-arm64.zip"
 
 
 def check(condition, message):
@@ -44,7 +45,8 @@ def verify(directory, revision, tag):
     check(re.fullmatch("[a-f0-9]{40}", revision), "Expected full commit SHA")
     check(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}", tag), "Invalid release tag")
     expected = hashes((directory / "SHA256SUMS").read_bytes())
-    check(set(expected) == {SETUP, PORTABLE}, "Expected checksums for installer and ZIP")
+    # A combined release lists the Mac ZIP too. Its contents are checked by package_macos.py.
+    check({SETUP, PORTABLE} <= set(expected) <= {SETUP, PORTABLE, MAC}, "Expected checksums for installer and ZIP")
     for name, digest in expected.items():
         check(hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest, name)
     payload = (directory / PORTABLE).read_bytes()

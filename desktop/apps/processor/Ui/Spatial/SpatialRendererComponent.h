@@ -106,6 +106,8 @@ private:
     friend struct RendererFieldTestAccess;
     friend struct UnifiedSceneTestAccess;
     void refreshSceneEditor();
+    bool editablePcm() const;
+    juce::String sceneIdentity(bool) const;
     struct Load;
     std::unique_ptr<ui::InlineFeatureHost> inlineEditors;
     juce::String inlineEditorContext;
@@ -131,7 +133,7 @@ private:
     void syncFieldControls(bool force=false);
     void updateStatusDisplay();
     bool requestApply(juce::String& error,bool regenerateVirtualReference=false);
-    bool submitPlaybackConfiguration(const SpatialConfiguration&,juce::String* error=nullptr);
+    bool submitPlaybackConfiguration(const SpatialConfiguration&,juce::String* error=nullptr,bool packageCandidate=false);
     PerceptualFieldSettings readFieldControls() const;
     SpatialConfiguration decoderReferenceDraft() const;
     SpatialConfiguration& configuration;

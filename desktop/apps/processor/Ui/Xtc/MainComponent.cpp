@@ -2,6 +2,8 @@
 #include "Xtc/Processing/FdrpCentreDesign.h"
 #include "Xtc/Unavailable.h"
 #include "HeadTracking/SceneListenerAdapter.h"
+#include "HeadTracking/TrackingMessageText.h"
+#include "Ui/Spatial/PlaybackPresentation.h"
 #include "Xtc/Design/XtcFilterWavExport.h"
 #include "Xtc/Generation/GeneratorRenderer.h"
 
@@ -31,13 +33,24 @@ namespace
 const auto bodyColour = ui::bodyColour();
 const auto textColour = ui::textColour();
 
-juce::String readableStatusFromDesign (const adaptive::Design& design)
+juce::String designDetails (const adaptive::Design& design)
 {
-    return design.summary
-        + (generation::isFdrp(design.settings.generator.kind) ? "\nGamma is selected automatically over 20 Hz-20 kHz; the rendered-filter report below gives the actual value." : "\nGenerator: " + juce::String(generation::name(design.settings.generator.kind)) + "; no speaker-envelope flattening target.")
-        + (generation::isResearchXtc(design.settings.generator.kind)
-            ? juce::String::fromUTF8("\n전체 BRIR에서 연구 필터를 계산합니다. 설계 지연은 1920샘플로 고정됩니다.")
-            : juce::String("\nTime Window conditions the design copy. FIR delay is reduced automatically within the quality limits."));
+    const auto kind = design.settings.generator.kind;
+    return juce::String::fromUTF8("계산 상세\n") + design.summary
+        + (generation::isFdrp (kind) ? juce::String::fromUTF8("\nGamma는 20 Hz-20 kHz에서 자동으로 정합니다.") : juce::String())
+        + (generation::isResearchXtc (kind) ? juce::String::fromUTF8("\n전체 BRIR에서 연구 필터를 계산합니다. 설계 지연은 1920샘플로 고정됩니다.") : juce::String());
+}
+
+juce::String describeItdReport (const HeadModelItdReport& report)
+{
+    auto text = report.applied ? juce::String::fromUTF8("ITD 보정을 적용했습니다.") : juce::String::fromUTF8("ITD 보정을 건너뛰었습니다.");
+    if (report.reason.isNotEmpty()) text << " " << report.reason;
+    if (report.estimatesAvailable)
+        for (size_t speaker = 0; speaker < 2; ++speaker)
+            text << (speaker == 0 ? juce::String::fromUTF8("\n왼쪽 스피커 ITD ") : juce::String::fromUTF8("\n오른쪽 스피커 ITD "))
+                 << juce::String (report.beforeUs[speaker], 1) << " -> " << juce::String (report.afterUs[speaker], 1)
+                 << juce::String::fromUTF8(" us (모델 ") << juce::String (report.targetUs[speaker], 1) << " us)";
+    return text;
 }
 
 BrirSanityReport analyseLoadedMeasurementSanity (const BrirData& measurement)
@@ -186,7 +199,7 @@ public:
         }
 
         if (error.isEmpty() && effectiveMeasurement == nullptr)
-            error = "Load a 4-channel BRIR before generating XTC.";
+            error = juce::String::fromUTF8("BRIR을 먼저 가져오세요.");
 
         if (request.inputKind == DesignInputKind::personalized && settings.headModelItdCorrection && error.isEmpty())
         {
@@ -230,9 +243,9 @@ public:
                 preparedStaticInstall =
                     audioEngine->prepareStaticFilterInstall (*renderedFilters);
             else if (! renderedFilters->isValid() && error.isEmpty())
-                error = renderedFilters->summary.isNotEmpty() ? renderedFilters->summary : "Static XTC FIR rendering failed.";
+                error = renderedFilters->summary.isNotEmpty() ? renderedFilters->summary : juce::String::fromUTF8("필터를 계산하지 못했습니다.");
             if (error.isEmpty() && preparedStaticInstall == nullptr)
-                error = "Static XTC convolution staging failed.";
+                error = juce::String::fromUTF8("계산한 필터를 재생용으로 준비하지 못했습니다.");
         }
 
         juce::MessageManager::callAsync ([owner = owner,
@@ -604,6 +617,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     };
 
     for (auto* button : { &loadMeasurementButton, &exportSharedHrirButton, &exportFiltersButton, &sharedTrackingHrirButton, &clearFiltersButton, &bypassXtcFilterButton,
+                          &generateButton, &cancelGenerateButton,
                           &newPresetButton, &savePresetButton, &deletePresetButton })
     {
         addAndMakeVisible (*button);
@@ -611,6 +625,11 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     }
 
     ui::stylePrimaryButton (savePresetButton);
+    ui::stylePrimaryButton (generateButton);
+    generateButton.setComponentID ("xtc.generate");
+    generateButton.onClick = [this] { requestDesign(); };
+    cancelGenerateButton.setComponentID ("xtc.cancelGenerate");
+    cancelGenerateButton.onClick = [this] { cancelDesign(); };
     ui::styleDangerButton (deletePresetButton);
     ui::styleDangerButton (clearFiltersButton);
     addAndMakeVisible (presetBox);
@@ -620,17 +639,21 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     sourceSummaryLabel.setComponentID("xtc.sourceSummary");
     ui::stylePrimaryButton (loadMeasurementButton);
     exportFiltersButton.setComponentID("xtc.exportFourChannelFir");
-    exportFiltersButton.setTooltip("Exact installed float32 FIR. WAV channels: Input L -> Speaker L, Input L -> Speaker R, Input R -> Speaker L, Input R -> Speaker R (FLL, FLR, FRL, FRR). No gain or normalization.");
+    exportFiltersButton.setTooltip(juce::String::fromUTF8("적용된 필터를 float32 WAV로 그대로 저장합니다. 채널 순서: 입력 L→스피커 L, 입력 L→스피커 R, 입력 R→스피커 L, 입력 R→스피커 R (FLL, FLR, FRL, FRR). 음량은 바꾸지 않습니다."));
     exportFiltersButton.onClick=[this]{exportInstalledFilters();};
     addChildComponent (measurementSummaryEditor);
     addChildComponent (statusEditor);
-    for (auto* label : { &sourceSummaryLabel, &generationSummaryLabel, &itdSummaryLabel })
+    playbackStateLabel.setComponentID ("xtc.playbackState");
+    trackingHintLabel.setComponentID ("xtc.trackingHint");
+    for (auto* label : { &sourceSummaryLabel, &generationSummaryLabel, &itdSummaryLabel, &playbackStateLabel, &trackingHintLabel })
     {
         addAndMakeVisible (*label);
         label->setFont (juce::FontOptions (18.0f));
         label->setColour (juce::Label::textColourId, ui::textColour());
         label->setJustificationType (juce::Justification::topLeft);
     }
+    for (auto* label : { &playbackStateLabel, &trackingHintLabel })
+        label->setMinimumHorizontalScale (1.0f); // Wrap instead of squeezing.
     for (auto* button : { &sourceDetailsButton, &generationDetailsButton, &itdDetailsButton })
     { addAndMakeVisible (*button); ui::styleSecondaryButton (*button); }
     sourceDetailsButton.setComponentID ("xtc.sourceDetails");
@@ -658,7 +681,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     headModelItdReportEditor.setScrollbarsShown (true);
     addAndMakeVisible (headModelItdSetupButton);
     headModelItdSetupButton.onClick = [this] { openHeadModelItdSettingsDialog(); };
-    headModelItdToggle.setTooltip ("Correct a design copy to Geometry + 5128 direct-arrival ITD before windowing. Original BRIR is preserved. Check model geometry first; uncertain responses are skipped.");
 
     for (auto* toggle : { &muteLeftToggle, &muteRightToggle, &headModelItdToggle })
     {
@@ -694,9 +716,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     automaticDelayValue.setColour (juce::Label::textColourId, textColour);
     automaticDelayValue.setFont (juce::FontOptions (16.0f));
     automaticDelayValue.setText (juce::String::fromUTF8("자동 · 생성 후 표시"), juce::dontSendNotification);
-    automaticDelayValue.setTooltip ("Installed filter design delay, not the impulse peak or total device latency. "
-                                   "New generators search shorter delays within quality limits; Original trims negligible leading content. "
-                                   "Tracking filters share one delay. Settled XTC bypass removes XTC latency; output DSP/delay and device buffers remain.");
+    automaticDelayValue.setTooltip (juce::String::fromUTF8("적용된 필터의 설계 지연입니다. 장치 버퍼와 출력 보정의 지연은 포함하지 않습니다."));
     designConditioningModeLabel.setText (juce::String::fromUTF8("설계용 응답 전처리"), juce::dontSendNotification);
     designFdwCyclesLabel.setText (juce::String::fromUTF8("FDW 주기 수"), juce::dontSendNotification);
     designTimeWindowLabel.setText (juce::String::fromUTF8("시간 창"), juce::dontSendNotification);
@@ -793,7 +813,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     sourceLayoutBox.addItem (juce::String::fromUTF8("고정 XTC"), 1);
     sourceLayoutBox.addItem (juce::String::fromUTF8("머리 추적 XTC"), 2);
     sourceLayoutBox.setComponentID ("xtc.sourceLayout");
-    sourceLayoutBox.setTooltip ("Static XTC uses one source response. Tracking XTC uses the measured BRIR bundle or the Shared tracking model.");
+    sourceLayoutBox.setTooltip (juce::String::fromUTF8("고정 XTC는 응답 하나를 사용합니다. 머리 추적 XTC는 측정한 BRIR 묶음이나 공유 모델로 다섯 위치의 필터를 만듭니다."));
     addAndMakeVisible (sourceFamilyBox);
     addAndMakeVisible (sourceLayoutBox);
     sourceFamilyBox.onChange = [this] { setSharedSource (sourceFamilyBox.getSelectedId() == 2); };
@@ -836,6 +856,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     designTimeWindowSlider.onValueChange = [this]
     {
         saveStateToStore();
+        updateMeasurementText();
         queueAutoDesignRefresh();
     };
     headModelItdToggle.onClick = [this]
@@ -955,14 +976,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         startupBypassRestorePending = true;
         startupAutoGeneratePending = true;
         audioEngine.setSpeakerOutputSuppressed (true);
-        auto startupStatus = isSharedDummyStaticModeSelected()
-            ? juce::String ("Shared Dummy Head source selected. Auto-generating XTC. Speaker output is muted until the first design is ready.")
-            : isHeadTrackingModeSelected()
-                ? juce::String ("Tracking source restored. Generating the five-position XTC bank. Audio is muted until Centre is ready.")
-                : juce::String ("Cached BRIR restored. Auto-generating XTC. Speaker output is muted until the first design is ready.");
-        if (isPersonalizedStaticModeSelected() && measurement != nullptr)
-            startupStatus = appendSanityToStatus (std::move (startupStatus), analyseLoadedMeasurementSanity (*measurement));
-        updateStatus (startupStatus);
         requestDesign();
     }
 }
@@ -1034,7 +1047,7 @@ void MainComponent::invalidateFeatureEditors()
 void MainComponent::rejectFeatureEditor(const std::shared_ptr<FeatureEditorSession>& context)
 {
     if(featureEditorSession!=context)return;
-    updateStatus(juce::String::fromUTF8("XTC 모드·소스 또는 출력 설정이 바뀌어 이전 편집 내용을 반영하지 않았습니다. 다시 여세요."));
+    updateStatus(juce::String::fromUTF8("XTC 소스·출력 설정이 바뀌거나 측정이 시작되어 편집기를 닫았습니다. 반영하지 않은 값은 버렸습니다. 다시 여세요."));
     if(context&&context->editor)context->editor->setEnabled(false);
     const juce::Component::SafePointer<MainComponent> safe(this);
     // The explicit Apply component may update its own status after returning
@@ -1054,7 +1067,7 @@ MainComponent::~MainComponent()
     stopTimer();
     audioEngine.removeChangeListener (this);
     flushStateToStore (true);
-    appStateStore.saveXtcPresets (xtcPresets);
+    // Presets are saved when they are edited. Writing them here would drop entries this version cannot read.
     cacheLoadCoordinator.supersedeAll();
     cacheLoadPool.removeAllJobs (true, 5000);
     designPool.removeAllJobs (true, 2000);
@@ -1176,6 +1189,7 @@ HeadTrackingMonitorProcessingState MainComponent::getHeadTrackingMonitorState() 
         result.bankGeneration=gainGraph->trackingStats().applied;
         const auto tracker=headTrackingService.snapshot();
         result.detail=!tracker.config.enabled?"Head tracking is off; the model stays facing forward.":!tracker.referenceSample?"Face forward and press Recenter to start aligned head tracking.":!tracker.freshness.isUsable()?"Tracking input is missing or stale; the last head direction is held.":"Sound sources and the virtual room stay in place while your head turns.";
+        if(const auto playback=getPlayback();playback==XtcPlayback::muted)result.detail=mutedReason(playback)+"\n"+result.detail;
         if(physical)result.detail+="\n"+headTrackedRuntimeStatus+"\n"+audioEngine.getSceneTrackingStatus();
         result.alignmentDetail=physical?"Field rotation keeps its listening centre. Physical C follows only the measured lateral axis or the selected Shared axis; unsupported translation is not synthesized.":"Fixed listening centre. Recenter defines forward; moving your head sideways is not modelled.";
         if(physical&&isHeadTrackingModeSelected()&&tracker.freshness.isUsable()&&tracker.hasReferencePose)
@@ -1183,15 +1197,14 @@ HeadTrackingMonitorProcessingState MainComponent::getHeadTrackingMonitorState() 
         result.headroomDetail=audioEngine.getFixedRmsStatus();return result;
     }
     if(gainGraph&&gainGraph->design().configuration.fixedRmsGain)
-        result.headroomDetail=audioEngine.getFixedRmsStatus()+"\nInput gain recommendation: Playback > Input source volume.";
+        result.headroomDetail=audioEngine.getFixedRmsStatus()+juce::String::fromUTF8("\n권장 입력 음량은 입력 모니터의 입력 음량에서 조절하세요.");
     else if (const auto ceiling = audioEngine.getActiveRecommendedXtcInputGainDb())
         result.headroomDetail = "Preamp " + juce::String (preampSlider.getValue(), 1)
             + " dB | Worst-case estimate " + juce::String ((double) *ceiling, 2)
-            + " dB\nInformational only. Check Runtime Peak on the Process tab.";
+            + juce::String::fromUTF8(" dB\n참고값입니다. 실제 최대 출력은 XTC 페이지의 실시간 피크에서 확인하세요.");
 
-    const auto spatialGraph = audioEngine.getSpatialGraph();
-    const bool legacySpatial = audioEngine.isSpatialEnabled() && spatialGraph && !spatialGraph->design().configuration.rawBrirPlayback;
-    result.bypassed = legacySpatial || audioEngine.isXtcBypassed();
+    const auto playback = getPlayback();
+    result.bypassed = playback == XtcPlayback::notUsed;
     result.transitioning = result.trackingMode && (pendingHeadTrackedTransitionId != 0
                        || pendingCleanBypassHeadTrackedCell >= 0
                        || audibleHeadTrackedBankGeneration != activeHeadTrackedBankGeneration);
@@ -1221,7 +1234,9 @@ HeadTrackingMonitorProcessingState MainComponent::getHeadTrackingMonitorState() 
                         : "Calibrated lateral motion.")
                 : "Pose matches the measured lateral bundle.";
     }
-    if(legacySpatial)
+    if (playback == XtcPlayback::muted)
+        result.detail = mutedReason (playback) + "\n" + result.detail;
+    if (gainGraph && audioEngine.isSpatialEnabled() && result.bypassed)
     {
         result.audibleCell=-1;result.pendingCell=-1;result.transitioning=false;
         result.detail="Renderer is selected. This Stereo XTC bank is retained but does not process playback; pose monitoring remains available.";
@@ -1237,11 +1252,11 @@ XtcSessionStatus MainComponent::getSessionStatus() const
     {
         switch (kind)
         {
-            case DesignInputKind::personalized: return "Measured 4-channel BRIR";
-            case DesignInputKind::sharedDummy: return "Shared dummy head";
-            case DesignInputKind::headTrackedBundle: return "Measured lateral BRIR bank";
-            case DesignInputKind::sharedTracking: return "Shared tracking model";
-            case DesignInputKind::none: return "No source";
+            case DesignInputKind::personalized: return juce::String::fromUTF8("측정 BRIR");
+            case DesignInputKind::sharedDummy: return juce::String::fromUTF8("공유 모델");
+            case DesignInputKind::headTrackedBundle: return juce::String::fromUTF8("좌우 위치별 BRIR 묶음");
+            case DesignInputKind::sharedTracking: return juce::String::fromUTF8("공유 추적 모델");
+            case DesignInputKind::none: return juce::String::fromUTF8("소스 없음");
         }
         return {};
     };
@@ -1249,10 +1264,10 @@ XtcSessionStatus MainComponent::getSessionStatus() const
     {
         switch (kind)
         {
-            case DesignInputKind::personalized: return "Personal-Static";
-            case DesignInputKind::sharedDummy: return "Shared-Static";
-            case DesignInputKind::headTrackedBundle: return "Personal-Tracking";
-            case DesignInputKind::sharedTracking: return "Shared-Tracking";
+            case DesignInputKind::personalized: return juce::String::fromUTF8("개인 측정 · 고정");
+            case DesignInputKind::sharedDummy: return juce::String::fromUTF8("공유 모델 · 고정");
+            case DesignInputKind::headTrackedBundle: return juce::String::fromUTF8("개인 측정 · 머리 추적");
+            case DesignInputKind::sharedTracking: return juce::String::fromUTF8("공유 모델 · 머리 추적");
             case DesignInputKind::none: return {};
         }
         return {};
@@ -1264,7 +1279,9 @@ XtcSessionStatus MainComponent::getSessionStatus() const
     result.restoredArtifacts = restoredSystemPresetArtifacts;
     result.draftGeneration = (std::uint64_t) juce::jmax (0, latestDesignGeneration.load());
     result.inputRevision = designInputRevision;
-    result.bypassed = audioEngine.isXtcBypassed();
+    result.playback = getPlayback();
+    result.mutedReason = mutedReason (result.playback);
+    result.bypassed = result.playback == XtcPlayback::notUsed;
     // These pointers are committed only by the existing installation/restore
     // paths. Do not scan every tap with isValid(), query device managers, or copy
     // coefficient buffers just to refresh a status label.
@@ -1313,29 +1330,29 @@ XtcSessionStatus MainComponent::getSessionStatus() const
     result.hasGeneratedProposal = (pendingStaticDesignInstall != nullptr
                                    && pendingStaticDesignInstall->renderedFilters != nullptr)
                                 || newTrackingBank || result.pendingTrackingCell.has_value();
-    result.needsUpdate = roomCorrectionPlantNeedsXtcUpdate
+    const bool measuredSourceOutdated = roomCorrectionPlantNeedsXtcUpdate && usesMeasuredSource();
+    result.needsUpdate = measuredSourceOutdated
         || (result.trackingMode && headTrackedBankStale
             && (result.hasInstalledFilters || result.generatedTrackingCells > 0))
-        || autoDesignRefreshPending;
-    result.stateText = result.waitingForBypass ? "Waiting for bypass"
-        : result.transitioning ? "Transitioning"
-        : result.preparing ? "Preparing"
-        : result.queued ? "Queued"
-        : result.needsUpdate ? "Update needed"
-        : result.hasInstalledFilters ? (result.bypassed ? "Bypassed" : "Installed")
-        : "No installed filters";
-    if (result.waitingForBypass)
-        result.detail = "Prepared XTC is waiting for clean bypass; the committed filter is retained.";
-    else if (result.transitioning)
-        result.detail = "The new XTC filter is transitioning; the installed summary retains the last committed filter.";
-    else if (result.preparing || result.queued)
+        || isStaticDesignOutdated() || autoDesignRefreshPending;
+    result.stateText = result.waitingForBypass || result.queued ? juce::String::fromUTF8("대기 중")
+        : result.transitioning ? juce::String::fromUTF8("전환 중")
+        : result.preparing ? juce::String::fromUTF8("준비 중")
+        : result.needsUpdate ? juce::String::fromUTF8("갱신 필요")
+        : ! result.hasInstalledFilters ? juce::String::fromUTF8("적용된 필터 없음")
+        : result.bypassed ? juce::String::fromUTF8("재생에 쓰지 않음") : juce::String::fromUTF8("적용됨");
+    if (result.playback == XtcPlayback::muted)
+        result.detail = result.mutedReason;
+    else if (result.waitingForBypass || result.transitioning || result.preparing || result.queued)
         result.detail = result.hasInstalledFilters
-            ? "XTC work is pending; the installed filter is retained until a replacement is accepted."
-            : "XTC work is pending; no filter has been committed yet.";
-    else if (roomCorrectionPlantNeedsXtcUpdate)
-        result.detail = "The speaker response changed. Update the measured BRIR and XTC when ready.";
+            ? juce::String::fromUTF8("새 필터가 준비될 때까지 현재 필터를 사용합니다.")
+            : juce::String::fromUTF8("새 필터를 준비하고 있습니다.");
+    else if (measuredSourceOutdated)
+        result.detail = juce::String::fromUTF8("스피커 보정이 바뀌었습니다. BRIR을 다시 측정하고 XTC를 생성하세요.");
     else if (result.needsUpdate)
-        result.detail = "The tracking bank needs updating; its last committed filter is retained.";
+        result.detail = result.trackingMode
+            ? juce::String::fromUTF8("머리 추적 필터가 현재 설정과 다릅니다. XTC 생성을 누르세요.")
+            : juce::String::fromUTF8("XTC 필터가 현재 설정과 다릅니다. XTC 생성을 누르세요.");
     else
         result.detail = baseStatusText.upToFirstOccurrenceOf ("\n", false, false).substring (0, 220);
     return result;
@@ -1448,8 +1465,15 @@ void MainComponent::resized()
     }
 
     auto design = body (settingsCard);
+    playbackStateLabel.setBounds (design.removeFromTop (48)); design.removeFromTop (6);
+    trackingHintLabel.setBounds ({});
+    if (trackingHintLabel.isVisible())
+    { trackingHintLabel.setBounds (design.removeFromTop (48)); design.removeFromTop (6); }
     generatorControls.setBounds (design.removeFromTop (generatorControls.getPreferredHeight (design.getWidth())));
     design.removeFromTop (8);
+    auto generate = design.removeFromTop (34); design.removeFromTop (8);
+    generateButton.setBounds (generate.removeFromLeft (150)); generate.removeFromLeft (8);
+    cancelGenerateButton.setBounds (generate.removeFromLeft (120));
     generationDetailsButton.setBounds (design.removeFromRight (154).withHeight (34));
     design.removeFromRight (10); generationSummaryLabel.setBounds (design);
     statusEditor.setBounds ({});
@@ -1647,15 +1671,35 @@ bool readSystemPresetXtcSettings (const persistence::SystemPresetXtcState& state
 }
 }
 
-bool MainComponent::captureSystemPresetXtc (persistence::SystemPresetXtcState& destination, juce::String& error) const
+bool MainComponent::captureSystemPresetXtc (persistence::SystemPresetXtcState& destination, juce::String& error, bool forRollback, bool* busy) const
 {
     error.clear();
-    if (designJobInFlight || autoDesignRefreshPending || startupAutoGeneratePending || startupBypassRestorePending
-        || pendingStaticDesignInstall || pendingHeadTrackedTransitionId != 0 || pendingCleanBypassHeadTrackedCell >= 0
-        || (isHeadTrackingModeSelected() && audioEngine.hasActiveFilters()
-            && (headTrackedBankStale || activeHeadTrackedBankGeneration != audibleHeadTrackedBankGeneration)))
+    if (busy != nullptr) *busy = false;
+    const bool tracking = isHeadTrackingModeSelected();
+    const bool trackingFilter = tracking && audioEngine.hasActiveFilters();
+    // A new filter with another delay waits until the user switches XTC off.
+    const bool awaitsBypass = (pendingStaticDesignInstall != nullptr
+            && pendingStaticDesignInstall->phase == PendingStaticInstallPhase::waitingForCleanBypass
+            && pendingStaticDesignInstall->cleanBypassReason == PendingStaticCleanBypassReason::latencyChange)
+        || (pendingCleanBypassHeadTrackedCell >= 0
+            && pendingHeadTrackedCleanBypassReason == HeadTrackedCleanBypassReason::latencyChange);
+    const bool working = designJobInFlight || autoDesignRefreshPending || startupAutoGeneratePending || startupBypassRestorePending
+        || pendingHeadTrackedTransitionId != 0
+        || (! awaitsBypass && (pendingStaticDesignInstall != nullptr || pendingCleanBypassHeadTrackedCell >= 0))
+        || (trackingFilter && ! headTrackedBankStale && activeHeadTrackedBankGeneration != audibleHeadTrackedBankGeneration);
+    // Opening a project locks the XTC page, so its copy cannot wait for a click there.
+    if (working || (awaitsBypass && ! forRollback))
     {
-        error = "Wait for the current XTC design and filter transition before saving the system preset.";
+        if (busy != nullptr) *busy = true;
+        error = working ? juce::String::fromUTF8("XTC 필터를 준비하고 있습니다.")
+            : juce::String::fromUTF8("새 XTC 필터의 지연이 달라 기존 필터를 유지하고 있습니다. XTC 우회를 눌러 새 필터로 바꾸세요.");
+        return false;
+    }
+    const bool outdated = tracking ? trackingFilter && headTrackedBankStale : isStaticDesignOutdated() || awaitsBypass;
+    if (outdated && ! forRollback)
+    {
+        error = tracking ? juce::String::fromUTF8("머리 추적 필터가 현재 설정과 다릅니다. XTC 생성을 누르고 끝난 뒤 다시 시도하세요.")
+            : juce::String::fromUTF8("XTC 필터가 현재 설정과 다릅니다. XTC 생성을 누르고 끝난 뒤 다시 시도하세요.");
         return false;
     }
     persistence::SystemPresetXtcState candidate;
@@ -1667,30 +1711,36 @@ bool MainComponent::captureSystemPresetXtc (persistence::SystemPresetXtcState& d
     candidate.settings.getDynamicObject()->setProperty ("muteLeft", muteLeftToggle.getToggleState());
     candidate.settings.getDynamicObject()->setProperty ("muteRight", muteRightToggle.getToggleState());
     auto& provenance = *candidate.provenance.getDynamicObject();
-    provenance.setProperty ("activeCell", activeStaticFilters ? (isHeadTrackingModeSelected() ? audibleHeadTrackedCell : 0) : -1);
+    const bool audibleBank = juce::isPositiveAndBelow (audibleHeadTrackedCell, (int) headTrackedBankSize)
+        && headTrackedFilters[(size_t) audibleHeadTrackedCell] == activeStaticFilters;
+    // A newer bank that never became audible has replaced the cells of the audible one.
+    // The outdated copy only has to hold the audible filter, so every cell gets it.
+    const bool holdsOneFilter = tracking && outdated && ! audibleBank;
+    provenance.setProperty ("activeCell", ! activeStaticFilters ? -1 : ! tracking ? 0 : holdsOneFilter ? headTrackedCentreCell : audibleHeadTrackedCell);
     provenance.setProperty ("sourceSummary", activeDesignInputSummary);
     provenance.setProperty ("bankGeneration", juce::String (audibleHeadTrackedBankGeneration));
     provenance.setProperty ("designInputRevision", juce::String (designInputRevision));
     provenance.setProperty ("roomCorrectionNeedsUpdate", roomCorrectionPlantNeedsXtcUpdate);
+    if (outdated) provenance.setProperty ("designOutdated", true);
     if (audioEngine.hasActiveFilters() != (activeStaticFilters != nullptr))
     {
-        error = "The installed XTC FIR is not available as a stable preset snapshot.";
+        error = juce::String::fromUTF8("적용된 XTC 필터를 읽지 못했습니다. XTC 생성을 누르고 끝난 뒤 다시 시도하세요.");
         return false;
     }
     if (activeStaticFilters)
     {
-        if (isHeadTrackingModeSelected())
+        if (tracking)
         {
-            if (!juce::isPositiveAndBelow (audibleHeadTrackedCell, (int) headTrackedBankSize)
-                || headTrackedFilters[(size_t) audibleHeadTrackedCell] != activeStaticFilters)
+            if (! audibleBank && ! holdsOneFilter)
             {
-                error = "The audible XTC cell does not match the saved bank.";
+                error = juce::String::fromUTF8("머리 추적 필터가 맞지 않습니다. XTC 생성을 누르고 끝난 뒤 다시 시도하세요.");
                 return false;
             }
             for (size_t i = 0; i < headTrackedBankSize; ++i)
             {
-                if (!headTrackedFilters[i]) { error = "The XTC tracking bank is incomplete."; return false; }
-                candidate.artifacts.push_back ({ "cell-" + juce::String ((int) i), -1.0 + (double) i * 0.5, *headTrackedFilters[i] });
+                const auto& filter = holdsOneFilter ? activeStaticFilters : headTrackedFilters[i];
+                if (!filter) { error = juce::String::fromUTF8("머리 추적 필터가 모두 준비되지 않았습니다. XTC 생성을 누르고 끝난 뒤 다시 시도하세요."); return false; }
+                candidate.artifacts.push_back ({ "cell-" + juce::String ((int) i), -1.0 + (double) i * 0.5, *filter });
             }
         }
         else candidate.artifacts.push_back ({ "static", 0.0, *activeStaticFilters });
@@ -1768,6 +1818,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
     startupAutoGeneratePending = false;
     startupBypassRestorePending = false;
     restoredSystemPresetArtifacts = true;
+    retainedSceneBank.reset();
     savedTrackingMetadata.reset();
     measurement.reset(); headTrackedBundle.reset(); sharedDummyMeasurement.reset();
     activePersonalizedMeasurement.reset(); activeHeadTrackedMeasurement.reset(); activeDesign.reset();
@@ -1775,6 +1826,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
     activeDesignInputKind = DesignInputKind::none;
     activeDesignInputSummary = state.provenance.getProperty ("sourceSummary", {}).toString();
     roomCorrectionPlantNeedsXtcUpdate = (bool) state.provenance.getProperty ("roomCorrectionNeedsUpdate", false);
+    staticDesignStale = false;
     roomCorrectionSourceUpdatedSinceChange = false;
     if (preset.xtcModeIndex == xtc_mode::measuredHeadTracking && activeCell >= 0)
     {
@@ -1795,6 +1847,8 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
     {
         activeStaticFilters = filters[(size_t) activeCell];
         const bool tracking = isHeadTrackingModeSelected();
+        const bool outdated = state.provenance.getProperty ("designOutdated", false);
+        staticDesignStale = outdated && ! tracking;
         activeDesignInputKind = tracking ? (isSharedTrackingModeSelected() ? DesignInputKind::sharedTracking : DesignInputKind::headTrackedBundle)
             : (isSharedDummyStaticModeSelected() ? DesignInputKind::sharedDummy : DesignInputKind::personalized);
         if (tracking)
@@ -1809,7 +1863,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
             activeHeadTrackedBankGeneration = latestDesignGeneration.load();
             audibleHeadTrackedBankGeneration = activeHeadTrackedBankGeneration;
             audibleHeadTrackedCell = activeCell;
-            headTrackedBankStale = false;
+            headTrackedBankStale = outdated;
             configureHeadTrackedSelector();
             desiredHeadTrackedCell = activeCell;
             updateHeadTrackedRuntimeStatus ("Saved five-position FIR bank restored; active " + headTrackedCellName (activeCell) + ".");
@@ -1820,7 +1874,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
     audioEngine.setSpeakerOutputSuppressed (false);
     refreshBypassButton();
     updateMeasurementText();
-    updateStatus ("System preset XTC filters restored exactly. No filter regeneration was performed.");
+    updateStatus (juce::String::fromUTF8("저장된 XTC 필터를 그대로 불러왔습니다."));
     notifyAnalysisStateChanged();
     saveStateToStore();
     return true;
@@ -1863,8 +1917,8 @@ juce::String MainComponent::projectDocumentStateStamp() const
 
 void MainComponent::notifyRoomCorrectionPlantChanged()
 {
-    if (!isPersonalizedStaticModeSelected() && (!isHeadTrackingModeSelected() || isSharedTrackingModeSelected())) return;
-    if (!activeStaticFilters) return;
+    // The shared model does not depend on the speakers, but the kept measurements do.
+    if (measurement == nullptr && headTrackedBundle == nullptr && (!activeStaticFilters || !usesMeasuredSource())) return;
     roomCorrectionPlantNeedsXtcUpdate = true;
     roomCorrectionSourceUpdatedSinceChange = false;
     refreshDisplayedStatusText();
@@ -1872,7 +1926,7 @@ void MainComponent::notifyRoomCorrectionPlantChanged()
 
 void MainComponent::chooseMeasurementFile()
 {
-    measurementChooser = std::make_unique<juce::FileChooser> ("Load 4-channel BRIR",
+    measurementChooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8("BRIR WAV 가져오기"),
                                                               appStateStore.getSharedBrirDirectory(),
                                                               "*.wav");
     const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
@@ -1886,13 +1940,13 @@ void MainComponent::chooseMeasurementFile()
         auto result = BrirData::loadFromFile (file, audioEngine.getFormatManager());
         if (! result)
         {
-            updateStatus ("Failed to load BRIR: " + result.error);
+            updateStatus (juce::String::fromUTF8("BRIR을 불러오지 못했습니다. ") + result.error);
             return;
         }
 
         const auto sanity = analyseLoadedMeasurementSanity (*result.data);
         setMeasurement (std::move (result.data),
-                        appendSanityToStatus ("BRIR loaded. Regenerating XTC automatically. Audio is muted until the updated design is ready.",
+                        appendSanityToStatus (juce::String::fromUTF8("BRIR을 불러왔습니다. XTC 필터를 계산합니다."),
                                               sanity));
     });
 }
@@ -1900,7 +1954,7 @@ void MainComponent::chooseMeasurementFile()
 void MainComponent::chooseHeadTrackedBundleFile()
 {
     measurementChooser = std::make_unique<juce::FileChooser> (
-        "Load measured lateral Head Tracking BRIR bundle",
+        juce::String::fromUTF8("BRIR 묶음 가져오기"),
         appStateStore.getSharedBrirDirectory(),
         "*.sparcbrir");
     const auto chooserFlags = juce::FileBrowserComponent::openMode
@@ -1915,20 +1969,18 @@ void MainComponent::chooseHeadTrackedBundleFile()
         auto result = HeadTrackedBrirBundleSerializer::load (file);
         if (! result)
         {
-            updateStatus ("Failed to load Head Tracking BRIR bundle: " + result.error);
+            updateStatus (juce::String::fromUTF8("BRIR 묶음을 불러오지 못했습니다. ") + result.error);
             return;
         }
 
-        auto status = juce::String (
-            "Measured lateral BRIR bundle loaded. Generating a five-position Head Tracking XTC bank. "
-            "Keep your head centred and use Recenter before auditioning tracking.");
+        auto status = juce::String::fromUTF8("BRIR 묶음을 불러왔습니다. 다섯 위치의 필터를 계산합니다.");
         const auto cacheFile = appStateStore.getHeadTrackedBrirCacheFile();
         if (file != cacheFile)
         {
             juce::String cacheError;
             if (! HeadTrackedBrirBundleSerializer::save (
                     cacheFile, *result.bundle, cacheError))
-                status << "\nAutomatic bundle cache update failed: " << cacheError;
+                status << juce::String::fromUTF8("\n앱에 보관하지 못했습니다. ") << cacheError;
         }
         if (const auto cacheIdentity =
                 MeasurementCacheLoadCoordinator::FileIdentity::fromFile (cacheFile))
@@ -1948,64 +2000,81 @@ void MainComponent::exportCurrentSharedHrir()
     {
         if (sharedTrackingSettings.acousticModel != 0)
         {
-            updateStatus ("Generate XTC first, then export its installed shared HRIR.");
+            updateStatus (juce::String::fromUTF8("먼저 XTC 생성을 누른 뒤 내보내세요."));
             return;
         }
         auto buildResult = shared_dummy_head::buildSharedDummyHeadBrir (sharedDummyHeadSettings);
         if (! buildResult)
         {
-            updateStatus ("Shared HRIR export failed: " + buildResult.error);
+            updateStatus (juce::String::fromUTF8("공유 HRIR을 내보내지 못했습니다. ") + buildResult.error);
             return;
         }
 
         measurementToExport = std::move (buildResult.measurement);
     }
 
-    const auto initialFile = buildTimestampedSharedHrirFile (appStateStore.getSharedBrirDirectory());
-    exportChooser = std::make_unique<juce::FileChooser> ("Export Current Shared HRIR", initialFile, "*.wav");
+    launchExport (juce::String::fromUTF8("현재 공유 HRIR 내보내기"),
+                  buildTimestampedSharedHrirFile (appStateStore.getSharedBrirDirectory()),
+                  [safe = juce::Component::SafePointer<MainComponent> (this), measurementToExport] (const juce::File& chosen)
+                  {
+                      if (safe == nullptr) return;
+                      juce::String error;
+                      if (measurementToExport->saveToWavFile (normaliseWavExportTarget (chosen), safe->audioEngine.getFormatManager(), error))
+                          safe->updateStatus (juce::String::fromUTF8("공유 HRIR을 내보냈습니다."));
+                      else
+                          safe->updateStatus (juce::String::fromUTF8("공유 HRIR을 내보내지 못했습니다. ") + error);
+                  });
+}
+
+void MainComponent::launchExport (const juce::String& title, const juce::File& initialFile, ExportAction save)
+{
+    if (exportChooser != nullptr)
+        return;
+    exportChooser = std::make_unique<juce::FileChooser> (title, initialFile, "*.wav");
     exportChooser->launchAsync (juce::FileBrowserComponent::saveMode
                                 | juce::FileBrowserComponent::canSelectFiles
                                 | juce::FileBrowserComponent::warnAboutOverwriting,
-                                [this, measurementToExport] (const juce::FileChooser& chooser)
+                                [safe = juce::Component::SafePointer<MainComponent> (this), save = std::move (save)] (const juce::FileChooser& chooser)
                                 {
-                                    auto file = normaliseWavExportTarget (chooser.getResult());
-                                    if (file == juce::File())
-                                        return;
-
-                                    juce::String error;
-                                    if (measurementToExport->saveToWavFile (file, audioEngine.getFormatManager(), error))
-                                        updateStatus ("Shared HRIR export complete.");
-                                    else
-                                        updateStatus ("Shared HRIR export failed: " + error);
+                                    if (safe != nullptr) safe->finishExport (chooser.getResult(), save);
                                 });
+}
+
+void MainComponent::finishExport (const juce::File& chosen, const ExportAction& save)
+{
+    // The chooser that calls this must outlive its callback.
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safe != nullptr) safe->exportChooser.reset();
+    });
+    if (chosen != juce::File())
+        save (chosen);
 }
 
 void MainComponent::exportInstalledFilters()
 {
     if(exportChooser)return;
-    persistence::SystemPresetXtcState snapshot;juce::String error;
-    if(!captureSystemPresetXtc(snapshot,error)||snapshot.artifacts.empty())
-    {updateStatus(error.isEmpty()?"Generate XTC before exporting its installed FIR.":error);return;}
+    persistence::SystemPresetXtcState snapshot;juce::String error;bool busy=false;
+    if(!captureSystemPresetXtc(snapshot,error,false,&busy)||snapshot.artifacts.empty())
+    {
+        if(busy)error<<juce::String::fromUTF8(" 끝난 뒤 다시 시도하세요.");
+        updateStatus(error.isEmpty()?juce::String::fromUTF8("적용된 필터가 없습니다. 먼저 XTC 생성을 누르세요."):error);return;
+    }
     const int cell=snapshot.artifacts.size()==5?(int)snapshot.provenance.getProperty("activeCell",2):0;
     if(!juce::isPositiveAndBelow(cell,(int)snapshot.artifacts.size()))return;
     auto exact=std::make_shared<const DesignedFilterSet>(std::move(snapshot.artifacts[(size_t)cell].filters));
-    exportChooser=std::make_unique<juce::FileChooser>("Export installed 4-channel XTC FIR",
-        appStateStore.getSharedFilterDirectory().getChildFile("XTC-FLL-FLR-FRL-FRR.wav"),"*.wav");
-    const juce::Component::SafePointer<MainComponent> safe(this);
-    exportChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
-        [safe,exact](const juce::FileChooser& chooser)
+    launchExport(juce::String::fromUTF8("4채널 XTC FIR 내보내기"),
+        appStateStore.getSharedFilterDirectory().getChildFile("XTC-FLL-FLR-FRL-FRR.wav"),
+        [safe=juce::Component::SafePointer<MainComponent>(this),exact](const juce::File& selected)
         {
             if(!safe)return;
-            const auto selected=chooser.getResult();
-            juce::MessageManager::callAsync([safe]{if(safe)safe->exportChooser.reset();});
-            if(selected==juce::File())return;
             const auto file=selected.withFileExtension("wav");
-            safe->updateStatus("Exporting and verifying the installed XTC FIR...");
+            safe->updateStatus(juce::String::fromUTF8("XTC FIR을 저장하고 확인하는 중입니다."));
             safe->cacheLoadPool.addJob([safe,exact,file]
             {
                 juce::String why;const bool ok=exportXtcFilterWav(file,*exact,why);
                 juce::MessageManager::callAsync([safe,ok,why,file]
-                {if(safe)safe->updateStatus(ok?"XTC FIR exported: "+file.getFullPathName():"XTC export failed: "+why);});
+                {if(safe)safe->updateStatus(ok?juce::String::fromUTF8("XTC FIR을 저장했습니다: ")+file.getFullPathName():juce::String::fromUTF8("XTC FIR을 저장하지 못했습니다. ")+why);});
             });
         });
 }
@@ -2277,7 +2346,7 @@ void MainComponent::requestDesign()
     const auto inputKind = getCurrentDesignInputKind();
     if (restoredSystemPresetArtifacts && inputKind == DesignInputKind::none)
     {
-        updateStatus ("The system preset contains installed XTC filters. Load their measured BRIR source before redesigning; the saved filters remain active.");
+        updateStatus (juce::String::fromUTF8("저장된 XTC 필터를 그대로 사용합니다. 다시 계산하려면 먼저 BRIR을 가져오세요."));
         return;
     }
 
@@ -2289,7 +2358,7 @@ void MainComponent::requestDesign()
         invalidateInFlightDesignJob();
         autoDesignRefreshPending = true;
         lastDesignSettingsChangeMs = 0;
-        updateStatus ("Generating XTC... latest request queued.");
+        updateStatus (juce::String::fromUTF8("XTC 필터를 최신 설정으로 다시 계산합니다."));
         return;
     }
 
@@ -2298,7 +2367,7 @@ void MainComponent::requestDesign()
         autoDesignRefreshPending = true;
         lastDesignSettingsChangeMs = 0;
         updateStatus (
-            "The current FIR transition has already become audible. It will finish before the latest design starts.");
+            juce::String::fromUTF8("필터 전환이 끝나면 최신 설정으로 계산합니다."));
         return;
     }
 
@@ -2307,10 +2376,11 @@ void MainComponent::requestDesign()
     autoDesignRefreshPending = false;
     if (! generation::publicStereoSupported (generatorControls.getSettings()))
     {
-        startupAutoGeneratePending = false;
-        startupBypassRestorePending = false;
-        audioEngine.setSpeakerOutputSuppressed (false);
-        updateStatus (xtcUnavailable);
+        // A filter of the previous source or mode must not become audible again.
+        if (startupAutoGeneratePending || startupBypassRestorePending)
+            discardInstalledDesign();
+        updateStatus (juce::String::fromUTF8("저장된 필터 생성기를 이 버전에서 쓸 수 없습니다. 필터 생성기를 다시 고르세요."));
+        notifyAnalysisStateChanged();
         return;
     }
     designCancellation->store(true, std::memory_order_relaxed);
@@ -2323,9 +2393,10 @@ void MainComponent::requestDesign()
         designInputRevision
     };
     designJobInFlight = true;
+    designStartedMs = juce::Time::getMillisecondCounter();
     updateStatus (isHeadTrackingModeSelected()
-                      ? "Generating the five-position Head Tracking XTC bank..."
-                      : "Generating XTC...");
+                      ? juce::String::fromUTF8("다섯 위치의 XTC 필터를 계산하고 있습니다.")
+                      : juce::String::fromUTF8("XTC 필터를 계산하고 있습니다."));
 
     if (inputKind == DesignInputKind::none)
     {
@@ -2334,14 +2405,15 @@ void MainComponent::requestDesign()
         startupAutoGeneratePending = false;
         startupBypassRestorePending = false;
         updateStatus (isHeadTrackingModeSelected()
-                          ? "Load a measured lateral BRIR bundle before generating Head Tracking XTC."
-                          : "Load a 4-channel BRIR before generating XTC.");
+                          ? juce::String::fromUTF8("BRIR 묶음을 먼저 가져오세요.")
+                          : juce::String::fromUTF8("BRIR WAV를 먼저 가져오세요."));
         return;
     }
 
     if (inputKind == DesignInputKind::headTrackedBundle
         || inputKind == DesignInputKind::sharedTracking)
     {
+        headTrackedBankCurrentBeforeDesign = ! headTrackedBankStale;
         headTrackedBankStale = true;
         designPool.addJob (
             new HeadTrackedDesignJob (
@@ -2387,7 +2459,7 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
     designJobInFlight = false;
     if (design != nullptr && design->settings.headModelItdCorrection)
     {
-        lastHeadModelItdAttempt = design->headModelItdReport.describe();
+        lastHeadModelItdAttempt = describeItdReport (design->headModelItdReport);
         updateHeadModelItdReport();
     }
     const auto inputKind = request.inputKind;
@@ -2403,19 +2475,10 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
             sharedDummyMeasurement.reset();
         if (protectedContractTransition)
         {
-            audioEngine.clearFilters();
             audioEngine.setXtcBypassed (true);
-            activePersonalizedMeasurement.reset();
-            activeHeadTrackedMeasurement.reset();
-            activeDesign.reset();
-            activeStaticFilters.reset();
-            activeDesignInputKind = DesignInputKind::none;
-            activeDesignInputSummary.clear();
+            discardInstalledDesign();
         }
-        audioEngine.setSpeakerOutputSuppressed (false);
-        startupAutoGeneratePending = false;
-        startupBypassRestorePending = false;
-        updateStatus (error.isNotEmpty() ? error : "XTC generation failed.");
+        updateStatus (designFailureText (error));
         if (protectedContractTransition)
             notifyAnalysisStateChanged();
         return;
@@ -2441,26 +2504,7 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
         std::move (preparedStaticInstall);
     pendingStaticDesignInstall->inputSummary = std::move (inputSummary);
     pendingStaticDesignInstall->startBypassed = startBypassed;
-
-    if (! preserveAuditionState)
-    {
-        // Startup and mode-contract changes are protected by output
-        // suppression and deliberately use the normal staged install. Same-mode
-        // regeneration below must keep the old FIR audible instead.
-        if (! audioEngine.installPreparedStaticFilters (
-                pendingStaticDesignInstall->prepared, startBypassed))
-        {
-            pendingStaticDesignInstall.reset();
-            updateStatus (
-                "The audio device changed while static XTC was being prepared. Regenerating for the current device...");
-            requestDesign();
-            return;
-        }
-
-        pendingStaticDesignInstall->prepared.reset();
-        commitPendingStaticDesignInstall (false);
-        return;
-    }
+    pendingStaticDesignInstall->protectedInstall = ! preserveAuditionState;
 
     attemptPendingStaticDesignInstall();
 }
@@ -2488,7 +2532,29 @@ void MainComponent::attemptPendingStaticDesignInstall()
     if (pending.renderedFilters == nullptr || pending.prepared == nullptr)
     {
         pendingStaticDesignInstall.reset();
-        updateStatus ("Prepared XTC filters are unavailable; keeping the current filter.");
+        updateStatus (juce::String::fromUTF8("새 필터를 준비하지 못해 기존 필터를 유지합니다. XTC 생성을 다시 누르세요."));
+        return;
+    }
+
+    if (pending.protectedInstall)
+    {
+        // Startup and mode-contract changes are protected by output
+        // suppression and deliberately use the normal staged install. Same-mode
+        // regeneration below must keep the old FIR audible instead.
+        const auto result = installProtectedFilters (pending.prepared, pending.startBypassed);
+        if (result == AudioEngine::ActiveStaticFilterInstallResult::transitionBusy)
+        {
+            updatePendingStatus (juce::String::fromUTF8("재생 전환이 끝나면 새 XTC 필터를 적용합니다."));
+            return;
+        }
+        if (result != AudioEngine::ActiveStaticFilterInstallResult::installed)
+        {
+            pendingStaticDesignInstall.reset();
+            requestDesign();
+            return;
+        }
+        pending.prepared.reset();
+        commitPendingStaticDesignInstall();
         return;
     }
 
@@ -2499,10 +2565,8 @@ void MainComponent::attemptPendingStaticDesignInstall()
     {
         const auto waitMessage = pending.cleanBypassReason
                        == PendingStaticCleanBypassReason::latencyChange
-                   ? juce::String (
-                         "The regenerated FIR has a different latency. The previous FIR remains active. Enable XTC bypass; the new FIR will install automatically after clean bypass is reached.")
-                   : juce::String (
-                         "Holding the current FIR while it reaches clean bypass; the prepared replacement will install afterwards.");
+                   ? juce::String::fromUTF8("새 필터의 지연이 달라 기존 필터를 유지합니다. XTC 우회를 누르면 새 필터로 바꿉니다.")
+                   : juce::String::fromUTF8("우회 전환이 끝나면 새 필터를 적용합니다.");
         updatePendingStatus (waitMessage);
         return;
     }
@@ -2510,14 +2574,13 @@ void MainComponent::attemptPendingStaticDesignInstall()
     const auto startBypassed = audioEngine.isXtcBypassed();
     auto transitionId = std::uint64_t {};
     const auto installResult =
-        audioEngine.installPreparedStaticFiltersWithActiveCrossfade (
-            pending.prepared, startBypassed, transitionId);
+        installReplacementFilters (pending.prepared, startBypassed, transitionId);
     if (installResult
         == AudioEngine::ActiveStaticFilterInstallResult::transitionBusy)
     {
         pending.phase = PendingStaticInstallPhase::waitingForTransitionSlot;
         updatePendingStatus (
-            "Holding the current FIR while its active transition or clean-bypass fade finishes; the latest regenerated FIR remains prepared.");
+            juce::String::fromUTF8("재생 전환이 끝나면 새 XTC 필터를 적용합니다."));
         return;
     }
     if (installResult
@@ -2529,7 +2592,7 @@ void MainComponent::attemptPendingStaticDesignInstall()
         if (! audioEngine.isXtcBypassed())
             audioEngine.setXtcBypassed (true);
         updatePendingStatus (
-            "Holding the current FIR while it fades into clean bypass; the prepared replacement will install afterwards.");
+            juce::String::fromUTF8("우회 전환이 끝나면 새 필터를 적용합니다."));
         return;
     }
     if (installResult
@@ -2539,30 +2602,27 @@ void MainComponent::attemptPendingStaticDesignInstall()
         pending.cleanBypassReason =
             PendingStaticCleanBypassReason::latencyChange;
         updatePendingStatus (
-            "The regenerated FIR has a different latency. The previous FIR remains active. Enable XTC bypass; the new FIR will install automatically after clean bypass is reached.");
+            juce::String::fromUTF8("새 필터의 지연이 달라 기존 필터를 유지합니다. XTC 우회를 누르면 새 필터로 바꿉니다."));
         return;
     }
     if (installResult != AudioEngine::ActiveStaticFilterInstallResult::installed)
     {
         pendingStaticDesignInstall.reset();
-        updateStatus (
-            "The audio device changed while static XTC was being prepared. Regenerating for the current device...");
         requestDesign();
         return;
     }
 
-    pending.startBypassed = startBypassed;
     pending.prepared.reset();
     if (transitionId != 0)
     {
         pending.phase = PendingStaticInstallPhase::transitioning;
         pending.transitionId = transitionId;
         updateStatus (
-            "The regenerated FIR is ready. The current FIR remains audible while the new FIR warms and completes its old-to-new transition.");
+            juce::String::fromUTF8("새 XTC 필터로 전환하고 있습니다."));
         return;
     }
 
-    commitPendingStaticDesignInstall (false);
+    commitPendingStaticDesignInstall();
 }
 
 void MainComponent::updatePendingStaticDesignInstall()
@@ -2594,7 +2654,7 @@ void MainComponent::updatePendingStaticDesignInstall()
             autoDesignRefreshPending = true;
             lastDesignSettingsChangeMs = 0;
             updateStatus (
-                "The regenerated FIR transition was cancelled. Regenerating the latest settings...");
+                juce::String::fromUTF8("필터 전환이 취소되어 최신 설정으로 다시 계산합니다."));
         }
         return;
     }
@@ -2602,13 +2662,13 @@ void MainComponent::updatePendingStaticDesignInstall()
     const auto completedRequestWasCurrent = xtc_mode::acceptsDesignResult (
         pendingStaticDesignInstall->request,
         getCurrentDesignRequestToken());
-    commitPendingStaticDesignInstall (true);
+    commitPendingStaticDesignInstall();
     if (! completedRequestWasCurrent)
     {
         autoDesignRefreshPending = true;
         lastDesignSettingsChangeMs = 0;
         updateStatus (
-            "An in-progress FIR transition completed safely. Regenerating the newer settings now...");
+            juce::String::fromUTF8("최신 설정으로 다시 계산합니다."));
     }
 }
 
@@ -2666,8 +2726,7 @@ void MainComponent::discardPendingStaticDesignInstallForProtectedReplacement()
     pendingStaticDesignInstall.reset();
 }
 
-void MainComponent::commitPendingStaticDesignInstall (
-    bool completedActiveCrossfade)
+void MainComponent::commitPendingStaticDesignInstall()
 {
     if (pendingStaticDesignInstall == nullptr)
         return;
@@ -2693,17 +2752,12 @@ void MainComponent::commitPendingStaticDesignInstall (
         audioEngine.setSpeakerOutputSuppressed (false);
         startupAutoGeneratePending = false;
         startupBypassRestorePending = false;
+        staticDesignStale = false;
     }
     refreshBypassButton();
 
-    auto statusText = readableStatusFromDesign (*activeDesign)
-                    + "\nMode: " + modeBox.getText();
-    if (completedActiveCrossfade)
-        statusText << "\nXTC was regenerated through a warmed old-to-new FIR crossfade.";
-    else if (completed->startBypassed)
-        statusText << "\nXTC was generated safely and left bypassed. Disable bypass when ready to audition.";
-    else
-        statusText << "\nXTC was installed through the protected staged path.";
+    auto statusText = juce::String::fromUTF8("XTC 필터를 적용했습니다.\n방식: ") + modeBox.getText()
+                    + "\n\n" + designDetails (*activeDesign);
     if (activeDesignInputSummary.isNotEmpty())
         statusText << "\n" << activeDesignInputSummary;
     if (activeStaticFilters != nullptr && activeStaticFilters->generatorDiagnosticsJson.isEmpty()
@@ -2754,9 +2808,7 @@ void MainComponent::handleHeadTrackedDesignResult (
             autoDesignRefreshPending = true;
             lastDesignSettingsChangeMs =
                 juce::Time::getMillisecondCounter();
-            updateStatus (
-                "The current Head Tracking FIR transition is finishing. "
-                "The latest bank will regenerate immediately afterwards.");
+            updateStatus (juce::String::fromUTF8("필터 전환이 끝나면 최신 설정으로 다시 계산합니다."));
             return;
         }
     }
@@ -2768,7 +2820,7 @@ void MainComponent::handleHeadTrackedDesignResult (
         for (size_t cell = 0; cell < designs.size(); ++cell)
             if (designs[cell] != nullptr && designs[cell]->settings.headModelItdCorrection)
                 lastHeadModelItdAttempt << headTrackedCellName ((int) cell) << ": "
-                    << designs[cell]->headModelItdReport.describe() << "\n";
+                    << describeItdReport (designs[cell]->headModelItdReport) << "\n";
         updateHeadModelItdReport();
     }
     for (int cell = 0; cell < (int) headTrackedBankSize && error.isEmpty(); ++cell)
@@ -2780,7 +2832,7 @@ void MainComponent::handleHeadTrackedDesignResult (
             || ! renderedFilters[(size_t) cell]->isValid()
             || preparedInstalls[(size_t) cell] == nullptr
             || ! preparedInstalls[(size_t) cell]->isValid())
-            error = "The five-position Head Tracking filter bank is incomplete.";
+            error = juce::String::fromUTF8("다섯 위치 중 일부를 계산하지 못했습니다.");
     }
 
     if (error.isNotEmpty())
@@ -2790,20 +2842,13 @@ void MainComponent::handleHeadTrackedDesignResult (
         headTrackedBankStale = true;
         if (protectedContractTransition)
         {
-            audioEngine.clearFilters();
             audioEngine.setXtcBypassed (true);
-            activeDesign.reset();
-            activeStaticFilters.reset();
-            activeDesignInputKind = DesignInputKind::none;
-            activeDesignInputSummary.clear();
+            discardInstalledDesign();
         }
-        audioEngine.setSpeakerOutputSuppressed (false);
-        startupAutoGeneratePending = false;
-        startupBypassRestorePending = false;
-        updateStatus (error);
+        updateStatus (designFailureText (error));
         updateHeadTrackedRuntimeStatus (
             protectedContractTransition
-                ? juce::String ("Filter bank generation failed; XTC filters were cleared and output remains safely bypassed.")
+                ? juce::String::fromUTF8("추적 필터를 만들지 못했습니다. XTC 페이지에서 원인을 확인하세요.")
                 : juce::String ("Filter bank generation failed; the last audible filter is held."));
         if (protectedContractTransition)
             notifyAnalysisStateChanged();
@@ -2853,12 +2898,8 @@ void MainComponent::handleHeadTrackedDesignResult (
         headTrackedPreparedInstalls[(size_t) headTrackedCentreCell]);
     auto transitionId = std::uint64_t {};
     const auto installResult = preserveAuditionState
-        ? audioEngine.installPreparedStaticFiltersWithActiveCrossfade (
-              centrePrepared, startBypassed, transitionId)
-        : (audioEngine.installPreparedStaticFilters (
-               centrePrepared, startBypassed)
-               ? AudioEngine::ActiveStaticFilterInstallResult::installed
-               : AudioEngine::ActiveStaticFilterInstallResult::geometryChanged);
+        ? installReplacementFilters (centrePrepared, startBypassed, transitionId)
+        : installProtectedFilters (centrePrepared, startBypassed);
     if (installResult != AudioEngine::ActiveStaticFilterInstallResult::installed)
     {
         if (installResult
@@ -2867,8 +2908,7 @@ void MainComponent::handleHeadTrackedDesignResult (
             headTrackedPreparedInstalls[(size_t) headTrackedCentreCell] =
                 std::move (centrePrepared);
             updateStatus (
-                "Holding the current Head Tracking FIR until its transition "
-                "finishes; the new centre filter remains prepared.");
+                juce::String::fromUTF8("재생 전환이 끝나면 새 XTC 필터를 적용합니다."));
             updateHeadTrackedRuntimeStatus (
                 "Holding the current filter until the pending FIR transition finishes.");
             return;
@@ -2901,8 +2941,7 @@ void MainComponent::handleHeadTrackedDesignResult (
         headTrackedPreparedInstalls[(size_t) headTrackedCentreCell].reset();
         queueHeadTrackedAnchorPreparation (headTrackedCentreCell);
         updateStatus (
-            "The audio device changed while the five-position Head Tracking filter bank was staged. "
-            "Re-preparing the centre filter for the current device...");
+            juce::String::fromUTF8("출력 장치가 바뀌어 필터를 다시 준비합니다."));
         return;
     }
 
@@ -2915,9 +2954,7 @@ void MainComponent::handleHeadTrackedDesignResult (
         pendingHeadTrackedInputRevision = designInputRevision;
         pendingHeadTrackedTransitionId = transitionId;
         updateStatus (
-            "The regenerated five-position Head Tracking bank is ready. "
-            "The current FIR remains audible while the new centre FIR warms "
-            "and completes its old-to-new transition."
+            juce::String::fromUTF8("새 XTC 필터로 전환하고 있습니다.")
             + (interpolationSummary.isNotEmpty()
                    ? "\n" + interpolationSummary
                    : juce::String()));
@@ -2926,40 +2963,9 @@ void MainComponent::handleHeadTrackedDesignResult (
         return;
     }
 
-    audibleHeadTrackedCell = headTrackedCentreCell;
-    audibleHeadTrackedBankGeneration = activeHeadTrackedBankGeneration;
-    activeHeadTrackedMeasurement =
-        headTrackedMeasurements[(size_t) headTrackedCentreCell];
-    activeDesignInputKind = isSharedTrackingModeSelected()
-        ? DesignInputKind::sharedTracking : DesignInputKind::headTrackedBundle;
-    activeDesignInputSummary =
-        isSharedTrackingModeSelected()
-            ? "Synthetic shared HRTF geometry; five position-dependent transfer functions."
-            : "Measured lateral bundle; five-position plant bank.";
-    activeDesign = headTrackedDesigns[(size_t) headTrackedCentreCell];
-    activeStaticFilters = headTrackedFilters[(size_t) headTrackedCentreCell];
-    if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
-    audioEngine.setSpeakerOutputSuppressed (false);
-    startupAutoGeneratePending = false;
-    startupBypassRestorePending = false;
-    refreshBypassButton();
-    queueHeadTrackedAnchorPreparation (headTrackedCentreCell);
-
-    auto statusText = juce::String (
-        "Five-position Head Tracking XTC bank ready. Centre is installed.")
-        + (isSharedTrackingModeSelected()
-               ? "\n" + shared_dummy_head::describeSharedTrackingSettings (sharedTrackingSettings)
-               : "\nMeasured lateral span from C to each edge: "
-                    + juce::String (headTrackedBundle->rawLateralSpan, 3))
-        + "\nRecenter at C while facing forward. Fresh lateral poses select L, L-C, C, C-R, or R; "
-          "stale/out-of-range poses hold the last filter."
-        + (interpolationSummary.isNotEmpty()
-               ? "\n" + interpolationSummary
-               : juce::String())
-        + juce::String (startBypassed
-                           ? "\nThe bank was left bypassed for safe audition."
-                           : "\nThe centre filter is active; lateral position changes use a warmed old-to-new FIR transition.");
-    updateStatus (statusText);
+    commitHeadTrackedCell (headTrackedCentreCell, activeHeadTrackedBankGeneration);
+    if (interpolationSummary.isNotEmpty())
+        updateStatus (baseStatusText + "\n\n" + interpolationSummary);
     updateHeadTrackedRuntimeStatus ("C filter ready; sit at centre, face forward, and press Recenter.");
     notifyAnalysisStateChanged();
 }
@@ -3041,15 +3047,13 @@ void MainComponent::deferHeadTrackedInstallUntilCleanBypass (
     pendingHeadTrackedCleanBypassReason = reason;
     if (reason == HeadTrackedCleanBypassReason::engineRequested)
     {
-        updateStatus ("The prepared Head Tracking FIR is waiting for the requested clean bypass.");
+        updateStatus (juce::String::fromUTF8("우회 전환이 끝나면 새 필터를 적용합니다."));
         updateHeadTrackedRuntimeStatus ("Holding the current FIR until clean bypass is reached.");
         return;
     }
 
     updateStatus (
-        "The requested Head Tracking FIR has a different latency. "
-        "The previous FIR remains active. Enable XTC bypass; the new FIR will "
-        "install automatically after clean bypass is reached.");
+        juce::String::fromUTF8("새 필터의 지연이 달라 기존 필터를 유지합니다. XTC 우회를 누르면 새 필터로 바꿉니다."));
     updateHeadTrackedRuntimeStatus (
         "Holding " + headTrackedCellName (audibleHeadTrackedCell)
         + "; enable XTC bypass for the latency-changing "
@@ -3107,8 +3111,7 @@ void MainComponent::requestHeadTrackedAnchor (
         return;
     }
 
-    const auto& filters = headTrackedFilters[(size_t) cellIndex];
-    if (filters == nullptr)
+    if (headTrackedFilters[(size_t) cellIndex] == nullptr)
     {
         updateHeadTrackedRuntimeStatus ("Prepared filter unavailable; holding the current FIR.");
         return;
@@ -3117,11 +3120,8 @@ void MainComponent::requestHeadTrackedAnchor (
 
     auto transitionId = std::uint64_t {};
     const auto installResult = initialCentreInstall
-        ? (audioEngine.installPreparedStaticFilters (prepared, startBypassed)
-               ? AudioEngine::ActiveStaticFilterInstallResult::installed
-               : AudioEngine::ActiveStaticFilterInstallResult::geometryChanged)
-        : audioEngine.installPreparedStaticFiltersWithActiveCrossfade (
-              prepared, startBypassed, transitionId);
+        ? installProtectedFilters (prepared, startBypassed)
+        : installReplacementFilters (prepared, startBypassed, transitionId);
     if (installResult != AudioEngine::ActiveStaticFilterInstallResult::installed)
     {
         if (installResult == AudioEngine::ActiveStaticFilterInstallResult::transitionBusy)
@@ -3182,30 +3182,35 @@ void MainComponent::requestHeadTrackedAnchor (
         return;
     }
 
+    commitHeadTrackedCell (cellIndex, activeHeadTrackedBankGeneration);
+    updateHeadTrackedRuntimeStatus (
+        "Active filter " + headTrackedCellName (cellIndex)
+        + (startBypassed ? " (XTC bypassed)." : "; warmed old-to-new FIR transition requested."));
+    notifyAnalysisStateChanged();
+}
+
+void MainComponent::commitHeadTrackedCell (int cellIndex, int bankGeneration)
+{
+    const bool newBank = audibleHeadTrackedBankGeneration != bankGeneration;
     audibleHeadTrackedCell = cellIndex;
-    audibleHeadTrackedBankGeneration = activeHeadTrackedBankGeneration;
-    activeHeadTrackedMeasurement =
-        headTrackedMeasurements[(size_t) cellIndex];
+    audibleHeadTrackedBankGeneration = bankGeneration;
+    activeHeadTrackedMeasurement = headTrackedMeasurements[(size_t) cellIndex];
     activeDesignInputKind = isSharedTrackingModeSelected()
         ? DesignInputKind::sharedTracking : DesignInputKind::headTrackedBundle;
-    activeDesignInputSummary =
-        isSharedTrackingModeSelected()
-            ? "Synthetic shared HRTF geometry; five position-dependent transfer functions."
-            : "Measured lateral bundle; five-position plant bank.";
+    activeDesignInputSummary = isSharedTrackingModeSelected()
+        ? juce::String::fromUTF8("공유 모델에서 계산한 다섯 위치의 응답")
+        : juce::String::fromUTF8("좌우 위치별로 측정한 BRIR 묶음");
     activeDesign = headTrackedDesigns[(size_t) cellIndex];
-    activeStaticFilters = filters;
+    activeStaticFilters = headTrackedFilters[(size_t) cellIndex];
     if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
     audioEngine.setSpeakerOutputSuppressed (false);
     startupAutoGeneratePending = false;
     startupBypassRestorePending = false;
     refreshBypassButton();
     queueHeadTrackedAnchorPreparation (cellIndex);
-    updateHeadTrackedRuntimeStatus (
-        "Active filter " + headTrackedCellName (cellIndex)
-        + (startBypassed ? " (XTC bypassed)." : "; warmed old-to-new FIR transition requested."));
-    if (completedCleanBypassInstall)
-        updateStatus ("The prepared Head Tracking FIR was installed after clean bypass. Disable XTC bypass when ready to audition it.");
-    notifyAnalysisStateChanged();
+    if (newBank)
+        updateStatus (juce::String::fromUTF8("다섯 위치의 XTC 필터를 적용했습니다.\n청취 중앙에서 정면을 보고 중앙 맞추기를 누르세요.")
+            + (activeDesign != nullptr ? "\n\n" + designDetails (*activeDesign) : juce::String()));
 }
 
 void MainComponent::updatePendingHeadTrackedTransition()
@@ -3237,24 +3242,7 @@ void MainComponent::updatePendingHeadTrackedTransition()
         return;
     }
 
-    audibleHeadTrackedCell = completedCell;
-    audibleHeadTrackedBankGeneration = completedBankGeneration;
-    activeHeadTrackedMeasurement =
-        headTrackedMeasurements[(size_t) completedCell];
-    activeDesignInputKind = isSharedTrackingModeSelected()
-        ? DesignInputKind::sharedTracking : DesignInputKind::headTrackedBundle;
-    activeDesignInputSummary =
-        isSharedTrackingModeSelected()
-            ? "Synthetic shared HRTF geometry; five position-dependent transfer functions."
-            : "Measured lateral bundle; five-position plant bank.";
-    activeDesign = headTrackedDesigns[(size_t) completedCell];
-    activeStaticFilters = headTrackedFilters[(size_t) completedCell];
-    if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
-    audioEngine.setSpeakerOutputSuppressed (false);
-    startupAutoGeneratePending = false;
-    startupBypassRestorePending = false;
-    refreshBypassButton();
-    queueHeadTrackedAnchorPreparation (completedCell);
+    commitHeadTrackedCell (completedCell, completedBankGeneration);
     updateHeadTrackedRuntimeStatus (
         "Active filter " + headTrackedCellName (completedCell)
         + "; old-to-new FIR transition complete.");
@@ -3412,14 +3400,14 @@ void MainComponent::updateScenePhysicalTracking(const std::shared_ptr<spatial::S
     if(rotation)state.rotation=*rotation;
     std::shared_ptr<const spatial::RmsFirBank> coefficients;int target=state.requestedCell;juce::String detail;
     const bool bankUsable=bound&&isHeadTrackingModeSelected()&&!headTrackedBankStale
-        &&!startupAutoGeneratePending&&!startupBypassRestorePending&&!audioEngine.isXtcBypassed();
+        &&!startupAutoGeneratePending&&!startupBypassRestorePending;
     if(bankUsable)
     {
         target=selectScenePhysicalCell(tracker,detail);
         if(juce::isPositiveAndBelow(target,(int)headTrackedBankSize))coefficients=headTrackedSceneCoefficients[(size_t)target];
     }
     else
-    {state.needsPrime=true;detail=bound?"Physical C is held; bank tracking is off, stale, bypassed or preparing.":"Physical C is held; this Scene seed does not match the current five-cell bank.";}
+    {state.needsPrime=true;detail=bound?"Physical C is held; bank tracking is off, stale or preparing.":"Physical C is held; this Scene seed does not match the current five-cell bank.";}
     // null C holds the last physical filter, while valid rotations continue.
     // The engine admits this pair only while the same graph remains installed.
     if(audioEngine.enqueueScenePhysicalListener(graph,state.rotation,coefficients)&&coefficients)state.requestedCell=target;
@@ -3429,6 +3417,10 @@ void MainComponent::updateScenePhysicalTracking(const std::shared_ptr<spatial::S
 void MainComponent::updateHeadTrackedRuntime()
 {
     if (audioEngine.isSystemPresetTransactionActive()) return;
+    // A bank that finished during a renderer transition still waits for its centre filter.
+    if (isHeadTrackingModeSelected() && ! headTrackedBankStale && activeHeadTrackedBankGeneration > 0
+        && audibleHeadTrackedBankGeneration != activeHeadTrackedBankGeneration && pendingHeadTrackedTransitionId == 0)
+        requestHeadTrackedAnchor (headTrackedCentreCell, true);
     // The old graph may still be audible while the candidate fills its
     // convolution history. Advance both from the same tracker snapshot.
     const auto graph=audioEngine.getSpatialGraph();
@@ -3707,19 +3699,161 @@ void MainComponent::clearActiveDesign()
     invalidateInFlightDesignJob();
     autoDesignRefreshPending = false;
     pendingStaticDesignInstall.reset();
+    clearHeadTrackedDesignBank();
+    discardInstalledDesign();
+    updateStatus (juce::String::fromUTF8("XTC 필터를 지웠습니다. 다시 만들려면 XTC 생성을 누르세요."));
+    notifyAnalysisStateChanged();
+}
+
+void MainComponent::discardInstalledDesign()
+{
     activePersonalizedMeasurement.reset();
+    activeHeadTrackedMeasurement.reset();
     activeDesign.reset();
     activeStaticFilters.reset();
-    activeHeadTrackedMeasurement.reset();
+    staticDesignStale = false;
     activeDesignInputKind = DesignInputKind::none;
     activeDesignInputSummary.clear();
-    clearHeadTrackedDesignBank();
+    retainedSceneBank.reset();
     audioEngine.clearFilters();
     audioEngine.setSpeakerOutputSuppressed (false);
     startupAutoGeneratePending = false;
     startupBypassRestorePending = false;
-    updateStatus ("Speaker XTC cleared. Speaker playback uses the bypass path; output routing and correction remain active.");
-    notifyAnalysisStateChanged();
+}
+
+bool MainComponent::isDesignRunning() const
+{
+    return autoDesignRefreshPending || pendingStaticDesignInstall != nullptr
+        || (designJobInFlight && ! designCancellation->load (std::memory_order_relaxed));
+}
+
+void MainComponent::cancelDesign()
+{
+    if (! supersedePendingStaticDesignInstall())
+        return; // The new filter is already audible.
+    invalidateInFlightDesignJob();
+    autoDesignRefreshPending = false;
+    // The installed filter belongs to the previous source or mode here.
+    if (startupAutoGeneratePending || startupBypassRestorePending)
+    {
+        clearHeadTrackedDesignBank();
+        discardInstalledDesign();
+        updateStatus (juce::String::fromUTF8("생성을 취소했습니다. 다시 만들려면 XTC 생성을 누르세요."));
+        notifyAnalysisStateChanged();
+        return;
+    }
+    if (headTrackedBankCurrentBeforeDesign)
+        headTrackedBankStale = false;
+    headTrackedBankCurrentBeforeDesign = false;
+    updateStatus (activeStaticFilters != nullptr
+        ? juce::String::fromUTF8("생성을 취소했습니다. 적용된 필터는 그대로입니다.")
+        : juce::String::fromUTF8("생성을 취소했습니다. 다시 만들려면 XTC 생성을 누르세요."));
+}
+
+juce::String MainComponent::designFailureText (const juce::String& reason) const
+{
+    const auto kind = getCurrentDesignInputKind();
+    const auto rate = kind == DesignInputKind::personalized ? measurement->getSampleRate()
+                    : kind == DesignInputKind::headTrackedBundle ? headTrackedBundle->sampleRate : 48000.0;
+    auto text = juce::String::fromUTF8("XTC 필터를 생성하지 못했습니다. ");
+    if (rate != 48000.0)
+        text << juce::String::fromUTF8("이 BRIR은 ") << juce::String (rate, 0)
+             << juce::String::fromUTF8(" Hz입니다. 48000 Hz로 측정한 BRIR을 가져오세요.");
+    else if (reason.isNotEmpty())
+        text << juce::String::fromUTF8("원인: ") << reason;
+    else
+        text << juce::String::fromUTF8("설정을 바꾸거나 BRIR을 다시 가져온 뒤 XTC 생성을 누르세요.");
+    return text;
+}
+
+AudioEngine::ActiveStaticFilterInstallResult MainComponent::installProtectedFilters (
+    const std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>& prepared, bool startBypassed)
+{
+    if (audioEngine.installPreparedStaticFilters (prepared, startBypassed))
+    {
+        retainedSceneBank.reset();
+        return AudioEngine::ActiveStaticFilterInstallResult::installed;
+    }
+    // The engine also refuses while it exchanges the renderer. The filter stays usable then.
+    return audioEngine.isSpatialModeTransitionActive()
+        ? AudioEngine::ActiveStaticFilterInstallResult::transitionBusy
+        : AudioEngine::ActiveStaticFilterInstallResult::geometryChanged;
+}
+
+AudioEngine::ActiveStaticFilterInstallResult MainComponent::installReplacementFilters (
+    const std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>& prepared, bool startBypassed, std::uint64_t& transitionId)
+{
+    const auto playback = getPlayback();
+    const auto graph = audioEngine.getSpatialGraph();
+    const auto result = audioEngine.installPreparedStaticFiltersWithActiveCrossfade (prepared, startBypassed, transitionId);
+    if (result == AudioEngine::ActiveStaticFilterInstallResult::installed)
+    {
+        retainedSceneBank.reset();
+        // The engine lets an audible scene finish on its own bank after a same-mode replacement.
+        if (graph != nullptr && (playback == XtcPlayback::playing || playback == XtcPlayback::retained))
+            retainedSceneBank = graph->design().physicalXtc;
+    }
+    return result;
+}
+
+XtcPlayback MainComponent::getPlayback() const
+{
+    const auto accepted = audioEngine.getAcceptedSpatialState();
+    if (accepted.graph == nullptr || ! accepted.graph->design().sceneGraph)
+        return audioEngine.hasActiveFilters() && ! audioEngine.isXtcBypassed()
+            && (accepted.graph == nullptr || accepted.graph->design().configuration.rawBrirPlayback)
+            ? XtcPlayback::playing : XtcPlayback::notUsed;
+    const auto& design = accepted.graph->design();
+    if (! accepted.spatialEnabled || ! spatial::rendererUsesXtc (design.configuration))
+        return XtcPlayback::notUsed;
+    if (startupAutoGeneratePending || startupBypassRestorePending)
+        return XtcPlayback::muted;
+    if (design.physicalXtc == nullptr || design.physicalXtc == audioEngine.getRendererXtcCoefficients())
+        return XtcPlayback::playing;
+    return retainedSceneBank.lock() == design.physicalXtc ? XtcPlayback::retained : XtcPlayback::muted;
+}
+
+juce::String MainComponent::mutedReason (XtcPlayback playback) const
+{
+    if (playback != XtcPlayback::muted)
+        return {};
+    const auto muted = juce::String::fromUTF8("스피커 출력 음소거 중 · ");
+    if (isDesignRunning() || startupAutoGeneratePending || startupBypassRestorePending)
+        return muted + juce::String::fromUTF8("새 XTC 필터가 준비되면 자동으로 다시 들립니다.");
+    if (audioEngine.hasActiveFilters())
+        return muted + juce::String::fromUTF8("새 XTC 필터를 재생에 반영하고 있습니다. 계속 조용하면 재생 구성에서 다시 적용하세요.");
+    if (getCurrentDesignInputKind() == DesignInputKind::none)
+        return muted + (isHeadTrackingModeSelected()
+            ? juce::String::fromUTF8("BRIR 묶음을 가져오거나, 재생 구성에서 XTC를 쓰지 않는 방식을 고르세요.")
+            : juce::String::fromUTF8("BRIR WAV를 가져오거나, 재생 구성에서 XTC를 쓰지 않는 방식을 고르세요."));
+    return muted + juce::String::fromUTF8("XTC 생성을 누르거나, 재생 구성에서 XTC를 쓰지 않는 방식을 고르세요.");
+}
+
+juce::String MainComponent::trackingHintText() const
+{
+    const auto graph = audioEngine.getAcceptedSpatialState().graph;
+    if (graph == nullptr)
+        return juce::String::fromUTF8("재생을 시작하면 머리 움직임을 필터에 쓰는지 여기에 표시합니다.");
+    const auto& design = graph->design();
+    const auto& configuration = design.configuration;
+    if (design.trackedStereo || (design.trackedField && design.physicalXtc))
+        return juce::String::fromUTF8("머리 움직임에 맞춰 XTC 필터를 바꿉니다. ")
+            + head_tracking::trackingStatusText (headTrackedRuntimeStatus);
+    if (! spatial::rendererUsesXtc (configuration))
+        return juce::String::fromUTF8("현재 재생 방식은 XTC를 쓰지 않습니다. 머리 추적 필터는 소리에 반영되지 않습니다.");
+    return playbackModeName (configuration)
+        + juce::String::fromUTF8(" 방식은 머리를 따라가지 않고 중앙 필터를 씁니다. 따라가려면 공간 구성에서 '모델 BRIR + 회전 머리 추적'을 켜세요.");
+}
+
+bool MainComponent::usesMeasuredSource() const noexcept
+{
+    return ! isSharedDummyStaticModeSelected() && ! isSharedTrackingModeSelected();
+}
+
+bool MainComponent::usesManualRace() const
+{
+    const auto settings = generatorControls.getSettings();
+    return settings.kind == generation::GeneratorKind::race && settings.raceModel == generation::RaceModel::manual;
 }
 
 void MainComponent::clearHeadTrackedDesignBank()
@@ -3759,16 +3893,17 @@ void MainComponent::setMeasurement (std::shared_ptr<BrirData> nextMeasurement,
 {
     const auto previousInputKind = getCurrentDesignInputKind();
     measurement = std::move (nextMeasurement);
-    restoredSystemPresetArtifacts = false;
     lastHeadModelItdAttempt.clear();
     const auto affectsCurrentDesign = xtc_mode::sourceUpdateAffectsCurrentDesign (
                                           previousInputKind,
                                           DesignInputKind::personalized)
         || xtc_mode::sourceUpdateAffectsCurrentDesign (
                getCurrentDesignInputKind(), DesignInputKind::personalized);
+    roomCorrectionSourceUpdatedSinceChange = true;
+    // A source of another mode cannot recalculate the saved filters, so they stay valid.
     if (affectsCurrentDesign)
     {
-        roomCorrectionSourceUpdatedSinceChange = true;
+        restoredSystemPresetArtifacts = false;
         ++designInputRevision;
         invalidateInFlightDesignJob();
     }
@@ -3805,7 +3940,6 @@ void MainComponent::setHeadTrackedBundle (
 {
     const auto previousInputKind = getCurrentDesignInputKind();
     headTrackedBundle = std::move (nextBundle);
-    restoredSystemPresetArtifacts = false;
     savedTrackingMetadata.reset();
     lastHeadModelItdAttempt.clear();
     const auto affectsCurrentDesign = xtc_mode::sourceUpdateAffectsCurrentDesign (
@@ -3813,9 +3947,10 @@ void MainComponent::setHeadTrackedBundle (
                                           DesignInputKind::headTrackedBundle)
         || xtc_mode::sourceUpdateAffectsCurrentDesign (
                getCurrentDesignInputKind(), DesignInputKind::headTrackedBundle);
+    roomCorrectionSourceUpdatedSinceChange = true;
     if (affectsCurrentDesign)
     {
-        roomCorrectionSourceUpdatedSinceChange = true;
+        restoredSystemPresetArtifacts = false;
         ++designInputRevision;
         invalidateInFlightDesignJob();
     }
@@ -3844,16 +3979,15 @@ void MainComponent::setHeadTrackedBundle (
 
 void MainComponent::updateHeadModelItdReport()
 {
-    juce::String itdText = "Head-model ITD correction is off. The original measurement is preserved.";
-    if (headModelItdToggle.getToggleState())
-    {
-        itdText = "Geometry + 5128 timing reference. Confirm ear spacing and speaker geometry in ITD model setup. Results appear after Generate XTC.";
-        if (lastHeadModelItdAttempt.isNotEmpty())
-            itdText = "Last ITD calculation: " + lastHeadModelItdAttempt;
-    }
+    const bool unused = usesManualRace() || generation::isResearchXtc (generatorControls.getSettings().kind);
+    auto itdText = unused ? juce::String::fromUTF8("이 생성기에는 ITD 보정을 적용하지 않습니다.")
+                          : juce::String::fromUTF8("ITD 보정이 꺼져 있습니다. 측정한 BRIR을 그대로 사용합니다.");
+    if (! unused && headModelItdToggle.getToggleState())
+        itdText = lastHeadModelItdAttempt.isNotEmpty() ? lastHeadModelItdAttempt
+            : juce::String::fromUTF8("ITD 모델 설정에서 귀 간격과 스피커 배치를 확인하세요. 필터를 생성하면 결과를 표시합니다.");
     if (headModelItdReportEditor.getText() != itdText)
         ui::setStyledEditorText (headModelItdReportEditor, itdText, juce::FontOptions (16.0f));
-    itdSummaryLabel.setText (!headModelItdToggle.getToggleState() ? juce::String::fromUTF8("끔") : lastHeadModelItdAttempt.isEmpty()
+    itdSummaryLabel.setText (unused ? itdText : !headModelItdToggle.getToggleState() ? juce::String::fromUTF8("끔") : lastHeadModelItdAttempt.isEmpty()
         ? juce::String::fromUTF8("생성 대기") : juce::StringArray::fromLines (lastHeadModelItdAttempt).joinIntoString ("\n", 0, 2), juce::dontSendNotification);
     itdSummaryLabel.setTooltip (itdText);
 }
@@ -3878,45 +4012,46 @@ void MainComponent::updateMeasurementReport()
 {
     updateHeadModelItdReport();
 
+    const auto sharedModel = [this]
+    {
+        const auto& s = sharedTrackingSettings;
+        auto text = s.acousticModel == 2 ? juce::String::fromUTF8("공유 모델: Geometry + 5128")
+                  : s.acousticModel == 1 ? juce::String::fromUTF8("공유 모델: 해석적 구형 모델 (실험)")
+                                         : juce::String::fromUTF8("공유 모델: 5128 + 치수 오프셋");
+        return text + juce::String::fromUTF8("\n귀 간격 ") + juce::String (s.earSpacingCm, 1)
+            + juce::String::fromUTF8(" cm · 스피커 간격 ") + juce::String (s.speakerSpacingCm, 1)
+            + juce::String::fromUTF8(" cm · 거리 ") + juce::String (s.acousticModel == 2 ? s.speakerDistanceCm : s.listeningDistanceCm, 1) + " cm";
+    };
+    const auto conditioning = generation::isResearchXtc (generatorControls.getSettings().kind)
+            ? juce::String::fromUTF8("\n설계: 전체 응답을 사용합니다. ITD 보정은 적용하지 않습니다.")
+        : usesManualRace() ? juce::String::fromUTF8("\n설계: 수동 RACE에 입력한 값만 사용합니다. 응답, 시간 창, ITD 보정은 필터를 바꾸지 않습니다.")
+        : juce::String::fromUTF8("\n설계: 시간 창 ") + juce::String (designTimeWindowSlider.getValue(), 1) + " ms"
+            + (usesSharedSource() ? juce::String() : headModelItdToggle.getToggleState()
+                ? juce::String::fromUTF8(" · 머리 모델 ITD 보정 켬") : juce::String::fromUTF8(" · 머리 모델 ITD 보정 끔"));
+
     if (isSharedTrackingModeSelected())
     {
-        auto summary = shared_dummy_head::describeSharedTrackingSettings (sharedTrackingSettings);
-        summary << "\nShared tracking: five precomputed positions on the selected axis."
-                << "\nSet geometry, then enable a tracker in Preferences > Head Tracking Input and Recenter."
-                << "\nLateral motion requires physical distance calibration; stale/out-of-range poses hold the current filter."
-                << "\nWith tracking disabled, Centre uses the selected acoustic model at the reference position.";
-        ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
-        return;
-    }
-
-    if (isSharedDummyStaticModeSelected() && sharedTrackingSettings.acousticModel != 0)
-    {
-        auto summary = shared_dummy_head::describeSharedTrackingSettings (sharedTrackingSettings);
-        summary << "\nShared-Static uses the same centre response and solver as Shared-Tracking."
-                << "\nThe static filter stays at the listening centre and does not follow pose.";
-        if (activeDesignInputSummary.isNotEmpty())
-            summary << "\n\nLast generated source summary:\n" << activeDesignInputSummary;
+        const auto summary = sharedModel() + conditioning
+            + juce::String::fromUTF8("\n선택한 축을 따라 다섯 위치의 필터를 만듭니다."
+                                     "\n장치·환경 설정 > 머리 추적 입력에서 추적을 켠 뒤 중앙 맞추기를 누르세요."
+                                     "\n좌우 이동은 거리 보정이 필요합니다. 신호가 끊기거나 범위를 벗어나면 현재 필터를 유지합니다.")
+            + juce::String::fromUTF8("\n\n모델 상세\n") + shared_dummy_head::describeSharedTrackingSettings (sharedTrackingSettings);
         ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
         return;
     }
     if (isSharedDummyStaticModeSelected())
     {
-        auto summary = juce::String ("Shared HRIR source: built-in dummy-head SOFA");
-        summary << "\nBuilt-in SOFA content is validated when Shared Dummy Head XTC is generated.";
-        summary << "\nSupported elevations: exact -30, 0, +30 deg";
-        summary << "\nFrontal angles available: exact +/-5 .. +/-90 deg in 5 deg steps";
-        summary << "\nDesign copy conditioning: "
-                << describeConditioningMode (makeConditioningOptions (BrirConditioningMode::timeWindow,
-                                                                      designFdwCyclesSlider.getValue(),
-                                                                      designTimeWindowSlider.getValue()));
-        summary << "\n" << shared_dummy_head::describeSharedDummyHeadSettings (sharedDummyHeadSettings);
-        summary << "\nTransfer mapping: FLL/FRR use the chosen symmetrized direct HRTF, FLR/FRL use the chosen symmetrized cross HRTF.";
-        summary << "\nThis is an intentional synthetic 4-channel transfer assembly, not a measured speaker BRIR reconstruction.";
-        summary << "\nChanges auto-apply through Generate XTC like other settings.";
-        if (activeDesignInputSummary.isNotEmpty())
-            summary << "\n\nLast generated source summary:\n" << activeDesignInputSummary;
+        auto summary = (sharedTrackingSettings.acousticModel == 0
+                ? juce::String::fromUTF8("공유 모델: 내장 더미 헤드 응답\n스피커 방향 ") + juce::String (sharedDummyHeadSettings.ipsilateralAngleDeg)
+                    + juce::String::fromUTF8("° · 고도 ") + juce::String (sharedDummyHeadSettings.elevationAngleDeg) + juce::String::fromUTF8("°")
+                : sharedModel())
+            + conditioning + juce::String::fromUTF8("\n청취 중앙에 고정한 필터입니다. 머리 움직임을 따라가지 않습니다.");
         if (measurement != nullptr)
-            summary << "\nLoaded personalized BRIR remains preserved separately.";
+            summary << juce::String::fromUTF8("\n불러온 개인 측정 BRIR은 따로 보관하고 있습니다.");
+        summary << (activeDesignInputSummary.isNotEmpty()
+                ? juce::String::fromUTF8("\n\n적용된 필터의 소스\n") + activeDesignInputSummary
+                : juce::String::fromUTF8("\n\n모델 상세\n") + (sharedTrackingSettings.acousticModel == 0 ? shared_dummy_head::describeSharedDummyHeadSettings (sharedDummyHeadSettings)
+                                                              : shared_dummy_head::describeSharedTrackingSettings (sharedTrackingSettings)));
         ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
         return;
     }
@@ -3925,8 +4060,8 @@ void MainComponent::updateMeasurementReport()
     {
         if (headTrackedBundle == nullptr && savedTrackingMetadata)
         {
-            const auto text = juce::String ("Saved measured tracking filter bank\nFive exact FIR cells restored. Raw BRIR source is not loaded.\nTracker: ")
-                 + savedTrackingMetadata->trackingSource + "\nLoad the measured BRIR bundle to redesign.";
+            const auto text = juce::String::fromUTF8("저장된 머리 추적 필터\n다섯 위치의 필터를 불러왔습니다. 원본 BRIR은 없습니다.\n추적 입력: ")
+                 + savedTrackingMetadata->trackingSource + juce::String::fromUTF8("\n다시 계산하려면 BRIR 묶음을 가져오세요.");
             ui::setStyledEditorText (measurementSummaryEditor, text, juce::FontOptions (16.0f));
             return;
         }
@@ -3934,7 +4069,7 @@ void MainComponent::updateMeasurementReport()
         {
             ui::setStyledEditorText (
                 measurementSummaryEditor,
-                "No lateral BRIR bundle loaded.\nUse Spatial Processing > Measurements to capture 9 positions / 18 sweeps, or load a .sparcbrir file.\nPersonal-Tracking uses a measured bundle. Choose Personal-Static for a single BRIR or Shared-Static for the built-in dummy head.",
+                juce::String::fromUTF8("좌우 위치별 BRIR 묶음이 없습니다.\n측정 > 프로세서 입력·머리 추적에서 아홉 위치를 측정하거나, BRIR 묶음 가져오기…에서 .sparcbrir 파일을 고르세요.\nBRIR 하나만 있으면 고정 XTC를, 측정이 없으면 공유 모델을 고르세요."),
                 juce::FontOptions (16.0f));
             return;
         }
@@ -3945,33 +4080,20 @@ void MainComponent::updateMeasurementReport()
         const auto spanUnit = headTrackedBundle->lateralCoordinateSpace
                                 == head_tracking::LateralCoordinateSpace::openTrackXCentimetres
                             ? juce::String (" cm")
-                            : juce::String (" normalized image widths");
+                            : juce::String::fromUTF8(" (화면 너비 비율)");
         const auto productionCount = countHeadTrackedAnchors (
             *headTrackedBundle, HeadTrackedBrirAnchorRole::production);
         const auto validationCount = countHeadTrackedAnchors (
             *headTrackedBundle, HeadTrackedBrirAnchorRole::validation);
-        auto summary = juce::String ("Measured Head Tracking BRIR bundle")
-                     + "\nPositions: "
-                     + juce::String ((int) headTrackedBundle->anchors.size())
-                     + " total, " + juce::String (productionCount)
-                     + " playback"
-                     + (validationCount > 0
-                            ? ", " + juce::String (validationCount)
-                                  + " quality-check"
-                            : juce::String())
-                     + "\nC-to-edge source span: "
-                     + juce::String (headTrackedBundle->rawLateralSpan, spanDigits)
-                     + spanUnit
-                     + "\nAudio: " + juce::String (headTrackedBundle->sampleRate, 0)
-                     + " Hz, " + juce::String (headTrackedBundle->numSamples)
-                     + " samples per FLL/FLR/FRL/FRR path"
-                     + "\nMeasured R symmetry residual: "
-                     + juce::String (headTrackedBundle->observedRightResidualNormalized * 100.0, 1)
-                     + "% of the C-to-edge span"
-                     + "\nRuntime: five measured playback positions when available; "
-                       "legacy three-position bundles use aligned intermediate plants. "
-                       "Nearest stable selection is retained; no acoustic mirroring or final-FIR interpolation."
-                     + "\nDesign copy: Original stereo at every anchor";
+        const auto summary = juce::String::fromUTF8("측정한 BRIR 묶음 · 재생용 위치 ") + juce::String (productionCount)
+                     + (validationCount > 0 ? juce::String::fromUTF8(" · 품질 확인용 ") + juce::String (validationCount) : juce::String())
+                     + juce::String::fromUTF8("\n중앙에서 끝까지 ") + juce::String (headTrackedBundle->rawLateralSpan, spanDigits) + spanUnit
+                     + " · " + juce::String (headTrackedBundle->sampleRate, 0) + " Hz · "
+                     + juce::String (headTrackedBundle->numSamples) + juce::String::fromUTF8("샘플")
+                     + conditioning
+                     + juce::String::fromUTF8("\n오른쪽 끝 위치의 대칭 오차 ")
+                     + juce::String (headTrackedBundle->observedRightResidualNormalized * 100.0, 1) + "%"
+                     + juce::String::fromUTF8("\n세 위치만 있는 이전 묶음은 중간 위치를 보간합니다.");
         ui::setStyledEditorText (measurementSummaryEditor, summary,
                                  juce::FontOptions (16.0f));
         return;
@@ -3980,21 +4102,18 @@ void MainComponent::updateMeasurementReport()
     if (measurement == nullptr)
     {
         ui::setStyledEditorText (measurementSummaryEditor,
-                                 "No BRIR loaded.\nUse Spatial Processing > Measurements, or Load 4ch BRIR to import a saved file.\nExpected channel order: L->L ear, L->R ear, R->L ear, R->R ear.",
+                                 juce::String::fromUTF8("불러온 BRIR이 없습니다.\n측정 > 프로세서 입력·머리 추적에서 측정하거나, BRIR WAV 가져오기…에서 저장한 파일을 고르세요.\n파일의 채널 순서: 왼쪽 스피커→왼쪽 귀, 왼쪽 스피커→오른쪽 귀, 오른쪽 스피커→왼쪽 귀, 오른쪽 스피커→오른쪽 귀"),
                                  juce::FontOptions (16.0f));
         return;
     }
 
-    auto summary = measurement->describe();
     const auto sanity = analyseLoadedMeasurementSanity (*measurement);
-    summary << "\n" << sanity.oneLineSummary();
-    summary << "\nDesign copy: Original stereo";
-    const auto research = generation::isResearchXtc(generatorControls.getSettings().kind);
-    summary << "\nHead-model ITD correction: " << (research ? "Off (research XTC)" : headModelItdToggle.getToggleState() ? "On" : "Off");
-    summary << "\nDesign copy conditioning: "
-            << describeConditioningMode (makeConditioningOptions (research ? BrirConditioningMode::original : BrirConditioningMode::timeWindow,
-                                                                  designFdwCyclesSlider.getValue(),
-                                                                  designTimeWindowSlider.getValue()));
+    const auto name = measurement->describe().fromFirstOccurrenceOf ("Loaded: ", false, false).upToFirstOccurrenceOf (" | ", false, false);
+    auto summary = "BRIR: " + name + " · " + juce::String (measurement->getSampleRate(), 0) + " Hz · "
+        + juce::String (measurement->getNumSamples()) + juce::String::fromUTF8("샘플") + conditioning
+        + (sanity.severity == BrirSanitySeverity::ok ? juce::String::fromUTF8("\n측정 점검: 이상 없음")
+                                                     : juce::String::fromUTF8("\n측정 점검: 확인 필요 · ") + sanity.oneLineSummary())
+        + juce::String::fromUTF8("\n채널 순서: FLL, FLR, FRL, FRR (원본은 바꾸지 않습니다)");
     ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
 }
 
@@ -4007,24 +4126,46 @@ void MainComponent::updateStatus (const juce::String& status)
 
 void MainComponent::refreshDisplayedStatusText()
 {
-    juce::String statusText;
-    if (activeStaticFilters != nullptr && activeStaticFilters->isValid())
+    const auto playback = getPlayback();
+    const auto muted = mutedReason (playback);
+    auto statusText = muted.isNotEmpty() ? muted + "\n" : juce::String();
+    if (activeStaticFilters != nullptr)
     {
         const auto& filter = *activeStaticFilters;
-        statusText << "Installed: " << generation::name(filter.effectiveGenerator)
-                   << " | " << filter.filterLength << " taps | Delay "
-                   << juce::String(1000.0 * filter.designDelaySamples / filter.sampleRate, 2) << " ms.";
+        statusText << juce::String::fromUTF8("적용된 필터: ") << generation::name(filter.effectiveGenerator)
+                   << " | " << filter.filterLength << juce::String::fromUTF8("탭 | 지연 ")
+                   << juce::String(1000.0 * filter.designDelaySamples / filter.sampleRate, 2) << " ms";
         if (filter.generatorSettings.kind != filter.effectiveGenerator)
-            statusText << "\nFDRP Improved did not meet convergence or quality limits; Original is retained.";
+            statusText << juce::String::fromUTF8("\nFDRP Improved가 품질 기준에 못 미쳐 Original을 사용합니다.");
         if (generation::isFdrp(filter.effectiveGenerator) && filter.publicStaticSpeakerEnvelopeCeilingLinear > 0.0)
-            statusText << " Gamma: " << juce::String(20.0 * std::log10(filter.publicStaticSpeakerEnvelopeCeilingLinear), 2) << " dB.";
+            statusText << " | Gamma " << juce::String(20.0 * std::log10(filter.publicStaticSpeakerEnvelopeCeilingLinear), 2) << " dB";
         statusText << "\n";
     }
     statusText << baseStatusText;
-    if (roomCorrectionPlantNeedsXtcUpdate && (isPersonalizedStaticModeSelected() || (isHeadTrackingModeSelected() && !isSharedTrackingModeSelected())))
-        statusText << "\nRoom Correction changed the measured speaker response. Update the measured BRIR and XTC when ready; the saved filters remain active.";
+    if (roomCorrectionPlantNeedsXtcUpdate && usesMeasuredSource())
+        statusText << juce::String::fromUTF8("\n스피커 보정이 바뀌었습니다. BRIR을 다시 측정하고 XTC를 생성하세요.");
 
-
+    const bool running = isDesignRunning();
+    if (isStaticDesignOutdated() && ! running)
+        statusText << juce::String::fromUTF8("\nXTC 필터가 현재 설정과 다릅니다. XTC 생성을 누르세요.");
+    auto line = running ? juce::String::fromUTF8("XTC 필터 계산 중 · ")
+            + juce::String ((juce::Time::getMillisecondCounter() - designStartedMs) / 1000) + juce::String::fromUTF8("초. ") : juce::String();
+    line << (playback == XtcPlayback::playing ? juce::String::fromUTF8("적용된 XTC 필터를 재생에 사용 중입니다.")
+           : playback == XtcPlayback::retained ? juce::String::fromUTF8("새 필터를 재생에 반영하고 있습니다. 그동안 이전 XTC 필터로 들립니다.")
+           : playback == XtcPlayback::muted ? muted
+           : juce::String::fromUTF8("현재 재생 방식은 XTC를 쓰지 않습니다."));
+    playbackStateLabel.setText (line, juce::dontSendNotification);
+    playbackStateLabel.setTooltip (line);
+    if (trackingHintLabel.isVisible())
+    {
+        trackingHintLabel.setText (trackingHintText(), juce::dontSendNotification);
+        trackingHintLabel.setTooltip (trackingHintLabel.getText());
+    }
+    const bool hasSource = getCurrentDesignInputKind() != DesignInputKind::none;
+    generateButton.setEnabled (hasSource && ! running && generation::publicStereoSupported (generatorControls.getSettings()));
+    generateButton.setTooltip (! hasSource ? (isHeadTrackingModeSelected() ? juce::String::fromUTF8("BRIR 묶음을 먼저 가져오세요.") : juce::String::fromUTF8("BRIR WAV를 먼저 가져오세요."))
+                              : juce::String::fromUTF8("현재 소스와 설정으로 필터를 다시 계산합니다."));
+    cancelGenerateButton.setEnabled (running);
     if (statusEditor.getText() != statusText)
         ui::setStyledEditorText (statusEditor, statusText, juce::FontOptions (16.0f));
     const auto concise = baseStatusText.isNotEmpty() ? baseStatusText : statusText;
@@ -4036,10 +4177,10 @@ void MainComponent::refreshDisplayedStatusText()
 void MainComponent::notifyAnalysisStateChanged()
 {
     automaticDelayValue.setText (activeStaticFilters != nullptr
-        ? juce::String::fromUTF8("설계 지연: ") + juce::String (activeStaticFilters->designDelaySamples) + " samples ("
+        ? juce::String::fromUTF8("설계 지연: ") + juce::String (activeStaticFilters->designDelaySamples) + juce::String::fromUTF8("샘플 (")
             + juce::String (1000.0 * activeStaticFilters->designDelaySamples / activeStaticFilters->sampleRate, 2) + " ms)"
         : juce::String::fromUTF8("자동 · 생성 후 표시"), juce::dontSendNotification);
-    updateHeadModelItdReport();
+    updateMeasurementText();
     if (analysisStateChangedCallback != nullptr)
         analysisStateChangedCallback();
 }
@@ -4047,7 +4188,9 @@ void MainComponent::notifyAnalysisStateChanged()
 void MainComponent::refreshBypassButton()
 {
     const auto graph=audioEngine.getSpatialGraph();
-    bypassXtcFilterButton.setVisible(!(graph&&graph->design().sceneGraph));
+    // The switch acts on the old speaker path only. A scene contains its own XTC.
+    const bool bypassAvailable=audioEngine.isSpeakerModeActive()&&!(graph&&graph->design().sceneGraph);
+    if(bypassXtcFilterButton.isVisible()!=bypassAvailable){bypassXtcFilterButton.setVisible(bypassAvailable);resized();}
     const auto bypassed = audioEngine.isXtcBypassed();
     bypassXtcFilterButton.setButtonText (bypassed ? juce::String::fromUTF8("XTC 우회 중") : juce::String::fromUTF8("XTC 우회"));
     bypassXtcFilterButton.setToggleState (bypassed, juce::dontSendNotification);
@@ -4068,10 +4211,10 @@ void MainComponent::rebuildModeOptions()
 {
     const auto selectedModeId = modeBox.getSelectedId();
     modeBox.clear (juce::dontSendNotification);
-    modeBox.addItem ("Personal-Static", staticModeId);
-    modeBox.addItem ("Shared-Static", sharedDummyStaticModeId);
-    modeBox.addItem ("Shared-Tracking", sharedTrackedModeId);
-    modeBox.addItem ("Personal-Tracking",
+    modeBox.addItem (juce::String::fromUTF8("개인 측정 · 고정"), staticModeId);
+    modeBox.addItem (juce::String::fromUTF8("공유 모델 · 고정"), sharedDummyStaticModeId);
+    modeBox.addItem (juce::String::fromUTF8("공유 모델 · 머리 추적"), sharedTrackedModeId);
+    modeBox.addItem (juce::String::fromUTF8("개인 측정 · 머리 추적"),
                      headTrackedModeId);
     if (modeBox.indexOfItemId (selectedModeId) >= 0)
         modeBox.setSelectedId (selectedModeId, juce::dontSendNotification);
@@ -4103,13 +4246,14 @@ void MainComponent::queueAutoDesignRefresh()
     if (restoredSystemPresetArtifacts && getCurrentDesignInputKind() == DesignInputKind::none)
     {
         autoDesignRefreshPending = false;
-        updateStatus ("Design settings changed. Load the measured BRIR source before redesigning; the saved XTC filters and tracking bank remain active.");
+        updateStatus (juce::String::fromUTF8("설정이 바뀌었지만 저장된 XTC 필터를 그대로 사용합니다. 새 설정으로 계산하려면 먼저 BRIR을 가져오세요."));
         return;
     }
 
     if (isHeadTrackingModeSelected())
     {
         headTrackedBankStale = true;
+        headTrackedBankCurrentBeforeDesign = false;
         pendingCleanBypassHeadTrackedCell = -1;
         pendingHeadTrackedCleanBypassReason =
             HeadTrackedCleanBypassReason::none;
@@ -4130,17 +4274,26 @@ void MainComponent::queueAutoDesignRefresh()
         return;
     }
 
+    if (! isDesignRunning())
+        designStartedMs = juce::Time::getMillisecondCounter();
+    if (! isHeadTrackingModeSelected())
+        staticDesignStale = true;
     autoDesignRefreshPending = true;
     lastDesignSettingsChangeMs = juce::Time::getMillisecondCounter();
     if (pendingStaticTransitionMustFinish)
         lastDesignSettingsChangeMs = 0;
+    refreshDisplayedStatusText();
+}
+
+bool MainComponent::isStaticDesignOutdated() const noexcept
+{
+    return staticDesignStale && activeStaticFilters != nullptr && ! isHeadTrackingModeSelected();
 }
 
 void MainComponent::applySpatialProcessingModeContractChange()
 {
     restoredSystemPresetArtifacts = false;
     savedTrackingMetadata.reset();
-    roomCorrectionPlantNeedsXtcUpdate = false;
     // Mode changes alter the source and filter-construction contract. Never
     // leave a filter from the previous contract audible while the replacement
     // is being prepared.
@@ -4167,6 +4320,7 @@ void MainComponent::applySpatialProcessingModeContractChange()
 
     activeDesign.reset();
     activeStaticFilters.reset();
+    staticDesignStale = false;
     activePersonalizedMeasurement.reset();
     activeHeadTrackedMeasurement.reset();
     activeDesignInputKind = DesignInputKind::none;
@@ -4176,19 +4330,12 @@ void MainComponent::applySpatialProcessingModeContractChange()
     if (getCurrentDesignInputKind() == DesignInputKind::none)
     {
         clearHeadTrackedDesignBank();
-        audioEngine.clearFilters();
         audioEngine.setXtcBypassed (true);
-        audioEngine.setSpeakerOutputSuppressed (false);
-        startupAutoGeneratePending = false;
-        startupBypassRestorePending = false;
+        discardInstalledDesign();
         refreshBypassButton();
         updateStatus (isHeadTrackingModeSelected()
-            ? juce::String (
-                  "Personal-Tracking requires a measured lateral BRIR bundle. "
-                  "No previous-mode filter remains installed.")
-            : juce::String (
-                  "Load a 4-channel BRIR before using Personal-Static. "
-                  "No previous-mode filter remains installed."));
+            ? juce::String::fromUTF8("머리 추적 XTC에는 좌우 위치별 BRIR 묶음이 필요합니다. BRIR 묶음 가져오기…를 누르세요.")
+            : juce::String::fromUTF8("개인 측정 XTC에는 BRIR이 필요합니다. BRIR WAV 가져오기…를 누르세요."));
         return;
     }
 
@@ -4196,11 +4343,6 @@ void MainComponent::applySpatialProcessingModeContractChange()
     startupBypassRestorePending = true;
     startupAutoGeneratePending = true;
     audioEngine.setSpeakerOutputSuppressed (true);
-    updateStatus (isHeadTrackingModeSelected()
-        ? juce::String (
-              "Tracking mode selected. Generating its five-position filter bank; Speaker output is muted until Centre is ready.")
-        : juce::String (
-              "Spatial Processing mode changed. Generating the matching static filter; audio is muted until it is ready."));
     requestDesign();
 }
 
@@ -4259,7 +4401,7 @@ void MainComponent::restoreStateFromStore()
     const auto state = appStateStore.loadMainViewState();
 
     generatorControls.setSettings(state.generator);
-    if(state.generatorLoadError.isNotEmpty()) updateStatus(state.generatorLoadError);
+    if(state.generatorLoadError.isNotEmpty()) updateStatus(juce::String::fromUTF8("저장된 필터 생성기를 읽지 못했습니다. 필터 생성기를 다시 고르세요."));
     preampSlider.setValue (0, juce::dontSendNotification);
     legacyBypassGainOffsetDb = 0;
     if (!onProjectBypassGainChanged) bypassGainSlider.setValue (legacyBypassGainOffsetDb, juce::dontSendNotification);
@@ -4411,7 +4553,7 @@ void MainComponent::handleCachedMeasurementLoad (
 {
     const auto currentIdentity = MeasurementCacheLoadCoordinator::FileIdentity::fromFile (
         juce::File (token.identity.path));
-    if (restoredSystemPresetArtifacts || ! cacheLoadCoordinator.isCurrent (token)
+    if ((restoredSystemPresetArtifacts && ! appStateStore.isProjectSession()) || ! cacheLoadCoordinator.isCurrent (token)
         || ! currentIdentity || ! (*currentIdentity == token.identity))
     {
         if (nextMeasurement != nullptr)
@@ -4426,15 +4568,15 @@ void MainComponent::handleCachedMeasurementLoad (
     if (nextMeasurement == nullptr)
     {
         updateStatus (
-            "Integrated measurement handoff found a new BRIR cache file, but loading it failed: "
+            juce::String::fromUTF8("새로 측정한 BRIR을 불러오지 못했습니다. ")
             + error);
         return;
     }
 
     const auto personalizedMode = isPersonalizedStaticModeSelected();
     auto status = ! personalizedMode
-        ? juce::String ("Measured BRIR loaded for Personal-Static. Review measurement quality before using this source for XTC.")
-        : juce::String ("Measured BRIR loaded. Automatic XTC regeneration is starting. Audio stays muted until ready; check the installed design before playback.");
+        ? juce::String::fromUTF8("새로 측정한 BRIR을 불러왔습니다. 소스를 개인 측정으로 바꾸면 사용합니다.")
+        : juce::String::fromUTF8("새로 측정한 BRIR을 불러왔습니다. XTC 필터를 계산합니다.");
     if (sanitySummary.isNotEmpty())
         status << "\n" << sanitySummary;
     setMeasurement (std::move (nextMeasurement), std::move (status), false, personalizedMode);
@@ -4492,7 +4634,7 @@ void MainComponent::handleCachedHeadTrackedBundleLoad (
 {
     const auto currentIdentity = MeasurementCacheLoadCoordinator::FileIdentity::fromFile (
         juce::File (token.identity.path));
-    if (restoredSystemPresetArtifacts || ! cacheLoadCoordinator.isCurrent (token)
+    if ((restoredSystemPresetArtifacts && ! appStateStore.isProjectSession()) || ! cacheLoadCoordinator.isCurrent (token)
         || ! currentIdentity || ! (*currentIdentity == token.identity))
     {
         if (nextBundle != nullptr)
@@ -4508,8 +4650,7 @@ void MainComponent::handleCachedHeadTrackedBundleLoad (
     {
         if ((isHeadTrackingModeSelected() && ! isSharedTrackingModeSelected()))
             updateStatus (
-                "Integrated measurement handoff found a new Personal-Tracking BRIR bundle, "
-                "but loading it failed: " + error);
+                juce::String::fromUTF8("새로 측정한 BRIR 묶음을 불러오지 못했습니다. ") + error);
         return;
     }
 
@@ -4517,11 +4658,8 @@ void MainComponent::handleCachedHeadTrackedBundleLoad (
     setHeadTrackedBundle (
         std::move (nextBundle),
         activeMode
-            ? juce::String (
-                  "Measured lateral BRIR bundle loaded. Automatic tracking-bank generation is starting. "
-                  "Audio stays muted until the updated bank is ready; check installed status before playback.")
-            : juce::String (
-                  "Measured lateral BRIR bundle loaded for Personal-Tracking. Review measurement quality before using this source for XTC."),
+            ? juce::String::fromUTF8("새로 측정한 BRIR 묶음을 불러왔습니다. 다섯 위치의 필터를 계산합니다.")
+            : juce::String::fromUTF8("새로 측정한 BRIR 묶음을 불러왔습니다. 소스를 개인 측정으로, 방식을 머리 추적 XTC로 바꾸면 사용합니다."),
         activeMode);
 }
 void MainComponent::saveStateToStore()
@@ -4765,7 +4903,7 @@ void MainComponent::timerCallback()
     if(featureEditorSession)
     {
         if(!featureEditorSession->editor)featureEditorSession.reset();
-        else if(!featureEditorContextCurrent(featureEditorSession))invalidateFeatureEditors();
+        else if(!featureEditorContextCurrent(featureEditorSession))rejectFeatureEditor(featureEditorSession);
     }
     // Existing control timer also repairs a missed native visibility notification.
     // The meter does no polling/repaint here while this page is hidden.
@@ -4784,6 +4922,7 @@ void MainComponent::timerCallback()
             refreshBypassButton();
 
         }
+        else refreshDisplayedStatusText();
         importUpdatedCachedMeasurementIfAvailable();
         importUpdatedCachedHeadTrackedBundleIfAvailable();
     }
@@ -4831,7 +4970,7 @@ int MainComponent::getSettingsCardHeight (int width) const
     // width rather than the child's bounds from the preceding layout.
     std::array<int,7> widthProbe; widthProbe.fill(1);
     const int generatorWidth=std::max(1,ui::layoutCards(width,widthProbe).cards[4].getWidth()-28);
-    return 20 + 28 + generatorControls.getPreferredHeight(generatorWidth) + 8 + 66;
+    return 20 + 28 + 54 + (isHeadTrackingModeSelected() ? 54 : 0) + 42 + generatorControls.getPreferredHeight(generatorWidth) + 8 + 66;
 }
 
 void MainComponent::refreshParentLayout()
@@ -4854,8 +4993,11 @@ void MainComponent::refreshModeUi()
     if(!legacyGenerator) filterLengthBox.setSelectedId(4096,juce::dontSendNotification);
     filterLengthBox.setTooltip(researchGenerator
         ? juce::String::fromUTF8("연구 XTC는 현재 BRIR에서 48 kHz · 4096탭, 설계 지연 1920샘플로 계산합니다.")
-        : legacyGenerator ? juce::String("Original generator supports saved filter lengths.")
-                          : juce::String("New generators use 4096 taps including the common low-pass."));
+        : legacyGenerator ? juce::String::fromUTF8("Original 생성기는 저장된 필터 길이를 사용합니다.")
+                          : juce::String::fromUTF8("필터 길이는 4096탭으로 고정됩니다."));
+    const auto manualRace = usesManualRace();
+    const bool usesPlantControls = !researchGenerator && !manualRace;
+    trackingHintLabel.setVisible (headTrackingMode);
     const bool sidebarNavigation = ui::usesCanonicalNavigation(*this);
     headTrackingMonitorButton.setVisible (headTrackingMode && !sidebarNavigation);
     // Retain legacy controls as persistence backing only; generation uses the public automatic policy.
@@ -4866,20 +5008,23 @@ void MainComponent::refreshModeUi()
     designFdwCyclesSlider.setVisible (false);
     designTimeWindowLabel.setVisible (true);
     designTimeWindowSlider.setVisible (true);
-    designTimeWindowSlider.setEnabled(!researchGenerator);
+    designTimeWindowSlider.setEnabled(usesPlantControls);
     designTimeWindowSlider.setTooltip(researchGenerator
-        ? juce::String::fromUTF8("연구 XTC는 전체 BRIR에서 자체 시간 창을 계산합니다. 이 시간 창 값은 다른 생성기를 위해 유지됩니다.") : juce::String());
+        ? juce::String::fromUTF8("연구 XTC는 전체 BRIR에서 자체 시간 창을 계산합니다. 이 시간 창 값은 다른 생성기를 위해 유지됩니다.")
+        : manualRace ? juce::String::fromUTF8("수동 RACE는 입력한 감쇠와 지연만 사용합니다. 시간 창은 필터를 바꾸지 않습니다.") : juce::String());
     publicStaticMaximumColorationLabel.setVisible (false);
     publicStaticMaximumColorationSlider.setVisible (false);
     publicStaticMinimumRegularizationLabel.setVisible (false);
     publicStaticMinimumRegularizationSlider.setVisible (false);
     headModelItdToggle.setVisible (! sharedDummyMode);
     headModelItdSetupButton.setVisible (! sharedDummyMode);
-    headModelItdToggle.setEnabled(!researchGenerator);
-    headModelItdSetupButton.setEnabled(!researchGenerator);
+    headModelItdToggle.setEnabled(usesPlantControls);
+    headModelItdSetupButton.setEnabled(usesPlantControls);
     headModelItdToggle.setTooltip(researchGenerator
         ? juce::String::fromUTF8("연구 XTC는 원 BRIR를 사용하므로 ITD 수정을 적용하지 않습니다. 저장된 선택은 다른 생성기를 위해 유지됩니다.")
-        : juce::String("Correct a design copy to Geometry + 5128 direct-arrival ITD before windowing. Original BRIR is preserved. Check model geometry first; uncertain responses are skipped."));
+        : manualRace ? juce::String::fromUTF8("수동 RACE는 입력한 감쇠와 지연만 사용합니다. ITD 보정은 필터를 바꾸지 않습니다.")
+        : juce::String::fromUTF8("설계용 복사본의 직접음 ITD를 머리 모델에 맞춥니다. 원본 BRIR은 바꾸지 않습니다. ITD 모델 설정의 치수를 먼저 확인하세요."));
+    headModelItdSetupButton.setTooltip(manualRace ? headModelItdToggle.getTooltip() : juce::String());
     headModelItdReportEditor.setVisible (false);
     itdSummaryLabel.setVisible (! sharedDummyMode);
     itdDetailsButton.setVisible (! sharedDummyMode);

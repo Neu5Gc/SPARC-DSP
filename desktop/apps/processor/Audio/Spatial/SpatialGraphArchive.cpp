@@ -495,9 +495,10 @@ bool validateGraph (const SpatialGraphDesign& graph, juce::String& error,
     for(int value:{graph.appliedBrirTrimSamples,graph.appliedTargetTrimSamples,
         graph.suggestedBrirTrimSamples,graph.suggestedTargetTrimSamples})
         if(value<0||value>262144)return fail(error,"Invalid recording-prefix metadata.");
-    if(graph.targetReferenceSamples<0||graph.roomReferenceSamples<0
-        ||graph.targetReferenceSamples>130304||graph.roomReferenceSamples>130304
-        ||graph.targetReferenceSamples+graph.roomReferenceSamples>graph.referenceDelaySamples)
+    if(graph.targetReferenceSamples.processing<0||graph.roomReferenceSamples<0
+        ||graph.targetReferenceSamples.processing>130304||graph.roomReferenceSamples>130304
+        ||graph.targetReferenceSamples.brirLead<0||graph.targetReferenceSamples.brirLead>=262144
+        ||graph.targetReferenceSamples.processing+graph.roomReferenceSamples>graph.referenceDelaySamples)
         return fail(error,"Invalid per-stage reference metadata.");
     if(!std::isfinite(graph.estimatedPeakGainDb)||std::abs(graph.estimatedPeakGainDb)>2000
         ||!std::isfinite(graph.recommendedGainDb)||graph.recommendedGainDb<minimumSpatialAutoGainDb
@@ -616,7 +617,7 @@ bool validateGraph (const SpatialGraphDesign& graph, juce::String& error,
         for(size_t i=0;i<32;++i)
         {const auto& a=field.arrivals.channels[i];const auto& b=arrivals.channels[i];if(a.id!=b.id||a.azimuthDegrees!=b.azimuthDegrees||a.elevationDegrees!=b.elevationDegrees||a.isLfe!=b.isLfe)return fail(error,"Tracked arrival geometry differs from the archived basis.");}
         if(field.measuredDirect&&(checked.destination!=RenderDestination::headphones||checked.learnedHrtfEnabled
-            ||!checked.continuousBrir||checked.field.directPolicy!=1||frontPairOnly(graph)
+            ||!checked.continuousBrir||(field.measuredDirect->formatVersion()!=2&&checked.field.directPolicy!=1)||frontPairOnly(graph)
             ||checked.stereoXtc||graph.referenceDelaySamples!=field.referenceSample()))
             return fail(error,"Measured tracked Direct does not match its headphone field or timing.");
         if(field.measuredDirect&&((field.measuredDirect->formatVersion()==2&&field.hrtf)||(field.measuredDirect->formatVersion()==1&&!field.hrtf)))
@@ -831,7 +832,8 @@ bool saveSpatialGraph (const juce::File& file, const SpatialGraphDesign& graph, 
         auto* timing=new juce::DynamicObject;
         timing->setProperty("brirTrim",graph.appliedBrirTrimSamples);timing->setProperty("targetTrim",graph.appliedTargetTrimSamples);
         timing->setProperty("suggestedBrirTrim",graph.suggestedBrirTrimSamples);timing->setProperty("suggestedTargetTrim",graph.suggestedTargetTrimSamples);
-        timing->setProperty("targetReference",graph.targetReferenceSamples);timing->setProperty("roomReference",graph.roomReferenceSamples);
+        timing->setProperty("targetReference",graph.targetReferenceSamples.processing);timing->setProperty("roomReference",graph.roomReferenceSamples);
+        if(graph.targetReferenceSamples.brirLead>0)timing->setProperty("brirLead",graph.targetReferenceSamples.brirLead);
         metadataObject->setProperty("filterTiming",timing);
         auto* gain=new juce::DynamicObject;
         gain->setProperty("hasEstimate",graph.hasGainEstimate);
@@ -929,7 +931,7 @@ bool saveSpatialGraph (const juce::File& file, const SpatialGraphDesign& graph, 
         if (! temporary.overwriteTargetFileWithTemporary()) return fail (error, "Could not replace the spatial archive file.");
         error.clear(); return true;
     }
-    catch (const std::exception& exception) { return fail (error, "Spatial archive save failed: " + juce::String (exception.what())); }
+    catch (const std::exception& exception) { return fail (error, "Spatial archive save failed: " + juce::String::fromUTF8 (exception.what())); }
     catch (...) { return fail (error, "Spatial archive save failed."); }
 }
 
@@ -1068,9 +1070,10 @@ bool loadSpatialGraph (const juce::File& file, SpatialGraphDesign& result, juce:
                 ||!integer(t["targetTrim"],0,262144,candidate.appliedTargetTrimSamples)
                 ||!integer(t["suggestedBrirTrim"],0,262144,candidate.suggestedBrirTrimSamples)
                 ||!integer(t["suggestedTargetTrim"],0,262144,candidate.suggestedTargetTrimSamples)
-                ||!integer(t["targetReference"],0,130304,candidate.targetReferenceSamples)
+                ||!integer(t["targetReference"],0,130304,candidate.targetReferenceSamples.processing)
+                ||(t.hasProperty("brirLead")&&!integer(t["brirLead"],0,262143,candidate.targetReferenceSamples.brirLead))
                 ||!integer(t["roomReference"],0,130304,candidate.roomReferenceSamples)
-                ||candidate.targetReferenceSamples+candidate.roomReferenceSamples>candidate.referenceDelaySamples)
+                ||candidate.targetReferenceSamples.processing+candidate.roomReferenceSamples>candidate.referenceDelaySamples)
                 return fail(error,"Invalid filter timing metadata.");
         }
         if(metadata.hasProperty("spatialGain"))
@@ -1273,7 +1276,7 @@ bool loadSpatialGraph (const juce::File& file, SpatialGraphDesign& result, juce:
             return fail(error, "Unsupported virtual XTC generator in spatial graph.");
         result = std::move (candidate); error.clear(); return true;
     }
-    catch (const std::exception& exception) { return fail (error, "Spatial archive load failed: " + juce::String (exception.what())); }
+    catch (const std::exception& exception) { return fail (error, "Spatial archive load failed: " + juce::String::fromUTF8 (exception.what())); }
     catch (...) { return fail (error, "Spatial archive load failed."); }
 }
 }

@@ -1,8 +1,11 @@
 #include "MimoAuthoring.h"
+#include "Measurements/RoomCorrectionPrediction.h"
 #include "Spatialization/SpatialBrir.h"
 #include "Spatialization/SourceOrirMimoPolicy.h"
 #include "Spatialization/SourceVirtualReference.h"
 #include <juce_cryptography/juce_cryptography.h>
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -102,7 +105,7 @@ Capture captureSource(const spatial::SpatialConfiguration& configuration,const j
             put(c,"source_virtual_reference_binding_json",spatial::sourceVirtualCellBindingJson(c));
             put(c,"source_virtual_reference_binding_sha256",spatial::sourceVirtualCellBinding(c));
             auto direction=speaker(response.direction.id);
-            const auto aliasKey=spatial::sourceVirtualSamplesHash(effective.responses[index].omnidirectionalImpulse);
+            const auto aliasKey=spatial::sourceVirtualSamplesHash(signal);
             if(const auto owner=responseOwners.find(aliasKey);owner!=responseOwners.end())put(direction,"shared_response_of",owner->second);
             else responseOwners.emplace(aliasKey,response.direction.id);
             cells.add(c);speakers.add(direction);
@@ -121,7 +124,10 @@ Capture capturePhysical(const measurements::RoomCorrectionWorkspace::Snapshot& s
     {
         require(directory.createDirectory().wasOk(),"Cannot create RC measurement snapshot directory.");
         auto m=emptyRecipe(false)["measurement"];juce::Array<juce::var> speakers,cells,positions;std::set<juce::String> speakerIds;
-        struct Timing{bool eligible=true,has=false;double origin=0;int reference=-1,microphone=-1;};std::map<juce::String,Timing> times;
+        struct Timing{bool eligible=true,has=false;double origin=0;int reference=-1,microphone=-1,guard=0;};
+        struct Entry{const measurements::MeasurementPath* path;juce::String position;int output,peak;double origin;};
+        std::map<juce::String,Timing> times;
+        std::vector<Entry> entries;
         size_t total=0;
         for(const auto& path:snapshot.measurements.pathsInDisplayOrder())
         {
@@ -145,11 +151,59 @@ Capture capturePhysical(const measurements::RoomCorrectionWorkspace::Snapshot& s
             bool topology=currentTopology.isNotEmpty()&&path.capturedTopologyIdentifier==currentTopology&&path.capturedOutputChannelCount==(int)routing.outputChannels.size()&&path.capturedOutputRoles.size()==routing.outputChannels.size();
             for(size_t index=0;topology&&index<routing.outputChannels.size();++index)topology=path.capturedOutputRoles[index]==routing.outputChannels[index].role;
             const bool usable=topology&&path.physicalMicChannel>=0&&timing.status==measurements::AcousticTimingStatus::valid&&path.validatedDirectPeakSample>=0&&timing.confidence>0&&measurements::isUsableAcousticTiming(timing)&&timing.clockDriftAvailable&&std::abs(timing.clockDriftPpm)<=400&&timing.snrDb>=12;
-            if(t.has)t.eligible&=std::abs(t.origin-origin)<1e-6&&t.reference==timing.referenceOutputIndex&&t.microphone==path.physicalMicChannel;
+            if(t.has)
+            {
+                t.eligible&=t.reference==timing.referenceOutputIndex&&t.microphone==path.physicalMicChannel;
+                t.origin=std::max(t.origin,origin);
+            }
             else{t.origin=origin;t.reference=timing.referenceOutputIndex;t.microphone=path.physicalMicChannel;t.has=true;}
             t.eligible&=usable;
-            const auto file=directory.getChildFile(juce::String(cells.size())+".wav");const auto hash=writeSnapshot(file,path.impulseSamples,cancel);
-            auto recorded=cell(p,id,file,hash,peak,(int)path.impulseSamples.size());auto provenance=object();
+            entries.push_back({&path,p,out,peak,origin});
+        }
+        // Independent direct-peak crops need a common origin, never an advance or a clipped tail.
+        for(const auto& entry:entries)
+        {
+            auto& t=times.at(entry.position);
+            if(!t.eligible)continue;
+            const double shift=t.origin-entry.origin;
+            require(std::isfinite(shift)&&shift>=0&&shift<=524224,juce::String::fromUTF8("측정 간 시간차가 너무 큽니다. 시간 기준을 확인하세요."));
+            if(std::abs(shift-std::round(shift))>1.e-9)t.guard=measurements::acousticSincRadius;
+        }
+        for(const auto& entry:entries)
+        {
+            checkpoint(cancel);
+            const auto& path=*entry.path;
+            const auto& p=entry.position;
+            const auto out=entry.output,peak=entry.peak;
+            const auto& output=routing.outputChannels[(size_t)out];
+            const auto& id=output.speakerPosition;
+            const auto& timing=path.acousticTiming;
+            const auto origin=entry.origin;
+            const auto& t=times.at(p);
+            double shift=t.eligible?t.origin-origin:0;
+            if(std::abs(shift-std::round(shift))<=1.e-9)shift=std::round(shift);
+            const int whole=(int)std::floor(shift);
+            const double fraction=shift-whole;
+            const int prefix=whole+(fraction>0?0:t.guard);
+            const auto extra=(size_t)(prefix+(fraction>0?2*t.guard:0));
+            total+=extra;
+            require(total<=40000000&&path.impulseSamples.size()+extra<=524224,
+                    juce::String::fromUTF8("시간 정렬 후 측정 길이가 한도를 넘습니다. 시간 기준을 확인하세요."));
+            std::vector<float> aligned;
+            if(fraction>0)
+            {
+                juce::String error;
+                aligned=measurements::delayAcousticFraction(path.impulseSamples,fraction,cancel,error);
+                checkpoint(cancel);
+                require(!aligned.empty(),juce::String::fromUTF8("측정 시간 정렬에 실패했습니다. 시간 기준을 확인하세요."));
+            }
+            else if(prefix>0)aligned=path.impulseSamples;
+            if(prefix>0)aligned.insert(aligned.begin(),(size_t)prefix,0.f);
+            const auto& signal=aligned.empty()?path.impulseSamples:aligned;
+            const auto file=directory.getChildFile(juce::String(cells.size())+".wav");const auto hash=writeSnapshot(file,signal,cancel);
+            auto recorded=cell(p,id,file,hash,peak+whole+t.guard,(int)signal.size());auto provenance=object();
+            if(fraction>0)put(recorded,"arrival_sample",peak+shift+t.guard+commonPadding);
+            if(shift+t.guard>0)put(provenance,"registration_delay_samples",shift+t.guard);
             put(provenance,"input_identity",snapshot.measurementInputIdentity);put(provenance,"microphone_channel",path.physicalMicChannel);put(provenance,"output_index",out);
             put(provenance,"response_calibration",path.responseCalibrationIdentity);put(provenance,"captured_topology",path.capturedTopologyIdentifier);put(provenance,"captured_utc",path.capturedUtc);put(provenance,"timing_status",(int)timing.status);
             put(provenance,"reference_output",timing.referenceOutputIndex);putFinite(provenance,"relative_delay_samples",timing.relativeDelaySamples);putFinite(provenance,"reference_origin_sample",origin);

@@ -2,6 +2,10 @@
 #include "Audio/Loopback/CoreAudioProcessTap.h"
 
 #if JUCE_MAC
+#include "CoreAudioTapPolicy.h"
+#include <chrono>
+#include <memory>
+#include <thread>
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/AudioHardware.h>
@@ -89,7 +93,7 @@ int getDeviceOutputChannelCount (AudioObjectID deviceId)
     };
 
     UInt32 dataSize = 0;
-    if (AudioObjectGetPropertyDataSize (deviceId, &address, 0, nullptr, &dataSize) != noErr || dataSize == 0)
+    if (AudioObjectGetPropertyDataSize (deviceId, &address, 0, nullptr, &dataSize) != noErr || dataSize < offsetof(AudioBufferList, mBuffers))
         return 0;
 
     std::vector<std::uint8_t> storage (dataSize, 0);
@@ -97,6 +101,8 @@ int getDeviceOutputChannelCount (AudioObjectID deviceId)
     if (AudioObjectGetPropertyData (deviceId, &address, 0, nullptr, &dataSize, list) != noErr)
         return 0;
 
+    if (dataSize < offsetof(AudioBufferList, mBuffers)
+        || list->mNumberBuffers > (dataSize - offsetof(AudioBufferList, mBuffers)) / sizeof(AudioBuffer)) return 0;
     int totalChannels = 0;
     for (UInt32 i = 0; i < list->mNumberBuffers; ++i)
         totalChannels += static_cast<int> (list->mBuffers[i].mNumberChannels);
@@ -150,7 +156,7 @@ AudioObjectID resolveSelfProcessObjectId()
 
     UInt32 listSize = 0;
     if (AudioObjectGetPropertyDataSize (kAudioObjectSystemObject, &listAddr, 0, nullptr, &listSize) != noErr
-        || listSize < sizeof (AudioObjectID))
+        || listSize % sizeof (AudioObjectID) || listSize < sizeof (AudioObjectID))
         return kAudioObjectUnknown;
 
     std::vector<AudioObjectID> processes (listSize / sizeof (AudioObjectID), kAudioObjectUnknown);
@@ -205,142 +211,120 @@ void trySetNominalSampleRate (AudioObjectID deviceId, double desiredRate)
     AudioObjectSetPropertyData (deviceId, &address, 0, nullptr, sizeof (rate), &rate);
 }
 
-bool readInputStreamFormat (AudioObjectID deviceId, AudioStreamBasicDescription& format)
+template <typename T>
+T property(AudioObjectID id, AudioObjectPropertySelector key)
 {
-    format = {};
-    AudioObjectPropertyAddress address {
-        kAudioDevicePropertyStreamFormat,
-        kAudioObjectPropertyScopeInput,
-        kAudioObjectPropertyElementMain
-    };
-
-    UInt32 dataSize = sizeof (format);
-    return AudioObjectGetPropertyData (deviceId, &address, 0, nullptr, &dataSize, &format) == noErr;
+    AudioObjectPropertyAddress address{key, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    T value{};
+    UInt32 bytes = sizeof(value);
+    return AudioObjectGetPropertyData(id, &address, 0, nullptr, &bytes, &value) == noErr && bytes == sizeof(value)
+        ? value : T{};
 }
 
-bool readTapFormat (AudioObjectID tapId, AudioStreamBasicDescription& format)
+std::vector<AudioStreamID> streams(AudioObjectID id, AudioObjectPropertyScope scope)
 {
-    format = {};
-    AudioObjectPropertyAddress address {
-        kAudioTapPropertyFormat,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-    };
-
-    UInt32 dataSize = sizeof (format);
-    return AudioObjectGetPropertyData (tapId, &address, 0, nullptr, &dataSize, &format) == noErr;
+    AudioObjectPropertyAddress address{kAudioDevicePropertyStreams, scope, kAudioObjectPropertyElementMain};
+    UInt32 bytes = 0;
+    if (AudioObjectGetPropertyDataSize(id, &address, 0, nullptr, &bytes) != noErr
+        || !bytes || bytes % sizeof(AudioStreamID) || bytes > 256 * sizeof(AudioStreamID)) return {};
+    std::vector<AudioStreamID> ids(bytes / sizeof(AudioStreamID));
+    if (AudioObjectGetPropertyData(id, &address, 0, nullptr, &bytes, ids.data()) != noErr
+        || bytes != ids.size() * sizeof(AudioStreamID)) return {};
+    return ids;
 }
 
-bool isSampleRateClose (double a, double b) noexcept
+struct Delivery
 {
-    return std::abs (a - b) < 1.0;
-}
+    capture_tap::Gate gate;
+    std::atomic<bool> invalid{false};
+    CoreAudioTapSessionCallbacks callbacks;
+    int width = 0;
+
+    void deliver(const AudioBufferList* input) noexcept
+    {
+        if (!input || !input->mNumberBuffers || !gate.enter()) return;
+        const auto block = capture_tap::map(*input, width);
+        if (!block.frames) invalid.store(true, std::memory_order_release);
+        else if (!invalid.load(std::memory_order_relaxed))
+            callbacks.onAudioBlock(callbacks.context, block.data.data(), block.stride.data(), block.channels, block.frames);
+        gate.leave();
+    }
+};
 } // namespace
 
 struct CoreAudioProcessTap::Impl final
 {
-    AudioObjectID tapId = kAudioObjectUnknown;
-    AudioObjectID aggregateDeviceId = kAudioObjectUnknown;
+    struct Tap { AudioObjectID id; UInt32 channels; };
+    std::vector<Tap> taps;
+    std::vector<AudioStreamID> sourceStreams, inputs;
+    AudioObjectID source = kAudioObjectUnknown, aggregateDeviceId = kAudioObjectUnknown, self = kAudioObjectUnknown;
     AudioDeviceIOProcID ioProcId = nullptr;
-    AudioStreamBasicDescription streamFormat {};
-    CoreAudioTapSessionCallbacks callbacks {};
-    std::atomic<bool> active { false };
+    std::shared_ptr<Delivery> delivery;
+    double rate = 0;
+    juce::String sourceUid;
 
-    static OSStatus ioProc (AudioObjectID /*inDevice*/,
-                            const AudioTimeStamp* /*inNow*/,
-                            const AudioBufferList* inInputData,
-                            const AudioTimeStamp* /*inInputTime*/,
-                            AudioBufferList* /*outOutputData*/,
-                            const AudioTimeStamp* /*inOutputTime*/,
-                            void* inClientData) noexcept
+    int inputWidth() const
     {
-        auto* self = static_cast<Impl*> (inClientData);
-        if (self == nullptr || ! self->active.load (std::memory_order_acquire)
-            || inInputData == nullptr || self->callbacks.onAudioBlock == nullptr)
-            return noErr;
-
-        if (inInputData->mNumberBuffers == 0)
-            return noErr;
-
-        const bool isFloat = (self->streamFormat.mFormatID == kAudioFormatLinearPCM)
-                          && ((self->streamFormat.mFormatFlags & kAudioFormatFlagIsFloat) != 0)
-                          && (self->streamFormat.mBitsPerChannel == 32);
-        if (! isFloat)
-            return noErr;
-
-        const bool isNonInterleaved = (self->streamFormat.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
-                                   || (inInputData->mNumberBuffers > 1 && inInputData->mBuffers[0].mNumberChannels == 1);
-
-        if (isNonInterleaved)
+        int total = 0;
+        for (const auto stream : inputs)
         {
-            std::array<const float*, WasapiLoopbackCapture::maximumCapturedChannels> pointers {};
-            const int numChannels = juce::jmin (static_cast<int> (inInputData->mNumberBuffers),
-                                                WasapiLoopbackCapture::maximumCapturedChannels);
-            if (numChannels <= 0)
-                return noErr;
-
-            int numFrames = 0;
-            for (int ch = 0; ch < numChannels; ++ch)
-            {
-                const auto& buf = inInputData->mBuffers[static_cast<UInt32> (ch)];
-                pointers[static_cast<size_t> (ch)] = static_cast<const float*> (buf.mData);
-                const int bufFrames = static_cast<int> (buf.mDataByteSize / sizeof (float));
-                numFrames = ch == 0 ? bufFrames : juce::jmin (numFrames, bufFrames);
-            }
-
-            if (numFrames > 0)
-                self->callbacks.onAudioBlock (self->callbacks.context,
-                                              pointers.data(),
-                                              numChannels,
-                                              numFrames,
-                                              false,
-                                              nullptr);
+            const auto f = property<AudioStreamBasicDescription>(stream, kAudioStreamPropertyVirtualFormat);
+            if (!capture_tap::accepted(f, rate)) return 0;
+            total += (int) f.mChannelsPerFrame;
         }
-        else
+        return total;
+    }
+
+    bool valid() const
+    {
+        if (!delivery || delivery->invalid.load(std::memory_order_acquire)) return false;
+        const double selectedRate = source ? readNominalSampleRate(source) : 0.;
+        const bool same = property<pid_t>(self, kAudioProcessPropertyPID) == getpid()
+            && (!source || (getDeviceStringProperty(source, kAudioDevicePropertyDeviceUID) == sourceUid
+                && streams(source, kAudioObjectPropertyScopeOutput) == sourceStreams));
+        const bool alive = property<UInt32>(aggregateDeviceId, kAudioDevicePropertyDeviceIsAlive)
+            && (!source || (selectedRate > 0 && property<UInt32>(source, kAudioDevicePropertyDeviceIsAlive)));
+        int width = 0;
+        for (const auto tap : taps)
         {
-            const auto& buf = inInputData->mBuffers[0];
-            const int numChannels = juce::jmin (static_cast<int> (buf.mNumberChannels),
-                                                WasapiLoopbackCapture::maximumCapturedChannels);
-            if (numChannels <= 0 || buf.mData == nullptr)
-                return noErr;
-
-            const int bytesPerFrame = static_cast<int> (buf.mNumberChannels * sizeof (float));
-            const int numFrames = bytesPerFrame > 0 ? static_cast<int> (buf.mDataByteSize / static_cast<UInt32> (bytesPerFrame)) : 0;
-            if (numFrames > 0)
-                self->callbacks.onAudioBlock (self->callbacks.context,
-                                              nullptr,
-                                              static_cast<int> (buf.mNumberChannels),
-                                              numFrames,
-                                              true,
-                                              static_cast<const float*> (buf.mData));
+            const auto f = property<AudioStreamBasicDescription>(tap.id, kAudioTapPropertyFormat);
+            if (!capture_tap::accepted(f, rate) || f.mChannelsPerFrame != tap.channels) return false;
+            width += (int) f.mChannelsPerFrame;
         }
-
-        return noErr;
+        const bool validFormat = width == delivery->width && inputWidth() == width
+            && streams(aggregateDeviceId, kAudioObjectPropertyScopeInput) == inputs;
+        // TapAutoStart holds the device until a tapped process plays, so a device that is not
+        // running yet is normal silence and not a lost connection.
+        return capture_tap::healthy({ioProcId != nullptr, alive, same, validFormat,
+                                    readNominalSampleRate(aggregateDeviceId), rate, selectedRate});
     }
 
     void teardown() noexcept
     {
-        active.store (false, std::memory_order_release);
-
-        if (aggregateDeviceId != kAudioObjectUnknown && ioProcId != nullptr)
+        if (delivery) delivery->gate.close();
+        if (ioProcId)
         {
             AudioDeviceStop (aggregateDeviceId, ioProcId);
             AudioDeviceDestroyIOProcID (aggregateDeviceId, ioProcId);
             ioProcId = nullptr;
         }
-
+        // HAL retains the block on failed unregister. Closed blocks own no usable client access.
+        if (delivery)
+        {
+            while (!delivery->gate.drained()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            delivery.reset();
+        }
         if (aggregateDeviceId != kAudioObjectUnknown)
         {
             AudioHardwareDestroyAggregateDevice (aggregateDeviceId);
             aggregateDeviceId = kAudioObjectUnknown;
         }
-
-        if (tapId != kAudioObjectUnknown)
-        {
-            if (@available (macOS 14.2, *))
-                AudioHardwareDestroyProcessTap (tapId);
-            tapId = kAudioObjectUnknown;
-        }
+        if (@available (macOS 14.2, *))
+            for (const auto tap : taps) AudioHardwareDestroyProcessTap (tap.id);
+        taps.clear();
+        inputs.clear();
+        sourceStreams.clear();
+        source = kAudioObjectUnknown;
     }
 };
 
@@ -377,7 +361,7 @@ std::vector<LoopbackCaptureDevice> CoreAudioProcessTap::enumerateOutputDevices()
 
     UInt32 dataSize = 0;
     if (AudioObjectGetPropertyDataSize (kAudioObjectSystemObject, &address, 0, nullptr, &dataSize) != noErr
-        || dataSize < sizeof (AudioObjectID))
+        || dataSize % sizeof (AudioObjectID) || dataSize < sizeof (AudioObjectID))
         return devices;
 
     std::vector<AudioObjectID> ids (dataSize / sizeof (AudioObjectID), kAudioObjectUnknown);
@@ -418,15 +402,10 @@ CoreAudioTapStartResult CoreAudioProcessTap::start (const CoreAudioTapStartConfi
     CoreAudioTapStartResult result;
     stop();
 
-    if (! isSupported())
+    if (! isSupported() || !std::isfinite(config.expectedSampleRate)
+        || config.expectedSampleRate <= 0 || !callbacks.onAudioBlock)
     {
-        result.error = "Core Audio Process Tap requires macOS 14.2 or newer.";
-        return result;
-    }
-
-    if (config.expectedSampleRate <= 0.0)
-    {
-        result.error = "macOS system audio loopback requires a valid output sample rate.";
+        result.error = juce::String::fromUTF8("macOS 14.2 이상에서 48 kHz 출력 장치를 선택하세요.");
         return result;
     }
 
@@ -434,164 +413,112 @@ CoreAudioTapStartResult CoreAudioProcessTap::start (const CoreAudioTapStartConfi
     {
         if (@available (macOS 14.2, *))
         {
-            const auto selfProcessId = resolveSelfProcessObjectId();
-            NSMutableArray<NSNumber*>* excludedProcesses = [NSMutableArray array];
-            if (selfProcessId != kAudioObjectUnknown)
-            {
-                [excludedProcesses addObject:@(selfProcessId)];
-                result.selfProcessExcluded = true;
-            }
-
-            CATapDescription* tapDesc = nil;
-            if (config.deviceUid.isNotEmpty())
-            {
-                NSString* nsUid = [NSString stringWithUTF8String:config.deviceUid.toRawUTF8()];
-                tapDesc = [[CATapDescription alloc] initExcludingProcesses:excludedProcesses
-                                                              andDeviceUID:nsUid
-                                                                withStream:0];
-                result.resolvedDeviceName = config.deviceUid;
-                for (const auto& dev : enumerateOutputDevices())
-                {
-                    if (dev.id == config.deviceUid)
-                    {
-                        result.resolvedDeviceName = dev.name;
-                        break;
-                    }
-                }
-            }
-            else
-            {
-                tapDesc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excludedProcesses];
-                result.resolvedDeviceName = juce::String::fromUTF8 ("macOS 시스템 오디오 (SPARC 제외)");
-            }
-
-            if (tapDesc == nil)
-            {
-                result.error = "Could not allocate Core Audio tap description.";
-                return result;
-            }
-
-            NSString* tapName = [NSString stringWithUTF8String:tapAggregateName] ?: @"SPARC DSP System Tap";
-            tapDesc.name = tapName;
-            tapDesc.privateTap = YES;
-            tapDesc.muteBehavior = config.muteTappedProcesses ? CATapMutedWhenTapped : CATapUnmuted;
-
-            AudioObjectID tapId = kAudioObjectUnknown;
-            OSStatus status = AudioHardwareCreateProcessTap (tapDesc, &tapId);
-            if (status != noErr || tapId == kAudioObjectUnknown)
-            {
-                result.error = "Could not create Core Audio process tap (" + osStatusToString (status)
-                             + "). Check System Settings > Privacy & Security > System Audio Recording Only.";
-                return result;
-            }
-            impl->tapId = tapId;
-
-            NSString* tapUid = tapDesc.UUID.UUIDString;
-            if (tapUid == nil || tapUid.length == 0)
-            {
-                const auto queriedUid = getDeviceStringProperty (tapId, kAudioTapPropertyUID);
-                if (queriedUid.isNotEmpty())
-                    tapUid = [NSString stringWithUTF8String:queriedUid.toRawUTF8()];
-            }
-
-            if (tapUid == nil || tapUid.length == 0)
+            const auto fail = [&](const char* message, OSStatus status = noErr)
             {
                 impl->teardown();
-                result.error = "Could not read Core Audio process tap UID.";
+                result.error = juce::String::fromUTF8(message);
+                if (status != noErr) result.error += " (" + osStatusToString(status) + ")";
                 return result;
+            };
+            impl->self = resolveSelfProcessObjectId();
+            const bool global = config.deviceUid.isEmpty();
+            if (!global)
+            {
+                NSString* uid = [NSString stringWithUTF8String:config.deviceUid.toRawUTF8()];
+                CFStringRef qualifier = (__bridge CFStringRef)uid;
+                AudioObjectPropertyAddress key{kAudioHardwarePropertyTranslateUIDToDevice,
+                    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+                UInt32 bytes = sizeof(impl->source);
+                if (!uid || config.deviceUid.startsWith(tapAggregateUidPrefix)
+                    || AudioObjectGetPropertyData(kAudioObjectSystemObject, &key, sizeof(qualifier), &qualifier,
+                                                   &bytes, &impl->source) != noErr || !impl->source)
+                    return fail("선택한 재생 장치를 연결한 뒤 다시 시도하세요.");
+                impl->sourceUid = config.deviceUid;
+                impl->sourceStreams = streams(impl->source, kAudioObjectPropertyScopeOutput);
+                if (impl->sourceStreams.empty()) return fail("선택한 재생 장치의 출력 채널을 확인하세요.");
+                result.resolvedDeviceName = getDeviceStringProperty(impl->source, kAudioObjectPropertyName);
+                if (result.resolvedDeviceName.isEmpty()) result.resolvedDeviceName = config.deviceUid;
+            }
+            else result.resolvedDeviceName = juce::String::fromUTF8("시스템 재생음 (Core Audio Tap)");
+
+            const int count = capture_tap::tapCount(impl->self, global, (int)impl->sourceStreams.size());
+            if (!count || property<pid_t>(impl->self, kAudioProcessPropertyPID) != getpid())
+                return fail("자기 출력 제외를 확인할 수 없습니다. 출력 장치를 다시 연결하세요.");
+
+            NSArray<NSNumber*>* excluded = @[ @(impl->self) ];
+            NSString* name = [NSString stringWithUTF8String:tapAggregateName];
+            NSMutableArray* list = [NSMutableArray array];
+            impl->rate = config.expectedSampleRate;
+            impl->taps.reserve((size_t)count);
+            int width = 0;
+            for (int i = 0; i < count && width < capture_tap::lanes; ++i)
+            {
+                CATapDescription* desc = global
+                    ? [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excluded]
+                    : [[CATapDescription alloc] initExcludingProcesses:excluded
+                                                          andDeviceUID:[NSString stringWithUTF8String:config.deviceUid.toRawUTF8()]
+                                                            withStream:i];
+                if (!desc || !desc.exclusive || ![desc.processes containsObject:@(impl->self)])
+                    return fail("자기 출력 제외에 실패했습니다. 재생 장치를 다시 선택하세요.");
+                desc.name = name;
+                desc.privateTap = YES;
+                desc.muteBehavior = config.muteTappedProcesses ? CATapMutedWhenTapped : CATapUnmuted;
+
+                AudioObjectID tap = kAudioObjectUnknown;
+                const auto error = AudioHardwareCreateProcessTap(desc, &tap);
+                if (error != noErr || !tap)
+                    return fail("시스템 재생음을 열 수 없습니다. 시스템 설정에서 오디오 녹음 권한과 장치를 확인하세요.", error);
+                const auto f = property<AudioStreamBasicDescription>(tap, kAudioTapPropertyFormat);
+                impl->taps.push_back({tap, f.mChannelsPerFrame});
+                NSString* uid = desc.UUID.UUIDString;
+                if (!uid.length) uid = [NSString stringWithUTF8String:getDeviceStringProperty(tap, kAudioTapPropertyUID).toRawUTF8()];
+                if (!uid.length) return fail("시스템 재생음 탭을 식별할 수 없습니다. 다시 연결하세요.");
+                [list addObject:@{ @(kAudioSubTapUIDKey):uid, @(kAudioSubTapDriftCompensationKey):@YES }];
+                if (!f.mChannelsPerFrame || f.mChannelsPerFrame > 256)
+                    return fail("재생 장치의 채널 구성을 확인하세요.");
+                width += (int) f.mChannelsPerFrame;
             }
 
-            NSString* aggUid = [NSString stringWithFormat:@"%s%@", tapAggregateUidPrefix, [[NSUUID UUID] UUIDString]];
-            NSDictionary* subTapDict = @{
-                @(kAudioSubTapUIDKey): tapUid,
-                @(kAudioSubTapDriftCompensationKey): @YES
-            };
-            NSDictionary* aggDesc = @{
-                @(kAudioAggregateDeviceNameKey): tapName,
-                @(kAudioAggregateDeviceUIDKey): aggUid,
+            NSString* aggregateUid = [NSString stringWithFormat:@"%s%@", tapAggregateUidPrefix, [[NSUUID UUID] UUIDString]];
+            NSDictionary* aggregate = @{
+                @(kAudioAggregateDeviceNameKey): name,
+                @(kAudioAggregateDeviceUIDKey): aggregateUid,
                 @(kAudioAggregateDeviceIsPrivateKey): @YES,
                 @(kAudioAggregateDeviceIsStackedKey): @NO,
                 @(kAudioAggregateDeviceTapAutoStartKey): @YES,
-                @(kAudioAggregateDeviceTapListKey): @[ subTapDict ]
+                @(kAudioAggregateDeviceTapListKey): list
             };
+            AudioObjectID id = kAudioObjectUnknown;
+            auto status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggregate, &id);
+            if (status != noErr || !id) return fail("시스템 재생음 장치를 만들 수 없습니다. 다시 연결하세요.", status);
+            impl->aggregateDeviceId = id;
+            if (std::abs(readNominalSampleRate(id) - impl->rate) >= 1.)
+                trySetNominalSampleRate(id, impl->rate);
+            impl->inputs = streams(id, kAudioObjectPropertyScopeInput);
+            const auto delivery = std::make_shared<Delivery>();
+            delivery->callbacks = callbacks;
+            delivery->width = width;
+            impl->delivery = delivery;
+            if (!width || impl->inputWidth() != width)
+                return fail("오디오 MIDI 설정에서 재생 장치의 형식과 48 kHz 설정을 확인하세요.");
 
-            AudioObjectID aggId = kAudioObjectUnknown;
-            status = AudioHardwareCreateAggregateDevice ((__bridge CFDictionaryRef) aggDesc, &aggId);
-            if (status != noErr || aggId == kAudioObjectUnknown)
-            {
-                impl->teardown();
-                result.error = "Could not create Core Audio tap aggregate device (" + osStatusToString (status) + ").";
-                return result;
-            }
-            impl->aggregateDeviceId = aggId;
-
-            auto actualRate = readNominalSampleRate (aggId);
-            if (actualRate <= 0.0)
-            {
-                AudioStreamBasicDescription tapFormat {};
-                if (readTapFormat (tapId, tapFormat))
-                    actualRate = tapFormat.mSampleRate;
-            }
-
-            if (actualRate > 0.0 && ! isSampleRateClose (actualRate, config.expectedSampleRate))
-            {
-                trySetNominalSampleRate (aggId, config.expectedSampleRate);
-                const auto updatedRate = readNominalSampleRate (aggId);
-                if (updatedRate > 0.0)
-                    actualRate = updatedRate;
-            }
-
-            if (actualRate <= 0.0 || ! isSampleRateClose (actualRate, config.expectedSampleRate))
-            {
-                impl->teardown();
-                result.error = "macOS system audio tap is " + juce::String (actualRate, 0)
-                             + " Hz but SPARC output is " + juce::String (config.expectedSampleRate, 0)
-                             + " Hz. Set the output device sample rate in Audio MIDI Setup to "
-                             + juce::String (config.expectedSampleRate, 0) + " Hz.";
-                return result;
-            }
-
-            AudioStreamBasicDescription inputFormat {};
-            if (! readInputStreamFormat (aggId, inputFormat) || inputFormat.mChannelsPerFrame == 0)
-            {
-                if (! readTapFormat (tapId, inputFormat) || inputFormat.mChannelsPerFrame == 0)
+            AudioDeviceIOProcID proc = nullptr;
+            status = AudioDeviceCreateIOProcIDWithBlock(&proc, id, nullptr,
+                ^(const AudioTimeStamp*, const AudioBufferList* data, const AudioTimeStamp*, AudioBufferList*, const AudioTimeStamp*)
                 {
-                    impl->teardown();
-                    result.error = "Core Audio tap aggregate device exposes no input channels.";
-                    return result;
-                }
-            }
-
-            impl->streamFormat = inputFormat;
-            impl->callbacks = callbacks;
-
-            AudioDeviceIOProcID ioProcId = nullptr;
-            status = AudioDeviceCreateIOProcID (aggId, &Impl::ioProc, impl, &ioProcId);
-            if (status != noErr || ioProcId == nullptr)
-            {
-                impl->teardown();
-                result.error = "Could not register Core Audio tap IOProc (" + osStatusToString (status) + ").";
-                return result;
-            }
-            impl->ioProcId = ioProcId;
-            impl->active.store (true, std::memory_order_release);
-
-            status = AudioDeviceStart (aggId, ioProcId);
+                    delivery->deliver(data);
+                });
+            if (status != noErr || !proc) return fail("시스템 재생음 입력을 등록할 수 없습니다. 다시 연결하세요.", status);
+            impl->ioProcId = proc;
+            if (!impl->valid()) return fail("재생 장치와 자기 출력 제외 상태를 확인하고 48 kHz로 다시 연결하세요.");
+            status = AudioDeviceStart(id, proc);
             if (status != noErr)
-            {
-                impl->teardown();
-                result.error = "Could not start Core Audio tap stream (" + osStatusToString (status) + ").";
-                return result;
-            }
-
-            result.started = true;
-            result.sampleRate = actualRate;
-            result.channelCount = juce::jlimit (1,
-                                                WasapiLoopbackCapture::maximumCapturedChannels,
-                                                static_cast<int> (inputFormat.mChannelsPerFrame));
+                return fail("시스템 재생음 입력을 시작할 수 없습니다. 오디오 녹음 권한과 장치를 확인하세요.", status);
+            result.started = result.selfProcessExcluded = true;
+            result.sampleRate = impl->rate;
+            result.channelCount = std::min(width, capture_tap::lanes);
         }
     }
-
     return result;
 }
 
@@ -601,9 +528,9 @@ void CoreAudioProcessTap::stop() noexcept
         impl->teardown();
 }
 
-bool CoreAudioProcessTap::isRunning() const noexcept
+bool CoreAudioProcessTap::isRunning() const
 {
-    return impl != nullptr && impl->active.load (std::memory_order_acquire);
+    @autoreleasepool { return impl != nullptr && impl->valid(); }
 }
 } // namespace xtc
 
@@ -623,7 +550,7 @@ CoreAudioTapStartResult CoreAudioProcessTap::start (const CoreAudioTapStartConfi
     return result;
 }
 void CoreAudioProcessTap::stop() noexcept {}
-bool CoreAudioProcessTap::isRunning() const noexcept { return false; }
+bool CoreAudioProcessTap::isRunning() const { return false; }
 } // namespace xtc
 
 #endif

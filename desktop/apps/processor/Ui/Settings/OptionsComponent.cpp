@@ -10,6 +10,17 @@ namespace
 constexpr int pageMargin = 24;
 constexpr int maximumFormWidth = 1280;
 const auto bodyColour = ui::bodyColour();
+
+// Version and updates everywhere; the start mode panel is about Windows only.
+int systemPanelsHeight (int width)
+{
+   #if JUCE_WINDOWS
+    return ReleasePanel::height + 16 + BootModePanel::preferredHeight (width);
+   #else
+    juce::ignoreUnused (width);
+    return ReleasePanel::height;
+   #endif
+}
 }
 
 OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engine,
@@ -20,6 +31,7 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
       microphoneCalibrationPreferences (stateStore, std::move (workspace))
 {
     addAndMakeVisible (audioDevicePanel);
+    addAndMakeVisible (releasePanel);
 #if JUCE_WINDOWS
     addAndMakeVisible (bootModePanel);
 #endif
@@ -52,11 +64,10 @@ int OptionsComponent::getPreferredContentHeight (int width) const
                                { 0, 0, contentWidth, 1 })
                                .output.getWidth();
     const auto leftHeight=headTrackingPreferences.getPreferredHeight(cardWidth)+16+microphoneCalibrationPreferences.getPreferredHeight(cardWidth);
-#if JUCE_WINDOWS
-    const auto lowerHeight=contentWidth>=1100?juce::jmax(leftHeight,BootModePanel::preferredHeight(cardWidth)):leftHeight+16+BootModePanel::preferredHeight(cardWidth);
-#else
-    const auto lowerHeight=leftHeight;
-#endif
+    // Beside the other cards these panels use the narrower right column.
+    const auto systemHeight = systemPanelsHeight (contentWidth >= 1100
+        ? preferences_layout::calculateOptionsColumns ({ 0, 0, contentWidth, 1 }).source.getWidth() : cardWidth);
+    const auto lowerHeight = contentWidth >= 1100 ? juce::jmax (leftHeight, systemHeight) : leftHeight + 16 + systemHeight;
     return pageMargin * 2 + (showsHeadphoneConnections()?PlaybackOutputPreferences::preferredHeight(contentWidth)+16:0)
         + audioDevicePanel.getPreferredHeight(contentWidth) + 16 + lowerHeight;
 }
@@ -94,11 +105,12 @@ void OptionsComponent::resized()
     microphoneCalibrationPreferences.setBounds (
         leftColumn.removeFromTop (
             microphoneCalibrationPreferences.getPreferredHeight (leftColumn.getWidth())));
+    if (area.getWidth() < 1100) leftColumn.removeFromTop (16);
+    auto systemColumn = area.getWidth() >= 1100 ? preferences_layout::calculateOptionsColumns (area).source : leftColumn;
+    releasePanel.setBounds (systemColumn.removeFromTop (ReleasePanel::height));
 #if JUCE_WINDOWS
-    if(area.getWidth()>=1100)
-    {auto right=preferences_layout::calculateOptionsColumns(area).source;bootModePanel.setBounds(right.removeFromTop(BootModePanel::preferredHeight(right.getWidth())));}
-    else
-    {leftColumn.removeFromTop(16);bootModePanel.setBounds(leftColumn.removeFromTop(BootModePanel::preferredHeight(leftColumn.getWidth())));}
+    systemColumn.removeFromTop (16);
+    bootModePanel.setBounds (systemColumn.removeFromTop (BootModePanel::preferredHeight (systemColumn.getWidth())));
 #else
     bootModePanel.setVisible (false);
     bootModePanel.setBounds ({});

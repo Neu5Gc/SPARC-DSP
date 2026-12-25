@@ -67,16 +67,165 @@ bool sameEffectiveFrequencyCalibration (
     return left.profile->points == right.profile->points
         && left.profile->convention == right.profile->convention;
 }
+
+// An installed gain passes through JSON text, so its last digits can differ.
+bool sameGain (double a, double b) { return std::abs (a - b) < 1.0e-6; }
+
+juce::String outputFilter (const OutputChannelConfig& output)
+{
+    return output.convolution.mode == InputConvolutionMode::off ? juce::String()
+        : output.convolution.filePath + "|" + juce::String (output.convolution.sourceChannelIndex);
+}
+
+/** The row of a stored gain, or -1. */
+int storedGainRow (const juce::var& item, const RoutingState& routing)
+{
+    // The rows move when a device lists its ports in another order. Two equal names are ambiguous.
+    const auto position = item["position"].toString();
+    const auto rows = (int) routing.outputChannels.size();
+    const auto named = [&] (int row) { return routing.outputChannels[(size_t) row].speakerPosition == position; };
+    const auto stored = item["output"];
+    if (! stored.isInt()) return -1;
+    if (juce::isPositiveAndBelow ((int) stored, rows) && named ((int) stored)) return (int) stored;
+    int row = -1;
+    for (int i = 0; position.isNotEmpty() && i < rows; ++i)
+        if (named (i)) { if (row >= 0) return -1; row = i; }
+    return row;
+}
 } // namespace
 
 void RoomCorrectionWorkspace::stageApply(juce::String requestId, Snapshot value)
 {
     pendingAppliedId = std::move(requestId); pendingApplied = std::move(value);
 }
+void RoomCorrectionWorkspace::recordOutputGains(Snapshot& applying, const RoutingState& user) const
+{
+    juce::Array<juce::var> gains;
+    for (const auto& entry : applying.designs)
+    {
+        const auto output = entry.key.target.logicalIndex;
+        if (! entry.included || ! entry.preview || entry.key.target.domain != MeasurementTargetDomain::hardwareOutput
+            || ! juce::isPositiveAndBelow (output, (int) user.outputChannels.size())) continue;
+        auto* item = new juce::DynamicObject();
+        item->setProperty ("output", output);
+        item->setProperty ("position", user.outputChannels[(size_t) output].speakerPosition);
+        item->setProperty ("user", user.outputChannels[(size_t) output].dsp.gainDb);
+        item->setProperty ("installed", entry.preview->appliedGainDb);
+        gains.add (juce::var (item));
+    }
+    if (const auto* earlier = applied ? applied->stagedWorkflow["outputGains"].getArray() : nullptr)
+        for (const auto& item : *earlier)
+            if (std::none_of (gains.begin(), gains.end(), [&item] (const auto& x)
+                { return x["output"] == item["output"]
+                    || (item["position"].toString().isNotEmpty() && x["position"] == item["position"]); }))
+                gains.add (item);
+    // The live recipe shares this object, so change a copy.
+    applying.stagedWorkflow = applying.stagedWorkflow.isObject() ? applying.stagedWorkflow.clone() : juce::var (new juce::DynamicObject());
+    applying.stagedWorkflow.getDynamicObject()->setProperty ("outputGains", gains);
+}
+
+RoutingState RoomCorrectionWorkspace::withUserGains(RoutingState routing) const
+{
+    const auto* stored = applied ? applied->stagedWorkflow["outputGains"].getArray() : nullptr;
+    if (stored == nullptr) return routing;
+    const auto live = routing.outputChannels;
+    for (const auto& item : *stored)
+    {
+        const auto user = item["user"], installed = item["installed"];
+        const auto number = [] (const juce::var& v) { return v.isDouble() || v.isInt() || v.isInt64(); };
+        const auto row = storedGainRow (item, routing);
+        if (row < 0 || ! number (user) || ! number (installed)) continue;
+        const auto userDb = (double) user, installedDb = (double) installed;
+        // 0 dB is also the default and the reset value, so it does not tell a cut from the user's choice.
+        // An unchanged number keeps its exact value.
+        if (installedDb < 0.0 && std::isfinite (userDb) && userDb >= installedDb && userDb <= 24.0
+            && sameGain (installedDb, live[(size_t) row].dsp.gainDb) && ! sameGain (userDb, installedDb))
+            routing.outputChannels[(size_t) row].dsp.gainDb = userDb;
+    }
+    return routing;
+}
+
+void RoomCorrectionWorkspace::followOutputGains (const RoutingState& live, const std::vector<bool>& hidden)
+{
+    const auto& rows = live.outputChannels;
+    const auto shown = [&] (int row)
+    {
+        return juce::isPositiveAndBelow (row, (int) rows.size()) && ! (row < (int) hidden.size() && hidden[(size_t) row]);
+    };
+    // A device with fewer outputs can leave default rows without a name.
+    const auto placeholder = [&] (int row)
+    { return rows[(size_t) row].speakerPosition.isEmpty() && outputFilter (rows[(size_t) row]).isEmpty(); };
+    const auto before = followedFilters;
+    const auto earlier = [&] (int row) { return row < (int) before.size() ? before[(size_t) row] : juce::String(); };
+    followedFilters.resize (std::max (before.size(), rows.size()));
+    for (int i = 0; i < (int) followedFilters.size(); ++i)
+    {
+        auto& filter = followedFilters[(size_t) i];
+        if (shown (i) && ! placeholder (i)) { filter = outputFilter (rows[(size_t) i]); continue; }
+        // The output waits for its row, unless it moved to another one.
+        for (int j = 0; j < (int) rows.size(); ++j)
+            if (shown (j) && earlier (j) != earlier (i) && outputFilter (rows[(size_t) j]) == earlier (i)) filter.clear();
+    }
+
+    const auto* stored = applied ? applied->stagedWorkflow["outputGains"].getArray() : nullptr;
+    if (stored == nullptr) return;
+    juce::Array<juce::var> kept;
+    bool changed = false;
+    const auto add = [&] (const juce::var& item, int row)
+    {
+        if (std::any_of (kept.begin(), kept.end(), [row] (const auto& x) { return (int) x["output"] == row; })) return;
+        const auto& name = rows[(size_t) row].speakerPosition;
+        if ((int) item["output"] == row && item["position"].toString() == name) { kept.add (item); return; }
+        auto moved = item.clone();
+        moved.getDynamicObject()->setProperty ("output", row);
+        moved.getDynamicObject()->setProperty ("position", name);
+        kept.add (moved);
+        changed = true;
+    };
+    for (const auto& item : *stored)
+    {
+        if (! item.isObject() || ! item["output"].isInt() || (int) item["output"] < 0) { changed = true; continue; }
+        const auto output = (int) item["output"];
+        // The file of a FIR changes when a project is opened. Until the output was seen, only its name identifies it.
+        const auto filter = earlier (output);
+        const auto named = filter.isEmpty() ? storedGainRow (item, live) : -1;
+        const auto count = kept.size();
+        bool found = false;
+        for (int i = 0; i < (int) rows.size(); ++i)
+        {
+            const auto now = outputFilter (rows[(size_t) i]);
+            // Another output that had this FIR before has its own entry, or lost it.
+            if (now.isEmpty() || ! shown (i)
+                || ! (filter.isEmpty() ? i == named : now == filter && (i == output || earlier (i) != filter))) continue;
+            found = true;
+            if (sameGain ((double) item["installed"], rows[(size_t) i].dsp.gainDb)) add (item, i);
+        }
+        if (! found && (! shown (output) || (placeholder (output) && item["position"].toString().isNotEmpty()))) kept.add (item);
+        changed = changed || kept.size() == count;
+    }
+    if (! changed) return;
+    // Saved copies share this object, so change a copy.
+    applied->stagedWorkflow = applied->stagedWorkflow.clone();
+    applied->stagedWorkflow.getDynamicObject()->setProperty ("outputGains", kept);
+}
+
+bool RoomCorrectionWorkspace::hasUnrecordedCut (const RoutingState& live, int output) const
+{
+    return applied && applied->stagedWorkflow["outputGains"].isVoid()
+        && juce::isPositiveAndBelow (output, (int) live.outputChannels.size())
+        && outputFilter (live.outputChannels[(size_t) output]).isNotEmpty()
+        && std::any_of (applied->designs.begin(), applied->designs.end(), [&] (const auto& entry)
+           {
+               // The combined stages install the gain the user had set.
+               return entry.included && entry.preview && ! entry.preview->composedStages && entry.preview->appliedGainDb < 0.0
+                   && entry.key.target.domain == MeasurementTargetDomain::hardwareOutput && entry.key.target.logicalIndex == output
+                   && sameGain (entry.preview->appliedGainDb, live.outputChannels[(size_t) output].dsp.gainDb);
+           });
+}
 void RoomCorrectionWorkspace::completeApply(const juce::String& requestId)
 {
     if (pendingApplied && requestId == pendingAppliedId) {
-        applied = std::move(pendingApplied); pendingApplied.reset();
+        applied = std::move(pendingApplied); pendingApplied.reset(); followedFilters.clear();
         appliedId = requestId; verification.reset(); publishChange();
     }
 }
@@ -87,7 +236,7 @@ void RoomCorrectionWorkspace::setVerificationSnapshot(Snapshot value, juce::Stri
 void RoomCorrectionWorkspace::restoreRuntimeSnapshots(std::optional<Snapshot> a, std::optional<Snapshot> v, juce::String revision)
 {
     applied = std::move(a); verification = std::move(v); appliedId = std::move(revision);
-    pendingApplied.reset(); pendingAppliedId.clear(); publishChange();
+    followedFilters.clear(); pendingApplied.reset(); pendingAppliedId.clear(); publishChange();
 }
 
 bool RoomCorrectionWorkspace::replaceTarget (MeasurementTargetKey target,
@@ -113,7 +262,8 @@ bool RoomCorrectionWorkspace::replaceTarget (MeasurementTargetKey target,
             [] (const auto& path)
             {
                 return omnidirectionalPolicyForRole (path.outputRole).allowCorrection
-                    && ! path.impulseSamples.empty();
+                    && ! path.impulseSamples.empty()
+                    && isUsableAcousticTiming (path.acousticTiming);
             });
         if (seed != paths.end())
         {

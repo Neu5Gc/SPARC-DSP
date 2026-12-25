@@ -72,7 +72,10 @@ public:
     std::shared_ptr<BrirData> getEffectiveMeasurementForAnalysis() const noexcept;
     std::shared_ptr<adaptive::Design> getActiveDesign() const noexcept;
     std::shared_ptr<DesignedFilterSet> getActiveStaticFilters() const noexcept;
-    bool captureSystemPresetXtc (persistence::SystemPresetXtcState&, juce::String& error) const;
+    // A saved document must not pair new settings with an older filter. A rollback
+    // copy in memory may, because it restores what is installed now.
+    // Sets busy if the refusal ends without another attempt of the user, so a request may wait for it.
+    bool captureSystemPresetXtc (persistence::SystemPresetXtcState&, juce::String& error, bool forRollback = false, bool* busy = nullptr) const;
     bool validateSystemPresetXtc (const persistence::SystemPresetXtcState&, juce::String& error) const;
     bool restoreSystemPresetXtc (const persistence::SystemPresetXtcState&,
                                 const std::vector<std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>>&,
@@ -145,6 +148,7 @@ private:
         PendingStaticInstallPhase phase =
             PendingStaticInstallPhase::waitingForTransitionSlot;
         std::uint64_t transitionId = 0;
+        bool protectedInstall = false; // First filter, or one for another source or mode.
         PendingStaticCleanBypassReason cleanBypassReason =
             PendingStaticCleanBypassReason::none;
         bool startBypassed = false;
@@ -154,6 +158,9 @@ private:
     void chooseHeadTrackedBundleFile();
     void exportCurrentSharedHrir();
     void exportInstalledFilters();
+    using ExportAction = std::function<void (const juce::File&)>;
+    void launchExport (const juce::String& title, const juce::File& initialFile, ExportAction);
+    void finishExport (const juce::File& chosen, const ExportAction&);
     void openSharedHrirSettingsDialog();
     void openSharedTrackingSettingsDialog();
     void openHeadModelItdSettingsDialog();
@@ -185,8 +192,22 @@ private:
     void updatePendingStaticDesignInstall();
     bool supersedePendingStaticDesignInstall();
     void discardPendingStaticDesignInstallForProtectedReplacement();
-    void commitPendingStaticDesignInstall (bool completedActiveCrossfade);
+    void commitPendingStaticDesignInstall();
     void clearActiveDesign();
+    void cancelDesign();
+    void discardInstalledDesign();
+    bool isDesignRunning() const;
+    juce::String designFailureText (const juce::String& reason) const;
+    AudioEngine::ActiveStaticFilterInstallResult installProtectedFilters (
+        const std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>&, bool startBypassed);
+    AudioEngine::ActiveStaticFilterInstallResult installReplacementFilters (
+        const std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>&, bool startBypassed, std::uint64_t& transitionId);
+    void commitHeadTrackedCell (int cellIndex, int bankGeneration);
+    XtcPlayback getPlayback() const;
+    juce::String mutedReason (XtcPlayback) const;
+    juce::String trackingHintText() const;
+    bool usesMeasuredSource() const noexcept;
+    bool usesManualRace() const;
     void setMeasurement (std::shared_ptr<BrirData>,
                          juce::String statusMessage = {},
                          bool cacheMeasurement = true,
@@ -238,6 +259,7 @@ private:
     // latest queued request starts.
     void invalidateInFlightDesignJob();
     void queueAutoDesignRefresh();
+    bool isStaticDesignOutdated() const noexcept;
     void applySpatialProcessingModeContractChange();
     bool shouldShowSharedHrirExportButton() const noexcept;
     bool isPersonalizedStaticModeSelected() const noexcept;
@@ -340,6 +362,12 @@ private:
     juce::String selectedPresetName;
     juce::String baseStatusText;
     bool autoDesignRefreshPending = false;
+    // The bank a scene keeps playing after a filter replacement in the same mode.
+    std::weak_ptr<const spatial::RmsFirBank> retainedSceneBank;
+    bool headTrackedBankCurrentBeforeDesign = false;
+    // Settings changed after the installed static filter, and no design replaced it yet.
+    bool staticDesignStale = false;
+    uint32_t designStartedMs = 0;
     bool startupAutoGeneratePending = false;
     bool startupBypassRestorePending = false;
     bool startupBypassState = true;
@@ -373,6 +401,7 @@ private:
     juce::TextButton exportFiltersButton { juce::String::fromUTF8("4채널 XTC FIR 내보내기…") };
     juce::TextButton sharedTrackingHrirButton { juce::String::fromUTF8("공유 HRIR 설정") };
     juce::TextButton generateButton { juce::String::fromUTF8("XTC 생성") };
+    juce::TextButton cancelGenerateButton { juce::String::fromUTF8("생성 취소") };
     juce::TextButton clearFiltersButton { juce::String::fromUTF8("XTC 지우기") };
     juce::TextButton bypassXtcFilterButton { juce::String::fromUTF8("XTC 우회") };
     juce::ToggleButton muteLeftToggle { juce::String::fromUTF8("L 음소거") };
@@ -385,6 +414,7 @@ private:
     juce::TextEditor measurementSummaryEditor;
     juce::TextEditor statusEditor;
     juce::Label sourceSummaryLabel, generationSummaryLabel, itdSummaryLabel;
+    juce::Label playbackStateLabel, trackingHintLabel;
     juce::TextButton sourceDetailsButton { juce::String::fromUTF8("소스 상세…") };
     juce::TextButton generationDetailsButton { juce::String::fromUTF8("생성 결과…") };
     juce::TextButton itdDetailsButton { juce::String::fromUTF8("ITD 결과…") };

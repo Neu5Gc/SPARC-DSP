@@ -17,7 +17,7 @@ public:
         addAndMakeVisible (chooseButton);
         addAndMakeVisible (statusLabel);
         chooseButton.setComponentID ("measurement-microphone-device");
-        chooseButton.setTooltip (juce::String::fromUTF8 ("측정용 Windows 마이크를 선택합니다. ASIO 출력과 프로그램 입력은 유지됩니다."));
+        chooseButton.setTooltip (juce::String::fromUTF8 ("측정에 쓸 마이크를 선택합니다. 재생 출력과 프로그램 입력은 그대로 유지됩니다."));
         statusLabel.setComponentID ("measurement-microphone-status");
         statusLabel.setJustificationType (juce::Justification::topLeft);
         statusLabel.setMinimumHorizontalScale (1.0f);

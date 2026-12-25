@@ -12,9 +12,11 @@ void checkTrackerInstall (const juce::File& fixtures)
         {"tag_name":"test-1","draft":false,"prerelease":true,"published_at":"2026-12-19T00:00:00Z","assets":[{"name":"SPARC-DSP-Windows-x64.zip"}]},
         {"tag_name":"../unknown","draft":false,"prerelease":true,"published_at":"2026-12-21T00:00:00Z","assets":[{"name":"SPARC-DSP-Setup-x64.exe"}]}
     ])json");
-    auto release = xtc::releases::selectRelease (feed, "test-1");
+    // The fixture lists Windows files only; the Mac choice is checked in ShellTest.
+    constexpr auto windows = xtc::releases::Platform::windows;
+    auto release = xtc::releases::selectRelease (feed, "test-1", windows);
     require (release["tag"].toString() == "test-2" && release["status"].toString().contains (juce::String::fromUTF8 ("업데이트 가능")), "release detection");
-    require (xtc::releases::selectRelease (feed, "")["status"].toString().contains (juce::String::fromUTF8 ("비교 불가")), "unversioned build");
+    require (xtc::releases::selectRelease (feed, "", windows)["status"].toString().contains (juce::String::fromUTF8 ("비교 불가")), "unversioned build");
     const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
         .getChildFile ("sparc-test-" + juce::Uuid().toString());
     require (!folder.exists() && folder.createDirectory().wasOk(), "test folder");

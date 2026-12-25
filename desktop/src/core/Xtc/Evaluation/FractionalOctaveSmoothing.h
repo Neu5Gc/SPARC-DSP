@@ -3,6 +3,7 @@
 #include "JuceIncludes.h"
 
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace xtc
@@ -117,8 +118,12 @@ std::vector<T> applyFractionalOctaveSmoothingToTargetAxis (const std::vector<T>&
                                                            FractionalOctaveSmoothingMode mode,
                                                            T minimumFrequency,
                                                            size_t firstOutput = 0,
-                                                           size_t outputEnd = (size_t) -1)
+                                                           size_t outputEnd = (size_t) -1,
+                                                           const std::function<bool()>& shouldStop = {})
 {
+    // Never publish a partially smoothed curve.
+    if (shouldStop && shouldStop())
+        return {};
     // Restrict computed outputs without trimming the kernel source axis. Values
     // outside this range remain unsmoothed; existing callers compute all bins.
     std::vector<T> resampledMagnitudes;
@@ -160,6 +165,8 @@ std::vector<T> applyFractionalOctaveSmoothingToTargetAxis (const std::vector<T>&
 
     for (size_t index = firstOutput; index < std::min (outputEnd, targetFrequencies.size()); ++index)
     {
+        if ((index - firstOutput) % 256 == 0 && shouldStop && shouldStop())
+            return {};
         const auto centerFrequency = juce::jmax ((T) 1.0, juce::jmax (minimumFrequency, targetFrequencies[index]));
         const auto minimumWindowFrequency = centerFrequency * (T) lowerRatio;
         const auto maximumWindowFrequency = centerFrequency * (T) upperRatio;
@@ -178,6 +185,8 @@ std::vector<T> applyFractionalOctaveSmoothingToTargetAxis (const std::vector<T>&
 
         for (size_t sample = left; sample < right; ++sample)
         {
+            if ((sample - left) % 1024 == 1023 && shouldStop && shouldStop())
+                return {};
             const auto frequency = juce::jmax ((T) 1.0, juce::jmax (minimumFrequency, targetFrequencies[sample]));
             const auto deltaOctaves = std::log2 ((double) frequency / (double) centerFrequency);
             const auto normalisedDelta = deltaOctaves / sigmaOctaves;

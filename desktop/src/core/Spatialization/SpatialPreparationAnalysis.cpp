@@ -296,7 +296,9 @@ SpatialPreparationAnalysis analyseSpatialPreparation(const SpatialConfiguration&
             });
         require((bool)source, source.error);
         result.report += source.report;
-        result.sourcePreparationDelayMs = (double)source.delaySamples / 48.0;
+        result.sourcePreparationDelayMs = (source.commonLeadSamples+source.delaySamples) / 48.0;
+        result.report << "Prepared source origin: " << source.commonLeadSamples << " samples of BRIR lead + "
+                      << source.delaySamples << " samples of processing delay.\n";
         for (size_t channel = 0; channel < source.responses.size(); ++channel)
         {
             for (size_t ear = 0; ear < 2; ++ear)
@@ -378,8 +380,8 @@ SpatialPreparationAnalysis analyseSpatialPreparation(const SpatialConfiguration&
                           << " ms; selected local modelling " << juce::String(result.selectedModellingMs, 3)
                           << " ms; recommended/selected total identity reference " << juce::String(result.recommendedTotalReferenceMs, 3)
                           << "/" << juce::String(result.selectedTotalReferenceMs, 3) << " ms.\n"
-                          << "Source preparation adds " << juce::String(result.sourcePreparationDelayMs, 3)
-                          << " ms of common delay. This is already inside the processed plant reference origin ("
+                          << "Prepared source reference " << juce::String(result.sourcePreparationDelayMs, 3)
+                          << " ms. The XTC model measures its own processed plant origin ("
                           << juce::String((double)recommended.referenceOriginSamples / 48.0, 3)
                           << " ms), so do not add it twice. Total reference = processed recording origin + local modelling delay.\n"
                           << "Comparison curves are generated XTC C paths: FL/FR speaker outputs by L/R ear inputs, on the same physical coefficient scale. "

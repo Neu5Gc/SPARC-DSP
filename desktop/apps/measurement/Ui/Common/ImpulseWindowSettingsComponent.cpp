@@ -29,8 +29,8 @@ ImpulseWindowSettingsComponent::ImpulseWindowSettingsComponent (
       directPeakSample (directPeakSampleToUse),
       applyCallback (std::move (callback))
 {
-    const std::array<juce::Component*, 13> components {
-        &explanation, &typeLabel, &referenceModeLabel, &referenceTimeLabel,
+    const std::array<juce::Component*, 14> components {
+        &explanation, &referenceNotice, &typeLabel, &referenceModeLabel, &referenceTimeLabel,
         &leftWidthLabel, &rightWidthLabel, &typeBox, &referenceModeBox,
         &referenceTimeSlider, &leftWidthSlider, &rightWidthSlider,
         &applyToAllToggle, &applyButton
@@ -39,9 +39,11 @@ ImpulseWindowSettingsComponent::ImpulseWindowSettingsComponent (
         addAndMakeVisible (*component);
 
     explanation.setText (
-        juce::String::fromUTF8("시간 창은 크기 분석에만 적용됩니다. 저장된 임펄스와 내보낸 WAV 샘플은 원본을 유지합니다."),
+        juce::String::fromUTF8("시간 창은 주파수 응답 표시와 룸 보정 필터 설계에 적용됩니다. 창을 짧게 두면 보정에 쓰는 저음 정보가 줄어듭니다. 저장된 임펄스와 내보낸 WAV는 바뀌지 않습니다."),
         juce::dontSendNotification);
     explanation.setJustificationType (juce::Justification::topLeft);
+    explanation.setMinimumHorizontalScale (1.0f);
+    referenceNotice.setJustificationType (juce::Justification::centredLeft);
     typeLabel.setText (juce::String::fromUTF8("시간 창"), juce::dontSendNotification);
     referenceModeLabel.setText (juce::String::fromUTF8("기준"), juce::dontSendNotification);
     referenceTimeLabel.setText (juce::String::fromUTF8("기준 시간"), juce::dontSendNotification);
@@ -76,18 +78,23 @@ ImpulseWindowSettingsComponent::ImpulseWindowSettingsComponent (
     applyButton.onClick = [this] { apply(); };
     ui::stylePrimaryButton (applyButton);
     ui::applyThemeRecursively (*this);
+    referenceNotice.setColour (juce::Label::textColourId, ui::warningColour());
     updateReferenceControl();
-    setSize (620, 330);
+    setSize (620, 380);
 }
 
 void ImpulseWindowSettingsComponent::updateReferenceControl()
 {
     const auto manual = referenceModeBox.getSelectedId() == 3;
     referenceTimeSlider.setEnabled (manual);
+    referenceNotice.setText ({}, juce::dontSendNotification);
     if (! manual)
     {
         const auto sample = referenceModeBox.getSelectedId() == 1
             ? irStartSample : directPeakSample;
+        if (sample < 0)
+            referenceNotice.setText (juce::String::fromUTF8 ("이 응답에서 기준점을 찾지 못해 창이 적용되지 않습니다. 다른 기준을 선택하세요."),
+                                     juce::dontSendNotification);
         referenceTimeSlider.setValue (
             sampleToMilliseconds (sample, sampleRate), juce::dontSendNotification);
     }
@@ -116,7 +123,7 @@ void ImpulseWindowSettingsComponent::apply()
 void ImpulseWindowSettingsComponent::resized()
 {
     auto area = getLocalBounds().reduced (22);
-    explanation.setBounds (area.removeFromTop (48));
+    explanation.setBounds (area.removeFromTop (56));
     area.removeFromTop (10);
     const auto layoutRow = [&] (juce::Label& label, juce::Component& control)
     {
@@ -130,6 +137,7 @@ void ImpulseWindowSettingsComponent::resized()
     layoutRow (referenceTimeLabel, referenceTimeSlider);
     layoutRow (leftWidthLabel, leftWidthSlider);
     layoutRow (rightWidthLabel, rightWidthSlider);
+    referenceNotice.setBounds (area.removeFromTop (26));
     auto action = area.removeFromBottom (34);
     applyButton.setBounds (action.removeFromRight (110));
     action.removeFromRight (12);

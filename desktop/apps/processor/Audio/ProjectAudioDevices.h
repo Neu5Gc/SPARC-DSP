@@ -4,6 +4,49 @@
 
 namespace xtc::project_audio_devices
 {
+inline juce::String setupOrDisconnected(const juce::String& xml)
+{
+    return xml.isNotEmpty() ? xml : juce::String(
+        "<DEVICESETUP audioInputDeviceName=\"\" audioOutputDeviceName=\"\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"0\"/>");
+}
+inline bool namesDevice(const juce::String& setup)
+{
+    const auto xml=juce::parseXML(setup);
+    return xml!=nullptr&&(xml->getStringAttribute("audioInputDeviceName").isNotEmpty()
+        ||xml->getStringAttribute("audioOutputDeviceName").isNotEmpty()||xml->getStringAttribute("audioDeviceName").isNotEmpty());
+}
+// Also written to the app settings by a37cfa9. A disconnect that the user asked
+// for comes from JUCE and always has a driver type.
+inline bool isUnrecorded(const juce::String& setup)
+{
+    const auto xml=juce::parseXML(setup);
+    return xml!=nullptr&&!xml->hasAttribute("deviceType")&&!namesDevice(setup);
+}
+// a37cfa9 stored a setup without a name while it played on the unchosen default.
+// Such a file recorded no primary device, so it opens on the current one.
+inline juce::var withRecordedPrimary(const juce::var& stored,const juce::var& current)
+{
+    if(namesDevice(stored["primary"].toString()))return stored;
+    auto result=stored.clone();
+    result.getDynamicObject()->setProperty("primary",current["primary"]);
+    return result;
+}
+// A project saved while a device was missing holds "unavailable" in its place.
+// The restored device setup and the channel counts decide for such a file.
+inline bool matchesTopology(const juce::String& stored,const juce::String& current)
+{
+    if(stored==current)return true;
+    const auto wanted=juce::StringArray::fromTokens(stored,";",""),actual=juce::StringArray::fromTokens(current,";","");
+    if(wanted.size()!=actual.size())return false;
+    bool unrecorded=false;
+    for(int i=0;i<wanted.size();++i)
+    {
+        if(wanted[i]==actual[i])continue;
+        if(wanted[i].endsWith("|unavailable"))unrecorded=true;
+        else if(!unrecorded||!wanted[i].startsWith("transport:")||!actual[i].startsWith("transport:"))return false;
+    }
+    return true;
+}
 // An empty saved ID means follow the current Windows default for this flow.
 template <typename Endpoints>
 bool hasSelectedEndpoint(const Endpoints& endpoints, const juce::String& id)
@@ -30,7 +73,9 @@ inline bool validate(const juce::var& value, juce::String& error)
     if(!validXml(value["primary"]))return fail("Invalid Project primary device setup.");
     const auto* aux=value["auxiliary"].getArray();
     if(aux->size()>16)return fail("Too many Project auxiliary devices.");
-    for(const auto& entry:*aux)if(!validXml(entry))return fail("Invalid Project auxiliary device setup.");
+    for(const auto& entry:*aux)
+        if(!(entry.isString() && entry.toString().isEmpty()) && !validXml(entry))
+            return fail("Invalid Project auxiliary device setup.");
     error.clear();return true;
 }
 inline juce::String fingerprint(const juce::var& value)

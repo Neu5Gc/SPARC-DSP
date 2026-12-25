@@ -10,8 +10,12 @@ class SparcLookAndFeel final : public juce::LookAndFeel_V4
 public:
     SparcLookAndFeel()
     {
-        // Malgun Gothic includes Korean glyphs on Windows; JUCE retains system fallback.
+        // One font for Latin and Korean. A missing name makes JUCE mix two fonts of different size.
+       #if JUCE_MAC
+        setDefaultSansSerifTypefaceName ("Apple SD Gothic Neo");
+       #else
         setDefaultSansSerifTypefaceName ("Malgun Gothic");
+       #endif
         stylePopupLookAndFeel (*this);
         setColour (juce::TextButton::buttonColourId, controlBackgroundColour());
         setColour (juce::TextButton::buttonOnColourId, selectionColour());
@@ -115,6 +119,12 @@ public:
             : button.getToggleState() || buttonRole (button) == ButtonRole::primary ? textColour() : borderColour();
         paintRoundedPanel (g, bounds, fill, outline, controlRadius);
         focus (g, button);
+        // The ring has the colour of a dark fill, so set it off with a light one inside.
+        if (button.isEnabled() && button.hasKeyboardFocus (true) && fill.getPerceivedBrightness() < 0.55f)
+        {
+            g.setColour (cardColour());
+            g.drawRoundedRectangle (button.getLocalBounds().toFloat().reduced (3.5f), controlRadius, 2.0f);
+        }
     }
     void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool) override
     {

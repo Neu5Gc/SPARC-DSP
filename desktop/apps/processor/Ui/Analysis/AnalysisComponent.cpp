@@ -1,11 +1,14 @@
 #include "AnalysisComponent.h"
 #include "AnalysisRefreshPolicy.h"
 #include "AnalysisPlotPresentation.h"
+#include "AnalysisText.h"
 #include "PlotNavigation.h"
+#include "PlatformText.h"
 
 #include "Brir/BrirConditioning.h"
 #include "UiTheme.h"
-#include "UxLabKorean.h"
+#include "Measurements/DenseGaussianSmoothing.h"
+#include "Xtc/Design/Models/XtcDesignContext.h"
 #include "Xtc/Evaluation/AnalysisDisplayPolicy.h"
 #include "Xtc/XtcModeIds.h"
 
@@ -15,63 +18,21 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
+#include <utility>
 
 namespace xtc
 {
 namespace
 {
-// Display aliases only: plot titles and series names remain stable model identifiers.
-juce::String analysisDisplayText (const juce::String& value)
-{
-    if (value == "Original response") return juce::String::fromUTF8("원본 응답");
-    if (value == "Estimate response") return juce::String::fromUTF8("예상 응답");
-    if (value == "Ipsilateral Response Error") return juce::String::fromUTF8("동측 귀 응답 오차");
-    if (value == "Cross/Direct Ratio") return juce::String::fromUTF8("누화 / 직접음 비율");
-    if (value == "Maximum Coloration") return juce::String::fromUTF8("최대 음색 변화");
-    if (value == "Filter Gain") return juce::String::fromUTF8("필터 게인");
-    if (value == "Generator Regularization") return juce::String::fromUTF8("생성기 정규화");
-    if (value == "Static Solver Regularization") return juce::String::fromUTF8("고정 솔버 정규화");
-    if (value == "Raw Filter H") return juce::String::fromUTF8("필터 원본 H");
-    if (value == "Speaker Row Diagnostics") return juce::String::fromUTF8("스피커별 출력 진단");
-    if (value == "Installed FIR impulse") return juce::String::fromUTF8("적용된 FIR 임펄스");
-    if (value == "Installed FIR RMS envelope") return juce::String::fromUTF8("적용된 FIR RMS 포락선");
-    if (value == "In-phase S_i,L") return juce::String::fromUTF8("동상 S_i,L");
-    if (value == "Out-of-phase S_o,L") return juce::String::fromUTF8("역상 S_o,L");
-    if (value == "In-phase S_i,R") return juce::String::fromUTF8("동상 S_i,R");
-    if (value == "Out-of-phase S_o,R") return juce::String::fromUTF8("역상 S_o,R");
-    if (value == "Envelope S_hat,L") return juce::String::fromUTF8("포락선 S_hat,L");
-    if (value == "Envelope S_hat,R") return juce::String::fromUTF8("포락선 S_hat,R");
-    if (value == "Original_L") return juce::String::fromUTF8("원본 L");
-    if (value == "Original_R") return juce::String::fromUTF8("원본 R");
-    if (value == "Estimate_L") return juce::String::fromUTF8("예상 L");
-    if (value == "Estimate_R") return juce::String::fromUTF8("예상 R");
-    if (value == "Shape error L") return juce::String::fromUTF8("형태 오차 L");
-    if (value == "Shape error R") return juce::String::fromUTF8("형태 오차 R");
-    if (value == "Penalty") return juce::String::fromUTF8("설계 벌점");
-    if (value == "Gamma ceiling") return juce::String::fromUTF8("Gamma 상한");
-    if (value == "Original shape") return juce::String::fromUTF8("원본 형태");
-    if (value == "Gamma + 3.01 dB row bound") return juce::String::fromUTF8("Gamma + 3.01 dB 행 상한");
-    if (value == "Static BRIR-derived original response magnitude. Suffixes use source-to-destination order.") return juce::String::fromUTF8("고정 BRIR에서 계산한 원본 응답 크기입니다. 아래첨자는 입력원 → 목적지 순서입니다.");
-    if (value == "Estimated response R = C * H0 using the applied finite FIR. Suffixes use input-to-ear order.") return juce::String::fromUTF8("적용된 유한 FIR의 예상 응답 R = C * H0입니다. 아래첨자는 입력 → 귀 순서입니다.");
-    if (value == "cross/direct dB. Lower means the crosstalk path is smaller. The Static FIR chain is shown without an M/S pre-correction overlay.") return juce::String::fromUTF8("누화 / 직접음(dB). 낮을수록 누화 경로가 작습니다. M/S 사전 보정 겹침 없이 고정 FIR 경로를 표시합니다.");
-    if (value == "Actual finite-length Static FIR sent to the convolver. Suffixes use input-to-speaker order.") return juce::String::fromUTF8("컨볼버에 전달한 실제 유한 길이 고정 FIR입니다. 아래첨자는 입력 → 스피커 순서입니다.");
-    if (value == "Installed FIR speaker-row gain for unnormalized in-phase [L+R] and out-of-phase [L-R] inputs. This is not the Gamma norm; the derived bound is Gamma + 3.01 dB.") return juce::String::fromUTF8("정규화하지 않은 동상 [L+R] / 역상 [L−R] 입력의 스피커별 FIR 게인입니다. Gamma 노름과 다르며 유도 상한은 Gamma + 3.01 dB입니다.");
-    if (value == "Actual installed FIR speaker gain for unnormalized in-phase [L+R] and out-of-phase [L-R] inputs. No Gamma or flat-envelope guarantee applies.") return juce::String::fromUTF8("정규화하지 않은 동상 [L+R] / 역상 [L−R] 입력의 실제 FIR 스피커 게인입니다. Gamma나 평탄한 포락선을 보장하지 않습니다.");
-    if (value == "Actual filter coefficients including stored output trim; original sample origin and design delay. Not the room's ear response.") return juce::String::fromUTF8("저장된 출력 트림을 포함한 실제 필터 계수입니다. 원래 표본 시작점과 설계 지연을 사용하며 공간의 귀 응답은 아닙니다.");
-    if (value == "RMS over displayed time bins; same raw gain and time origin as the impulse. Not an acoustic decay measurement.") return juce::String::fromUTF8("표시 시간 구간의 RMS입니다. 임펄스와 같은 원본 게인과 시간 시작점을 사용하며 음향 감쇠 측정은 아닙니다.");
-    if (value == "Actual installed FIR including stored output trim. BRIR unavailable: no ear response or crosstalk estimate.") return juce::String::fromUTF8("저장된 출력 트림을 포함한 실제 FIR입니다. BRIR이 없어 귀 응답과 누화를 추정할 수 없습니다.");
-    if (value == "Installed coefficients only; no BRIR or inferred acoustic response.") return juce::String::fromUTF8("적용된 계수만 표시합니다. BRIR이나 추정 음향 응답은 없습니다.");
-    if (value == "Actual FIR output for unnormalized L+R and L-R inputs; BRIR not required.") return juce::String::fromUTF8("정규화하지 않은 L+R / L−R 입력의 실제 FIR 출력입니다. BRIR은 필요하지 않습니다.");
-    if (value == "Retained design penalty metadata (10 log10), not acoustic level. The plant is unavailable.") return juce::String::fromUTF8("저장된 설계 벌점 정보(10 log10)이며 음향 레벨이 아닙니다. 음향 전달계는 없습니다.");
-    return value;
-}
-
+using analysis_ui::displayText;
 
 constexpr int pageMargin = analysis_ui::pageMargin;
 constexpr int sectionGap = analysis_ui::sectionGap;
 constexpr int cardMargin = 18;
 constexpr int plotCardHeight = analysis_ui::plotCardHeight;
 constexpr int waveformCardHeight = 320;
+constexpr int maximumWaveformBuckets = 768;
 constexpr int diagnosticsToggleHeight = 28;
 constexpr int minimumSummaryHeight = 120;
 constexpr double minimumPlotFrequencyHz = 20.0;
@@ -108,13 +69,42 @@ bool isNormalAnalysisPlotTitle (const juce::String& title)
 
 std::vector<double> smoothSeries (const std::vector<double>& frequenciesHz,
                                   const std::vector<double>& valuesDb,
-                                  AnalysisSmoothingMode smoothingMode)
+                                  AnalysisSmoothingMode smoothingMode,
+                                  const std::function<bool()>& shouldStop = {})
 {
-    return applyFractionalOctaveSmoothingToTargetAxis (frequenciesHz,
-                                                       valuesDb,
-                                                       frequenciesHz,
-                                                       smoothingMode,
-                                                       minimumPlotFrequencyHz);
+    if (smoothingMode == AnalysisSmoothingMode::off)
+        return valuesDb;
+    // Same kernel, support and bins as applyFractionalOctaveSmoothingToTargetAxis, several times faster.
+    const auto divisor = smoothingOctaveDivisor (smoothingMode);
+    return measurements::smoothDenseGaussianSpectrum (frequenciesHz, valuesDb, minimumPlotFrequencyHz,
+                                                      [divisor] (double) { return divisor; }, shouldStop,
+                                                      false, maximumPlotFrequencyHz);
+}
+
+bool isReferenceSeries (const juce::String& name)
+{
+    return name.startsWith ("Ref: ");
+}
+
+// Dashes follow the horizontal position, so the work stays bounded for a noisy curve at any zoom.
+void addDashedSegment (juce::Path& path, juce::Point<float> from, juce::Point<float> to, juce::Range<float> visibleX)
+{
+    constexpr float dash = 9.0f, period = 14.0f;
+    if (to.x < from.x) std::swap (from, to);
+    if (to.x < visibleX.getStart() || from.x > visibleX.getEnd()) return;
+    const auto left = std::max (from.x, visibleX.getStart()), right = std::min (to.x, visibleX.getEnd());
+    const auto width = to.x - from.x;
+    const auto yAt = [&] (float x) { return width > 1.0e-3f ? from.y + (to.y - from.y) * (x - from.x) / width : to.y; };
+    for (auto index = (int) std::floor ((left - visibleX.getStart()) / period);; ++index)
+    {
+        const auto start = visibleX.getStart() + (float) index * period;
+        if (start > right) break;
+        const auto begin = std::max (left, start), end = std::min (right, start + dash);
+        if (begin > end) continue;
+        const juce::Point<float> first { begin, width > 1.0e-3f ? yAt (begin) : from.y };
+        if (path.isEmpty() || path.getCurrentPosition() != first) path.startNewSubPath (first);
+        path.lineTo (end, yAt (end));
+    }
 }
 
 AnalysisSeries makeSeries (juce::String name,
@@ -263,6 +253,33 @@ juce::Range<double> computeSuggestedRangeFromSeries (const std::vector<AnalysisS
     return { minDb - padding, maxDb + padding };
 }
 
+std::optional<juce::Range<double>> rawRangeOf (const AnalysisResult& result, const juce::String& seriesName)
+{
+    std::optional<juce::Range<double>> range;
+    for (const auto& plot : result.plots)
+        for (const auto& series : plot.series)
+        {
+            if (series.name != seriesName) continue;
+            const auto& values = rawValuesForSeries (series);
+            for (size_t i = 0; i < values.size() && i < series.frequenciesHz.size(); ++i)
+                if (series.frequenciesHz[i] >= minimumPlotFrequencyHz && series.frequenciesHz[i] <= maximumPlotFrequencyHz
+                    && std::isfinite (values[i]))
+                    range = range ? range->getUnionWith (values[i]) : juce::Range<double> (values[i], values[i]);
+        }
+    return range;
+}
+
+std::optional<double> installedFirMaximumDb (const AnalysisResult& result)
+{
+    const auto range = rawRangeOf (result, "Installed FIR ||H_FIR||2");
+    return range ? std::optional<double> (range->getEnd()) : std::nullopt;
+}
+
+std::optional<juce::Range<double>> regularisationRangeDb (const AnalysisResult& result)
+{
+    return rawRangeOf (result, "Penalty");
+}
+
 juce::Range<double> includeGuideLinesInRange (juce::Range<double> range,
                                               const std::vector<AnalysisGuideLine>& guideLines)
 {
@@ -285,7 +302,24 @@ juce::Range<double> includeGuideLinesInRange (juce::Range<double> range,
 
 AnalysisResult buildDisplayAnalysisResultFromRaw (const AnalysisResult& rawResult,
                                                   AnalysisSmoothingMode smoothingMode,
-                                                  const std::function<bool()>& shouldStop = {});
+                                                  const std::function<bool()>& shouldStop = {},
+                                                  bool includeDeveloperPlots = true);
+
+using StopAtStage = std::function<bool (const char*)>;
+// Adds the kept result to the current plots. Returns false when stopped.
+bool mergeComparisonPlots (AnalysisResult& display, const AnalysisResult& reference,
+                           double referenceLevelOffsetDb, const StopAtStage& stopAt = {});
+
+namespace
+{
+void describeCard (juce::Component& card, analysis_ui::PlotNavigation& navigation,
+                   const juce::String& plotTitle, const juce::String& caption)
+{
+    card.setTitle (displayText (plotTitle));
+    card.setDescription (displayText (caption));
+    navigation.setPlotName (card.getTitle());
+}
+}
 
 class AnalysisComponent::PlotCardComponent final : public juce::Component
 {
@@ -296,7 +330,8 @@ public:
         navigation.onChange = [this] { invalidatePlotCache (false); ensurePlotCache(); repaint(); };
         addAndMakeVisible (fitVisibleButton);
         ui::styleSecondaryButton (fitVisibleButton);
-        fitVisibleButton.setTooltip ("Fit checked curves and guide lines across 20 Hz - 20 kHz. Double-click the plot for the same action.");
+        fitVisibleButton.setTooltip (juce::String::fromUTF8 ("켜 둔 곡선과 기준선이 20 Hz ~ 20 kHz에서 모두 보이게 세로축을 맞춥니다. ‘초기화’를 누르면 처음 축으로 돌아갑니다."));
+        navigation.onReset = [this] { fitVisibleRange = false; invalidatePlotCache(); };
         fitVisibleButton.onClick = [this]
         {
             fitVisibleRange = true;
@@ -331,6 +366,8 @@ public:
 
         data = std::move (newData);
         fitVisibleButton.setEnabled (! data.series.empty());
+        describeCard (*this, navigation, data.title, data.subtitle);
+        fitVisibleButton.setTitle (getTitle() + juce::String::fromUTF8 (" · ") + fitVisibleButton.getButtonText());
 
         if (! sameSeriesLayout)
         {
@@ -345,7 +382,8 @@ public:
                 const auto isVisible = previousVisibility.count (series.name) > 0 ? previousVisibility[series.name] : series.defaultVisible;
                 seriesVisibility.push_back (isVisible);
 
-                auto button = std::make_unique<juce::ToggleButton> (analysisDisplayText (series.name));
+                auto button = std::make_unique<juce::ToggleButton> (displayText (series.name));
+                button->setTitle (getTitle() + juce::String::fromUTF8 (" · ") + button->getButtonText());
                 button->setToggleState (isVisible, juce::dontSendNotification);
                 button->setColour (juce::ToggleButton::textColourId, ui::textColour());
                 button->getProperties().set ("sparc.plotLegend", true);
@@ -381,7 +419,7 @@ public:
                 seriesVisibility[index] = isVisible;
 
                 auto& button = seriesButtons[index];
-                button->setButtonText (analysisDisplayText (data.series[index].name));
+                button->setButtonText (displayText (data.series[index].name));
                 button->setToggleState (isVisible, juce::dontSendNotification);
                 button->setColour (juce::ToggleButton::textColourId, ui::textColour());
                 button->setColour (juce::ToggleButton::tickColourId, data.series[index].colour);
@@ -473,13 +511,13 @@ public:
         auto titleArea = area.removeFromTop (22);
         titleArea.removeFromRight (116);
         area.removeFromTop (34);
-        xtc::ui::drawFittedText (graphics, ui::korean::text(analysisDisplayText (data.title)), titleArea, juce::Justification::left, 1);
+        xtc::ui::drawFittedText (graphics, getTitle(), titleArea, juce::Justification::left, 1);
 
         if (data.subtitle.isNotEmpty())
         {
             graphics.setColour (ui::textColour());
             graphics.setFont (juce::FontOptions (16.0f));
-            xtc::ui::drawFittedText (graphics, analysisDisplayText (data.subtitle), area.removeFromTop (40), juce::Justification::topLeft, 3);
+            xtc::ui::drawFittedText (graphics, getDescription(), area.removeFromTop (40), juce::Justification::topLeft, 3);
             area.removeFromTop (4);
         }
 
@@ -533,7 +571,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& event) override
     {
         if (getPlotArea().expanded (56, 28).contains (event.getPosition()))
-        { fitVisibleRange = true; defaultRangeDirty = true; navigation.reset(); }
+            navigation.resetToDefaults();
     }
 
 private:
@@ -606,7 +644,7 @@ private:
             graphics.setColour (guide.colour);
             graphics.drawLine ((float) plotArea.getX(), y, (float) plotArea.getRight(), y, guide.thickness);
             graphics.setFont (juce::FontOptions (14.0f));
-            xtc::ui::drawText (graphics, analysisDisplayText (guide.label),
+            xtc::ui::drawText (graphics, displayText (guide.label),
                                juce::Rectangle<int> (plotArea.getRight() - 120, (int) y - 8, 116, 14),
                                juce::Justification::centredRight,
                                false);
@@ -668,6 +706,9 @@ private:
 
             const auto& series = data.series[seriesIndex];
             auto& path = cachedSeriesPaths[seriesIndex];
+            const auto dashed = isReferenceSeries (series.name);
+            const juce::Range<float> visibleX ((float) plotArea.getX(), (float) plotArea.getRight());
+            juce::Point<float> previous;
             auto hasPoint = false;
             for (size_t index = 0; index < series.valuesDb.size() && index < series.frequenciesHz.size(); ++index)
             {
@@ -683,7 +724,13 @@ private:
                 if (! std::isfinite (x) || ! std::isfinite (y))
                     continue;
 
-                if (! hasPoint)
+                if (dashed)
+                {
+                    if (hasPoint) addDashedSegment (path, previous, { x, y }, visibleX);
+                    previous = { x, y };
+                    hasPoint = true;
+                }
+                else if (! hasPoint)
                 {
                     path.startNewSubPath (x, y);
                     hasPoint = true;
@@ -726,7 +773,14 @@ public:
     }
 
     void setOutputSelection (AnalysisOutputSide side)
-    { if (selectedSide != side) { selectedSide = side; refreshWaveform(); } }
+    { if (selectedSide != side) { selectedSide = side; cacheDirty = true; resized(); repaint(); } }
+
+    // One legend row fits the base height; more rows must not eat the plot.
+    int preferredHeight (int width) const
+    {
+        const auto rows = getLegendHeight (juce::jmax (1, width - 2 * cardMargin)) / legendRowHeight;
+        return waveformCardHeight + juce::jmax (0, rows - 1) * legendRowHeight;
+    }
 
     void setPlotData (WaveformPlotData newData)
     {
@@ -748,6 +802,7 @@ public:
 
         data = std::move (newData);
         cacheDirty = true;
+        describeCard (*this, navigation, data.title, data.subtitle);
 
         if (! sameSeriesLayout)
         {
@@ -762,7 +817,8 @@ public:
                 const auto isVisible = previousVisibility.count (series.name) > 0 ? previousVisibility[series.name] : series.defaultVisible;
                 seriesVisibility.push_back (isVisible);
 
-                auto button = std::make_unique<juce::ToggleButton> (analysisDisplayText (series.name));
+                auto button = std::make_unique<juce::ToggleButton> (displayText (series.name));
+                button->setTitle (getTitle() + juce::String::fromUTF8 (" · ") + button->getButtonText());
                 button->setToggleState (isVisible, juce::dontSendNotification);
                 button->setColour (juce::ToggleButton::textColourId, ui::textColour());
                 button->getProperties().set ("sparc.plotLegend", true);
@@ -794,7 +850,7 @@ public:
                     ? previousVisibility[data.series[index].name]
                     : data.series[index].defaultVisible;
                 seriesVisibility[index] = isVisible;
-                seriesButtons[index]->setButtonText (analysisDisplayText (data.series[index].name));
+                seriesButtons[index]->setButtonText (displayText (data.series[index].name));
                 seriesButtons[index]->setToggleState (isVisible, juce::dontSendNotification);
                 seriesButtons[index]->setColour (juce::ToggleButton::textColourId, ui::textColour());
                 seriesButtons[index]->setColour (juce::ToggleButton::tickColourId, data.series[index].colour);
@@ -826,8 +882,13 @@ public:
         auto y = legendArea.getY();
         const auto right = legendArea.getRight();
 
-        for (auto& button : seriesButtons)
+        for (size_t index = 0; index < seriesButtons.size(); ++index)
         {
+            auto& button = seriesButtons[index];
+            button->setVisible (analysis_ui::matchesOutput (data.series[index].outputSide, selectedSide));
+            if (! button->isVisible())
+                continue;
+
             if (x + legendColumnWidth > right && x > legendArea.getX())
             {
                 x = legendArea.getX();
@@ -848,14 +909,14 @@ public:
         auto area = getLocalBounds().reduced (cardMargin, cardMargin);
         graphics.setColour (ui::textColour());
         graphics.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-        xtc::ui::drawFittedText (graphics, ui::korean::text(analysisDisplayText (data.title)), area.removeFromTop (22), juce::Justification::left, 1);
+        xtc::ui::drawFittedText (graphics, getTitle(), area.removeFromTop (22), juce::Justification::left, 1);
         area.removeFromTop (34);
 
         if (data.subtitle.isNotEmpty())
         {
             graphics.setColour (ui::textColour());
             graphics.setFont (juce::FontOptions (16.0f));
-            xtc::ui::drawFittedText (graphics, analysisDisplayText (data.subtitle), area.removeFromTop (40), juce::Justification::topLeft, 3);
+            xtc::ui::drawFittedText (graphics, getDescription(), area.removeFromTop (40), juce::Justification::topLeft, 3);
             area.removeFromTop (4);
         }
 
@@ -912,7 +973,7 @@ public:
     { const auto plot = getPlotArea(); ensureWaveformCache (plot); navigation.beginDrag (event, plot); }
     void mouseDrag (const juce::MouseEvent& event) override { navigation.drag (event, getPlotArea()); }
     void mouseDoubleClick (const juce::MouseEvent& event) override
-    { if (getPlotArea().expanded (56, 28).contains (event.getPosition())) navigation.reset(); }
+    { if (getPlotArea().expanded (56, 28).contains (event.getPosition())) navigation.resetToDefaults(); }
 
 private:
     juce::Rectangle<int> getPlotArea() const
@@ -928,10 +989,12 @@ private:
     }
     int getLegendHeight (int availableWidth) const
     {
-        if (data.series.empty())
+        const auto visibleCount = std::count_if (data.series.begin(), data.series.end(), [this] (const WaveformPlotSeries& series)
+        { return analysis_ui::matchesOutput (series.outputSide, selectedSide); });
+        if (visibleCount == 0)
             return 0;
         const auto columns = juce::jmax (1, availableWidth / legendColumnWidth);
-        const auto rows = (int) std::ceil ((double) data.series.size() / (double) columns);
+        const auto rows = (int) std::ceil ((double) visibleCount / (double) columns);
         return rows * legendRowHeight + 4;
     }
 
@@ -943,9 +1006,8 @@ private:
         return false;
     }
 
-    float xForIndex (int index, int pointCount, juce::Rectangle<int> plotArea) const
+    float xForSample (double sample, juce::Rectangle<int> plotArea) const
     {
-        const auto sample = (double) index * juce::jmax (1, data.sampleCount - 1) / juce::jmax (1, pointCount - 1);
         return (float) (plotArea.getX() + navigation.xFraction (sample) * plotArea.getWidth());
     }
 
@@ -995,23 +1057,46 @@ private:
         {
             if (j >= seriesVisibility.size() || ! seriesVisibility[j]
                 || ! analysis_ui::matchesOutput (data.series[j].outputSide, selectedSide)) continue;
-            const auto& preview = data.series[j].preview;
-            const auto count = data.rmsMode ? (int) preview.rmsValues.size()
-                : (int) std::min (preview.minimumValues.size(), preview.maximumValues.size());
             auto& path = cachedWaveformPaths[j];
+            const auto dashed = isReferenceSeries (data.series[j].name);
+            const juce::Range<float> visibleX ((float) plotArea.getX(), (float) plotArea.getRight());
+            auto line = [&, previous = juce::Point<float>(), started = false] (juce::Point<float> next) mutable
+            {
+                if (started && dashed) addDashedSegment (path, previous, next, visibleX);
+                else if (started) path.lineTo (next);
+                else if (! dashed) path.startNewSubPath (next);
+                previous = next;
+                started = true;
+            };
+            if (data.rmsMode)
+            {
+                const auto& values = data.series[j].preview.rmsValues;
+                const auto step = (double) juce::jmax (1, data.sampleCount - 1) / juce::jmax (1, (int) values.size() - 1);
+                for (size_t i = 0; i < values.size(); ++i)
+                    line ({ xForSample ((double) i * step, plotArea), frame.y (values[i]) });
+                continue;
+            }
+
+            // Bucket only the visible taps, so that zooming in shows every single one.
+            const auto& taps = data.series[j].taps;
+            const auto total = taps != nullptr ? (int) taps->size() : 0;
+            const auto first = juce::jlimit (0, total, (int) std::floor (samples.getStart()) - 1);
+            const auto last = juce::jlimit (first, total, (int) std::ceil (samples.getEnd()) + 2);
+            if (last - first <= maximumWaveformBuckets)
+            {
+                for (int i = first; i < last; ++i)
+                    line ({ xForSample (i, plotArea), frame.y ((*taps)[(size_t) i]) });
+                continue;
+            }
+            const auto preview = buildWaveformPreviewSeriesForRange (*taps, first, last, maximumWaveformBuckets);
+            const auto count = (int) preview.minimumValues.size();
             for (int i = 0; i < count; ++i)
             {
-                const auto x = xForIndex (i, count, plotArea);
-                if (data.rmsMode)
-                {
-                    const auto y = frame.y (preview.rmsValues[(size_t)i]);
-                    if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
-                }
-                else
-                {
-                    path.startNewSubPath (x, frame.y (preview.maximumValues[(size_t)i]));
-                    path.lineTo (x, frame.y (preview.minimumValues[(size_t)i]));
-                }
+                const auto x = xForSample (first + (double) i * (last - first - 1) / juce::jmax (1, count - 1), plotArea);
+                const juce::Point<float> top { x, frame.y (preview.maximumValues[(size_t) i]) },
+                                         bottom { x, frame.y (preview.minimumValues[(size_t) i]) };
+                if (dashed) addDashedSegment (path, top, bottom, visibleX);
+                else { path.startNewSubPath (top); path.lineTo (bottom); }
             }
         }
     }
@@ -1058,7 +1143,8 @@ std::shared_ptr<const AnalysisComponent::TimePlots> AnalysisComponent::buildFilt
         WaveformPlotSeries series;
         series.name = toDisplayString ((FilterPath) i); series.colour = colours[i];
         series.outputSide = i < 2 ? AnalysisOutputSide::left : AnalysisOutputSide::right;
-        series.preview = buildWaveformPreviewSeries (samples, std::min (768, (int) samples.size()));
+        series.preview = buildWaveformPreviewSeries (samples, std::min (maximumWaveformBuckets, (int) samples.size()));
+        series.taps = std::make_shared<const std::vector<float>> (std::move (samples));
         impulse.series.push_back (std::move (series));
     }
     (*plots)[1] = impulse;
@@ -1181,6 +1267,16 @@ AnalysisResult AnalysisComponent::buildFilterOnlyAnalysis (const DesignedFilterS
     return result;
 }
 
+namespace
+{
+// The design scales every BRIR to the same peak. Zero means that the factor is unknown.
+double measurementGainOf (const adaptive::Design& design)
+{
+    const auto gain = design.context != nullptr ? design.context->getMeasurementNormalisationGain() : 0.0;
+    return std::isfinite (gain) && gain > 0.0 ? gain : 0.0;
+}
+}
+
 class AnalysisComponent::AnalysisJob final : public juce::ThreadPoolJob
 {
 public:
@@ -1216,8 +1312,24 @@ public:
 
     JobStatus runJob() override
     {
-        if (stopping ("analysis-start")) return jobHasFinished;
+        if (build()) return jobHasFinished;
+        // Outdated, not shut down: the owner still has to start the latest request.
+        if (! shouldExit() && ! shutdown->requested.load (std::memory_order_acquire))
+            juce::MessageManager::callAsync ([owner = owner, shutdown = shutdown, generation = generation]
+            {
+                if (! shutdown->requested.load (std::memory_order_acquire) && owner != nullptr)
+                    owner->handleAnalysisBuildResult (generation, {}, {}, false, 0.0, {});
+            });
+        return jobHasFinished;
+    }
+
+private:
+    // Returns false when the job was stopped before it could post a result.
+    bool build()
+    {
+        if (stopping ("analysis-start")) return false;
         AnalysisResult rawResult;
+        auto measurementGain = 0.0;
         std::shared_ptr<adaptive::Design> generatedAnalysisDesign;
         auto usedSeparateAnalysisDesign = false;
 
@@ -1238,7 +1350,7 @@ public:
                     auto candidate = adaptive::createDesign (*measurement,
                                                              analysisSettings,
                                                              baseDesign->staticDesignSource);
-                    if (stopping ("analysis-design-complete")) return jobHasFinished;
+                    if (stopping ("analysis-design-complete")) return false;
                     if (candidate->isValid())
                         generatedAnalysisDesign = std::move (candidate);
                     else
@@ -1264,16 +1376,18 @@ public:
                                               staticMode,
                                               canonicalMode,
                                               AnalysisSmoothingMode::off);
-            if (stopping ("analysis-primary-complete")) return jobHasFinished;
+            if (stopping ("analysis-primary-complete")) return false;
+            measurementGain = measurementGainOf (*designForAnalysis);
             if (rawResult.plots.empty())
             {
+                measurementGain = measurementGainOf (*baseDesign);
                 rawResult = XtcAnalysis::analyse (*measurement,
                                                   *baseDesign,
                                                   filtersForAnalysis,
                                                   staticMode,
                                                   canonicalMode,
                                                   AnalysisSmoothingMode::off);
-                if (stopping ("analysis-fallback-complete")) return jobHasFinished;
+                if (stopping ("analysis-fallback-complete")) return false;
             }
 
             if (usedSeparateAnalysisDesign && filtersForAnalysis != nullptr)
@@ -1283,15 +1397,16 @@ public:
         if ((measurement == nullptr || baseDesign == nullptr || !baseDesign->isValid())
             && staticFilters != nullptr && staticFilters->isValid())
             rawResult = AnalysisComponent::buildFilterOnlyAnalysis (*staticFilters);
-        if (stopping ("analysis-raw-complete")) return jobHasFinished;
+        if (stopping ("analysis-raw-complete")) return false;
         const auto timePlots = AnalysisComponent::buildFilterTimePlots (staticFilters.get());
-        if (stopping ("analysis-before-post")) return jobHasFinished;
+        if (stopping ("analysis-before-post")) return false;
         juce::MessageManager::callAsync ([owner = owner,
                                           shutdown = shutdown,
                                           generation = generation,
                                           timePlots,
                                           generatedAnalysisDesign = std::move (generatedAnalysisDesign),
                                           rawResult = std::move (rawResult),
+                                          measurementGain,
                                           usedSeparateAnalysisDesign]() mutable
         {
             if (shutdown->requested.load (std::memory_order_acquire)) return;
@@ -1299,16 +1414,16 @@ public:
                 owner->handleAnalysisBuildResult (generation,
                                                   std::move (generatedAnalysisDesign),
                                                   std::move (rawResult),
-                                                  usedSeparateAnalysisDesign, timePlots);
+                                                  usedSeparateAnalysisDesign, measurementGain, timePlots);
         });
-        return jobHasFinished;
+        return true;
     }
 
-private:
     bool stopping (const char* stage) const
     {
         if (shutdown->checkpoint) shutdown->checkpoint (stage);
-        return shouldExit() || shutdown->requested.load (std::memory_order_acquire);
+        return shouldExit() || shutdown->requested.load (std::memory_order_acquire)
+            || shutdown->analysisGeneration.load (std::memory_order_acquire) != generation;
     }
     juce::Component::SafePointer<AnalysisComponent> owner;
     std::shared_ptr<JobShutdownState> shutdown;
@@ -1334,7 +1449,8 @@ public:
                 std::shared_ptr<const AnalysisResult> rawResultToDisplay,
                 AnalysisSmoothingMode smoothingModeToUse,
                 std::shared_ptr<const AnalysisResult> referenceToDisplay,
-                juce::String referenceProvenanceToDisplay,
+                double referenceLevelOffsetToApply,
+                bool includeDeveloperPlotsToUse,
                 std::shared_ptr<const TimePlots> timePlotsToDisplay,
                 std::shared_ptr<const TimePlots> referenceTimePlotsToDisplay)
         : juce::ThreadPoolJob ("xtc-analysis-display-build"),
@@ -1344,7 +1460,8 @@ public:
           rawResult (std::move (rawResultToDisplay)),
           smoothingMode (smoothingModeToUse),
           reference (std::move (referenceToDisplay)),
-          referenceProvenance (std::move (referenceProvenanceToDisplay)),
+          referenceLevelOffsetDb (referenceLevelOffsetToApply),
+          includeDeveloperPlots (includeDeveloperPlotsToUse),
           timePlots (std::move (timePlotsToDisplay)),
           referenceTimePlots (std::move (referenceTimePlotsToDisplay))
     {
@@ -1352,42 +1469,35 @@ public:
 
     JobStatus runJob() override
     {
-        if (stopping ("display-start")) return jobHasFinished;
+        if (build()) return jobHasFinished;
+        if (! shouldExit() && ! shutdown->requested.load (std::memory_order_acquire))
+            juce::MessageManager::callAsync ([owner = owner, shutdown = shutdown, generation = generation]
+            {
+                if (! shutdown->requested.load (std::memory_order_acquire) && owner != nullptr)
+                    owner->handleDisplayBuildResult (generation, {}, {});
+            });
+        return jobHasFinished;
+    }
+
+private:
+    // Returns false when the job was stopped before it could post a result.
+    bool build()
+    {
+        if (stopping ("display-start")) return false;
         const auto shouldStop = [this] { return stopping ("display-series"); };
         auto displayResult = rawResult != nullptr
             ? buildDisplayAnalysisResultFromRaw (*rawResult,
-                                                 smoothingMode, shouldStop)
+                                                 smoothingMode, shouldStop, includeDeveloperPlots)
             : AnalysisResult {};
-        if (stopping ("display-current-complete")) return jobHasFinished;
+        if (stopping ("display-current-complete")) return false;
         if (reference != nullptr && reference->isReady())
         {
-            auto referenceDisplay = buildDisplayAnalysisResultFromRaw (*reference, smoothingMode, shouldStop);
-            if (stopping ("display-reference-complete")) return jobHasFinished;
-            const auto equivalentTitle = [] (const juce::String& title)
-            { return title == "Maximum Coloration" ? juce::String ("Filter Gain") : title; };
-            for (auto& plot : displayResult.plots)
-            {
-                if (stopping ("display-reference-plot")) return jobHasFinished;
-                const auto referencePlot = std::find_if (referenceDisplay.plots.begin(), referenceDisplay.plots.end(),
-                    [&] (const AnalysisPlotData& candidate) { return equivalentTitle (candidate.title) == equivalentTitle (plot.title); });
-                if (referencePlot == referenceDisplay.plots.end()) continue;
-                for (auto series : referencePlot->series)
-                {
-                    if (stopping ("display-reference-series")) return jobHasFinished;
-                    // FDRP-only inverse/solver branches are not comparable to a different family.
-                    if (plot.title != referencePlot->title && series.name != "Installed FIR ||H_FIR||2") continue;
-                    series.name = "Ref: " + series.name;
-                    series.colour = series.colour.withAlpha (0.45f);
-                    plot.series.push_back (std::move (series));
-                }
-                plot.subtitle += " Reference curves use stored input and raw gain; no level alignment.";
-                plot.suggestedRangeDb = computeSuggestedRangeFromSeries (plot.series, plot.suggestedRangeDb,
-                    [] (const AnalysisSeries& series) { return series.defaultVisible; });
-                plot.suggestedRangeDb = includeGuideLinesInRange (plot.suggestedRangeDb, plot.guideLines);
-                plot.lockSuggestedRangeDb = false;
-            }
-            displayResult.status << "\nComparison reference: " << referenceProvenance
-                                 << "\nReference analysis provenance\n" << reference->status;
+            auto referenceDisplay = buildDisplayAnalysisResultFromRaw (*reference, smoothingMode, shouldStop, includeDeveloperPlots);
+            if (stopping ("display-reference-complete")) return false;
+            if (! mergeComparisonPlots (displayResult, referenceDisplay, referenceLevelOffsetDb,
+                                        [this] (const char* stage) { return stopping (stage); }))
+                return false;
+            displayResult.status << "\nReference analysis provenance\n" << reference->status;
         }
         std::shared_ptr<const TimePlots> displayedTimePlots = timePlots;
         if (timePlots != nullptr && referenceTimePlots != nullptr)
@@ -1395,17 +1505,17 @@ public:
             auto merged = std::make_shared<TimePlots> (*timePlots);
             for (size_t i = 0; i < merged->size(); ++i)
             {
-                if (stopping ("display-time-plot")) return jobHasFinished;
+                if (stopping ("display-time-plot")) return false;
                 auto& plot = (*merged)[i]; const auto& referencePlot = (*referenceTimePlots)[i];
                 if (plot.sampleCount != referencePlot.sampleCount || plot.sampleRate != referencePlot.sampleRate)
                 { plot.subtitle += " Reference has a different time axis; waveform overlay omitted."; continue; }
                 for (auto series : referencePlot.series)
-                { series.name = "Ref: " + series.name; series.colour = series.colour.withAlpha (0.4f); plot.series.push_back (std::move (series)); }
+                { series.name = "Ref: " + series.name; plot.series.push_back (std::move (series)); }
                 plot.subtitle += " Reference uses stored delay and raw gain.";
             }
             displayedTimePlots = std::move (merged);
         }
-        if (stopping ("display-before-post")) return jobHasFinished;
+        if (stopping ("display-before-post")) return false;
         juce::MessageManager::callAsync ([owner = owner,
                                           shutdown = shutdown,
                                           generation = generation,
@@ -1416,14 +1526,14 @@ public:
             if (owner != nullptr)
                 owner->handleDisplayBuildResult (generation, std::move (displayResult), displayedTimePlots);
         });
-        return jobHasFinished;
+        return true;
     }
 
-private:
     bool stopping (const char* stage) const
     {
         if (shutdown->checkpoint) shutdown->checkpoint (stage);
-        return shouldExit() || shutdown->requested.load (std::memory_order_acquire);
+        return shouldExit() || shutdown->requested.load (std::memory_order_acquire)
+            || shutdown->displayGeneration.load (std::memory_order_acquire) != generation;
     }
     juce::Component::SafePointer<AnalysisComponent> owner;
     std::shared_ptr<JobShutdownState> shutdown;
@@ -1431,7 +1541,8 @@ private:
     std::shared_ptr<const AnalysisResult> rawResult;
     AnalysisSmoothingMode smoothingMode = AnalysisSmoothingMode::off;
     std::shared_ptr<const AnalysisResult> reference;
-    juce::String referenceProvenance;
+    double referenceLevelOffsetDb = 0.0;
+    bool includeDeveloperPlots = false;
     std::shared_ptr<const TimePlots> timePlots, referenceTimePlots;
 };
 
@@ -1451,14 +1562,18 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
     addChildComponent (*effectiveImpulseCard); addChildComponent (*effectiveRmsCard);
     addAndMakeVisible (summaryEditor);
     addAndMakeVisible (detailedDiagnosticsEditor);
+    addChildComponent (busyLabel);
+    busyLabel.setComponentID ("analysis.busy");
+    busyLabel.setText (juce::String::fromUTF8 ("곡선 갱신 중…"), juce::dontSendNotification);
+    busyLabel.setFont (juce::FontOptions (16.0f));
     summaryEditor.setMultiLine (true, true);
     summaryEditor.setReadOnly (true);
     summaryEditor.setCaretVisible (false);
-    summaryEditor.setScrollbarsShown (false);
+    summaryEditor.setScrollbarsShown (true);
     detailedDiagnosticsEditor.setMultiLine (true, true);
     detailedDiagnosticsEditor.setReadOnly (true);
     detailedDiagnosticsEditor.setCaretVisible (false);
-    detailedDiagnosticsEditor.setScrollbarsShown (false);
+    detailedDiagnosticsEditor.setScrollbarsShown (true);
 
     addAndMakeVisible (canonicalLabel);
     addAndMakeVisible (canonicalSelector);
@@ -1480,8 +1595,8 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
     addAndMakeVisible (clearReferenceButton);
     ui::styleSecondaryButton (keepReferenceButton);
     ui::styleDangerButton (clearReferenceButton);
-    keepReferenceButton.setTooltip ("Keep the completed analysis, its input and raw gain for comparison. Reference is kept only for this session.");
-    clearReferenceButton.setTooltip ("Remove the retained comparison without changing the active filter.");
+    keepReferenceButton.setTooltip (juce::String::fromUTF8 ("지금 결과를 비교본으로 두고 다음 결과와 겹쳐 봅니다. 앱을 끄면 사라집니다."));
+    clearReferenceButton.setTooltip (juce::String::fromUTF8 ("비교본을 그래프에서 뺍니다. 적용된 필터는 그대로입니다."));
     keepReferenceButton.onClick = [this] { captureCurrentComparisonReference(); };
     clearReferenceButton.onClick = [this] { clearComparisonReference(); };
     keepReferenceButton.setEnabled (false);
@@ -1498,6 +1613,14 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
     analysisBrirLabel.setText (juce::String::fromUTF8("분석할 BRIR"), juce::dontSendNotification);
     analysisFdwCyclesLabel.setText (juce::String::fromUTF8("기존 주기 수"), juce::dontSendNotification);
     analysisTimeWindowLabel.setText (juce::String::fromUTF8("분석 시간 창"), juce::dontSendNotification);
+    canonicalSelector.setTitle (canonicalLabel.getText());
+    outputSelector.setTitle (outputLabel.getText());
+    smoothingSelector.setTitle (smoothingLabel.getText());
+    analysisBrirSelector.setTitle (analysisBrirLabel.getText());
+    analysisFdwCyclesSlider.setTitle (analysisFdwCyclesLabel.getText());
+    analysisTimeWindowSlider.setTitle (analysisTimeWindowLabel.getText());
+    summaryEditor.setTitle (juce::String::fromUTF8 ("분석 요약"));
+    detailedDiagnosticsEditor.setTitle (juce::String::fromUTF8 ("상세 진단"));
     for (auto* label : { &canonicalLabel, &outputLabel, &smoothingLabel, &analysisBrirLabel, &analysisFdwCyclesLabel, &analysisTimeWindowLabel })
     {
         label->setColour (juce::Label::textColourId, textColour);
@@ -1601,6 +1724,7 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
         diagnosticsExpanded = ! diagnosticsExpanded;
         refreshDetailsToggleText();
         refreshDetailedDiagnosticsText();
+        updateXtcUseTimer();
         refreshParentLayout();
         resized();
     };
@@ -1640,6 +1764,7 @@ void AnalysisComponent::shutdownAnalysisJobs (int graceMilliseconds)
     latestAnalysisGeneration.fetch_add (1);
     latestDisplayGeneration.fetch_add (1);
     cancelPendingUpdate();
+    stopTimer();
     if (! analysisPool.removeAllJobs (true, graceMilliseconds))
     {
         if (jobShutdown->checkpoint) jobShutdown->checkpoint ("shutdown-join-required");
@@ -1654,7 +1779,8 @@ int AnalysisComponent::getPreferredContentHeight (int width) const
 {
     const auto contentWidth = juce::jmax (1, width - (pageMargin * 2));
     const auto plotRows = analysis_ui::plotRowCount (width, (int) plotCards.size());
-    const auto timeHeight = displayTimePlots != nullptr ? 2 * (waveformCardHeight + sectionGap) : 0;
+    const auto timeHeight = displayTimePlots != nullptr
+        ? effectiveImpulseCard->preferredHeight (contentWidth) + effectiveRmsCard->preferredHeight (contentWidth) + 2 * sectionGap : 0;
     return pageMargin * 2 + getSummaryCardHeight (contentWidth) + sectionGap + (plotRows * (plotCardHeight + sectionGap)) + timeHeight;
 }
 
@@ -1708,6 +1834,8 @@ void AnalysisComponent::resized()
     keepReferenceButton.setBounds (referenceButtons.removeFromLeft (juce::jmin (170, referenceButtons.getWidth() / 2)));
     referenceButtons.removeFromLeft (8);
     clearReferenceButton.setBounds (referenceButtons.removeFromLeft (160));
+    referenceButtons.removeFromLeft (8);
+    busyLabel.setBounds (referenceButtons);
     summaryArea.removeFromTop (12);
 
     const auto summaryHeight = ui::calculateEditorHeight (summaryEditor.getText(),
@@ -1770,14 +1898,16 @@ void AnalysisComponent::resized()
     {
         const auto rows = analysis_ui::plotRowCount (getWidth(), (int) plotCards.size());
         auto y = summaryCard.getBottom() + sectionGap + rows * (plotCardHeight + sectionGap);
-        effectiveImpulseCard->setBounds (pageMargin, y, getWidth() - 2 * pageMargin, waveformCardHeight);
-        y += waveformCardHeight + sectionGap;
-        effectiveRmsCard->setBounds (pageMargin, y, getWidth() - 2 * pageMargin, waveformCardHeight);
+        const auto width = getWidth() - 2 * pageMargin;
+        effectiveImpulseCard->setBounds (pageMargin, y, width, effectiveImpulseCard->preferredHeight (width));
+        y += effectiveImpulseCard->getHeight() + sectionGap;
+        effectiveRmsCard->setBounds (pageMargin, y, width, effectiveRmsCard->preferredHeight (width));
     }
 }
 
 void AnalysisComponent::visibilityChanged()
 {
+    updateXtcUseTimer();
     refreshIfPending();
 }
 
@@ -1805,11 +1935,13 @@ void AnalysisComponent::setAnalysisData (std::shared_ptr<BrirData> nextMeasureme
         analysisDesignFdwCycles = 0.0;
         analysisDesignTimeWindowMs = 0.0;
     }
-    keepReferenceButton.setEnabled (false);
     refreshAnalysisConditioningControls();
     refreshEmptyState();
     ++processStateVersion;
     requestRebuild();
+    refreshBusyState();
+    refreshParentLayout();
+    resized();
 }
 
 void AnalysisComponent::setDeveloperModeEnabled (bool shouldEnable)
@@ -1817,6 +1949,7 @@ void AnalysisComponent::setDeveloperModeEnabled (bool shouldEnable)
     if (developerModeEnabled == shouldEnable)
         return;
 
+    const auto previousConditioningMode = effectiveConditioningMode();
     developerModeEnabled = shouldEnable;
     if (! developerModeEnabled)
     {
@@ -1834,9 +1967,16 @@ void AnalysisComponent::setDeveloperModeEnabled (bool shouldEnable)
     }
     refreshAnalysisConditioningControls();
     refreshDeveloperPreviewCards();
+    refreshDetailedDiagnosticsText();
     refreshParentLayout();
     resized();
     repaint();
+
+    if (previousConditioningMode != effectiveConditioningMode())
+    {
+        requestRebuild();
+        return;
+    }
 
     if (rawAnalysisResult != nullptr
         && rawAnalysisResult->isReady())
@@ -1860,12 +2000,19 @@ void AnalysisComponent::setDeveloperModeEnabled (bool shouldEnable)
 }
 
 
+BrirConditioningMode AnalysisComponent::effectiveConditioningMode() const noexcept
+{
+    // The time window controls exist in developer mode only; never apply a window the page does not show.
+    return developerModeEnabled ? analysisMeasurementConditioningMode : BrirConditioningMode::original;
+}
+
 bool AnalysisComponent::canReuseAnalysisDesign() const
 {
-    const auto sameConditioningMode = analysisDesignConditioningMode == analysisMeasurementConditioningMode;
-    const auto sameFdwCycles = analysisMeasurementConditioningMode != BrirConditioningMode::fdw
+    const auto conditioningMode = effectiveConditioningMode();
+    const auto sameConditioningMode = analysisDesignConditioningMode == conditioningMode;
+    const auto sameFdwCycles = conditioningMode != BrirConditioningMode::fdw
         || std::abs (analysisDesignFdwCycles - analysisMeasurementFdwCycles) <= 1.0e-9;
-    const auto sameTimeWindow = analysisMeasurementConditioningMode != BrirConditioningMode::timeWindow
+    const auto sameTimeWindow = conditioningMode != BrirConditioningMode::timeWindow
         || std::abs (analysisDesignTimeWindowMs - analysisMeasurementTimeWindowMs) <= 1.0e-9;
 
     return analysisDesign != nullptr
@@ -1887,7 +2034,6 @@ void AnalysisComponent::forceRefresh()
     analysisDesignTimeWindowMs = 0.0;
     rawAnalysisResult.reset();
     rawTimePlots.reset();
-    keepReferenceButton.setEnabled (false);
     clearDisplayCaches();
     rebuildPendingWhileHidden = false;
     ++processStateVersion;
@@ -1960,9 +2106,8 @@ void AnalysisComponent::requestRebuild()
     rebuildPendingWhileHidden = false;
     if (analysisJobInFlight)
     {
-        // Analysis inputs are immutable snapshots, so do not interrupt a
-        // running computation. Its result is discarded and the latest state
-        // is coalesced into one follow-up job.
+        // The running job polls its generation, stops early and reports back.
+        // The latest state is coalesced into one follow-up job.
         latestAnalysisGeneration.fetch_add (1);
         latestDisplayGeneration.fetch_add (1);
         analysisRebuildPending = true;
@@ -1987,7 +2132,8 @@ void AnalysisComponent::clearDisplayCaches()
 
 std::vector<double> applyDisplaySmoothing (const juce::String& plotTitle,
                                            const AnalysisSeries& rawSeries,
-                                           AnalysisSmoothingMode smoothingMode)
+                                           AnalysisSmoothingMode smoothingMode,
+                                           const std::function<bool()>& shouldStop)
 {
     const auto& rawValues = rawValuesForSeries (rawSeries);
     if (plotTitle == "Maximum Coloration" || plotTitle == "Filter Gain" || plotTitle == "Generator Regularization"
@@ -1999,7 +2145,7 @@ std::vector<double> applyDisplaySmoothing (const juce::String& plotTitle,
         return rawValues;
     }
 
-    return smoothSeries (rawSeries.frequenciesHz, rawValues, smoothingMode);
+    return smoothSeries (rawSeries.frequenciesHz, rawValues, smoothingMode, shouldStop);
 }
 
 AnalysisPlotData buildDisplayPlotFromRaw (const AnalysisPlotData& rawPlot,
@@ -2011,17 +2157,13 @@ AnalysisPlotData buildDisplayPlotFromRaw (const AnalysisPlotData& rawPlot,
     for (auto& series : plot.series)
     {
         if (shouldStop && shouldStop()) return {};
-        series.valuesDb = applyDisplaySmoothing (plot.title, series, smoothingMode);
+        series.valuesDb = applyDisplaySmoothing (plot.title, series, smoothingMode, shouldStop);
+        if (series.valuesDb.empty() && ! rawValuesForSeries (series).empty()) return {};
     }
 
     alignSpeakerRowEnvelopeForDisplay (plot);
 
-    if (plot.title == "Original response")
-    {
-        plot.suggestedRangeDb = computeSuggestedRangeFromSeries (plot.series, plot.suggestedRangeDb);
-        plot.lockSuggestedRangeDb = true;
-    }
-    else if (plot.title == "Maximum Coloration" || plot.title == "Filter Gain" || plot.title == "Generator Regularization"
+    if (plot.title == "Maximum Coloration" || plot.title == "Filter Gain" || plot.title == "Generator Regularization"
              || plot.title == "Speaker Row Diagnostics")
     {
         plot.suggestedRangeDb = computeSuggestedRangeFromSeries (plot.series,
@@ -2038,9 +2180,24 @@ AnalysisPlotData buildDisplayPlotFromRaw (const AnalysisPlotData& rawPlot,
     return plot;
 }
 
+// Original and estimate are compared by eye, so both always start on one axis.
+void shareResponseRanges (AnalysisResult& result)
+{
+    AnalysisPlotData* original = nullptr;
+    AnalysisPlotData* estimate = nullptr;
+    for (auto& plot : result.plots)
+    {
+        if (plot.title == "Original response") original = &plot;
+        if (plot.title == "Estimate response") estimate = &plot;
+    }
+    if (original != nullptr && estimate != nullptr)
+        XtcAnalysis::shareResponseRange (*original, *estimate);
+}
+
 AnalysisResult buildDisplayAnalysisResultFromRaw (const AnalysisResult& rawResult,
                                                   AnalysisSmoothingMode smoothingMode,
-                                                  const std::function<bool()>& shouldStop)
+                                                  const std::function<bool()>& shouldStop,
+                                                  bool includeDeveloperPlots)
 {
     AnalysisResult displayResult;
     displayResult.status = rawResult.status;
@@ -2049,36 +2206,50 @@ AnalysisResult buildDisplayAnalysisResultFromRaw (const AnalysisResult& rawResul
     for (const auto& rawPlot : rawResult.plots)
     {
         if (shouldStop && shouldStop()) return {};
+        if (! includeDeveloperPlots && ! isNormalAnalysisPlotTitle (rawPlot.title)) continue;
         displayResult.plots.push_back (buildDisplayPlotFromRaw (rawPlot, smoothingMode, shouldStop));
     }
 
-    juce::Range<double> originalResponseRange;
-    auto haveOriginalResponseRange = false;
-
-    for (const auto& plot : displayResult.plots)
-    {
-        if (plot.title == "Original response")
-        {
-            originalResponseRange = plot.suggestedRangeDb;
-            haveOriginalResponseRange = true;
-            break;
-        }
-    }
-
-    if (haveOriginalResponseRange)
-    {
-        for (auto& plot : displayResult.plots)
-        {
-            if (plot.title == "Estimate response")
-            {
-                plot.suggestedRangeDb = originalResponseRange;
-                plot.lockSuggestedRangeDb = true;
-                break;
-            }
-        }
-    }
-
+    if (shouldStop && shouldStop()) return {};
+    shareResponseRanges (displayResult);
     return displayResult;
+}
+
+bool mergeComparisonPlots (AnalysisResult& display, const AnalysisResult& reference,
+                           double referenceLevelOffsetDb, const StopAtStage& stopAt)
+{
+    const auto levelKnown = std::isfinite (referenceLevelOffsetDb);
+    const auto equivalentTitle = [] (const juce::String& title)
+    { return title == "Maximum Coloration" ? juce::String ("Filter Gain") : title; };
+    for (auto& plot : display.plots)
+    {
+        if (stopAt && stopAt ("display-reference-plot")) return false;
+        const auto referencePlot = std::find_if (reference.plots.begin(), reference.plots.end(),
+            [&] (const AnalysisPlotData& candidate) { return equivalentTitle (candidate.title) == equivalentTitle (plot.title); });
+        if (referencePlot == reference.plots.end()) continue;
+        // The other plots show ratios, shapes or filter gain and do not depend on the input level.
+        const auto isResponse = plot.title == "Original response" || plot.title == "Estimate response";
+        for (auto series : referencePlot->series)
+        {
+            if (stopAt && stopAt ("display-reference-series")) return false;
+            // FDRP-only inverse/solver branches are not comparable to a different family.
+            if (plot.title != referencePlot->title && series.name != "Installed FIR ||H_FIR||2") continue;
+            series.name = "Ref: " + series.name;
+            if (isResponse && levelKnown)
+                for (auto* values : { &series.valuesDb, &series.rawValuesDb })
+                    for (auto& value : *values) value += referenceLevelOffsetDb;
+            plot.series.push_back (std::move (series));
+        }
+        plot.subtitle += ! isResponse ? " Reference curves are drawn without level alignment."
+            : levelKnown ? " Reference curves include the recorded input level difference."
+                         : " Each BRIR is scaled to the same peak; input level differences are not shown.";
+        plot.suggestedRangeDb = computeSuggestedRangeFromSeries (plot.series, plot.suggestedRangeDb,
+            [] (const AnalysisSeries& series) { return series.defaultVisible; });
+        plot.suggestedRangeDb = includeGuideLinesInRange (plot.suggestedRangeDb, plot.guideLines);
+        plot.lockSuggestedRangeDb = false;
+    }
+    shareResponseRanges (display);
+    return true;
 }
 
 void AnalysisComponent::syncPlotCards (std::vector<AnalysisPlotData> orderedPlots)
@@ -2192,7 +2363,7 @@ void AnalysisComponent::startDisplayBuildFromRawCache()
         return;
 
     const auto displayGeneration = latestDisplayGeneration.fetch_add (1) + 1;
-    analysisJobInFlight = true;
+    setJobInFlight (true);
     analysisRebuildPending = false;
     analysisPool.addJob (new DisplayJob (juce::Component::SafePointer<AnalysisComponent> (this),
                                          jobShutdown,
@@ -2200,7 +2371,8 @@ void AnalysisComponent::startDisplayBuildFromRawCache()
                                          rawAnalysisResult,
                                          smoothingMode,
                                          comparisonReference,
-                                         comparisonProvenance,
+                                         comparisonLevelOffsetDb(),
+                                         developerModeEnabled,
                                          rawTimePlots,
                                          comparisonTimePlots),
                          true);
@@ -2211,7 +2383,7 @@ void AnalysisComponent::handleDisplayBuildResult (uint64_t generation, AnalysisR
 {
     if (generation != latestDisplayGeneration.load())
     {
-        analysisJobInFlight = false;
+        setJobInFlight (false);
         if (isShowing() && analysisRebuildPending)
         {
             analysisRebuildPending = false;
@@ -2233,7 +2405,7 @@ void AnalysisComponent::handleDisplayBuildResult (uint64_t generation, AnalysisR
         return;
     }
 
-    analysisJobInFlight = false;
+    setJobInFlight (false);
     analysisRebuildPending = false;
     analysisResult = std::move (nextAnalysisResult);
     displayTimePlots = std::move (timePlots);
@@ -2249,8 +2421,6 @@ void AnalysisComponent::handleDisplayBuildResult (uint64_t generation, AnalysisR
 
 void AnalysisComponent::installDisplayResultToUi()
 {
-    keepReferenceButton.setEnabled (rawAnalysisResult != nullptr && rawAnalysisResult->isReady()
-                                   && rawAnalysisGeneration == latestAnalysisGeneration.load());
     clearReferenceButton.setEnabled (comparisonReference != nullptr);
     refreshSummaryText();
     refreshDetailedDiagnosticsText();
@@ -2270,14 +2440,15 @@ bool AnalysisComponent::needsSeparateAnalysisDesign() const
     if (design == nullptr)
         return false;
 
-    if (analysisMeasurementConditioningMode != design->settings.designConditioningMode)
+    const auto conditioningMode = effectiveConditioningMode();
+    if (conditioningMode != design->settings.designConditioningMode)
         return true;
 
-    if (analysisMeasurementConditioningMode == BrirConditioningMode::fdw
+    if (conditioningMode == BrirConditioningMode::fdw
         && std::abs (analysisMeasurementFdwCycles - design->settings.designFdwCycles) > 1.0e-9)
         return true;
 
-    if (analysisMeasurementConditioningMode == BrirConditioningMode::timeWindow
+    if (conditioningMode == BrirConditioningMode::timeWindow
         && std::abs (analysisMeasurementTimeWindowMs - design->settings.designTimeWindowMs) > 1.0e-9)
         return true;
 
@@ -2294,10 +2465,10 @@ void AnalysisComponent::rebuildPlots()
     {
         analysisResult = {};
         rawAnalysisResult.reset(); rawTimePlots.reset(); displayTimePlots.reset();
-        keepReferenceButton.setEnabled (false);
         analysisDesign.reset();
         clearDisplayCaches();
         clearPlotCards();
+        refreshBusyState();
         ui::setStyledEditorText (summaryEditor,
                                  juce::String::fromUTF8("분석할 XTC 결과가 없습니다."),
                                  juce::FontOptions (16.0f));
@@ -2335,7 +2506,7 @@ void AnalysisComponent::startAnalysisBuild()
     constexpr auto staticMode = AnalysisStaticMode::publicStatic;
     latestDisplayGeneration.fetch_add (1);
     const auto generation = latestAnalysisGeneration.fetch_add (1) + 1;
-    analysisJobInFlight = true;
+    setJobInFlight (true);
     analysisRebuildPending = false;
 
     analysisPool.addJob (new AnalysisJob (juce::Component::SafePointer<AnalysisComponent> (this),
@@ -2347,7 +2518,7 @@ void AnalysisComponent::startAnalysisBuild()
                                           staticFilters,
                                           staticMode,
                                           canonicalMode,
-                                          analysisMeasurementConditioningMode,
+                                          effectiveConditioningMode(),
                                           analysisMeasurementFdwCycles,
                                           analysisMeasurementTimeWindowMs,
                                           requiresSeparateAnalysisDesign),
@@ -2358,11 +2529,12 @@ void AnalysisComponent::handleAnalysisBuildResult (uint64_t generation,
                                                     std::shared_ptr<adaptive::Design> generatedAnalysisDesign,
                                                     AnalysisResult nextRawAnalysisResult,
                                                     bool usedSeparateAnalysisDesign,
+                                                    double measurementGain,
                                                     std::shared_ptr<const TimePlots> timePlots)
 {
     if (generation != latestAnalysisGeneration.load())
     {
-        analysisJobInFlight = false;
+        setJobInFlight (false);
         if (isShowing() && analysisRebuildPending)
         {
             analysisRebuildPending = false;
@@ -2375,14 +2547,14 @@ void AnalysisComponent::handleAnalysisBuildResult (uint64_t generation,
         return;
     }
 
-    analysisJobInFlight = false;
+    setJobInFlight (false);
     analysisRebuildPending = false;
     if (usedSeparateAnalysisDesign && generatedAnalysisDesign != nullptr && generatedAnalysisDesign->isValid())
     {
         analysisDesign = std::move (generatedAnalysisDesign);
         analysisDesignMeasurementSource = measurement.get();
         analysisDesignBaseSource = design.get();
-        analysisDesignConditioningMode = analysisMeasurementConditioningMode;
+        analysisDesignConditioningMode = effectiveConditioningMode();
         analysisDesignFdwCycles = analysisMeasurementFdwCycles;
         analysisDesignTimeWindowMs = analysisMeasurementTimeWindowMs;
     }
@@ -2405,6 +2577,7 @@ void AnalysisComponent::handleAnalysisBuildResult (uint64_t generation,
     rawAnalysisResult = std::make_shared<const AnalysisResult> (
         std::move (nextRawAnalysisResult));
     rawAnalysisGeneration = generation;
+    rawMeasurementGain = measurementGain;
     rawTimePlots = std::move (timePlots);
     clearDisplayCaches();
 
@@ -2414,7 +2587,55 @@ void AnalysisComponent::handleAnalysisBuildResult (uint64_t generation,
         return;
     }
 
+    if (! rawAnalysisResult->isReady())
+    {
+        installEmptyResult();
+        return;
+    }
+
     startDisplayBuildFromRawCache();
+}
+
+void AnalysisComponent::installEmptyResult()
+{
+    analysisResult = *rawAnalysisResult;
+    displayTimePlots.reset();
+    clearPlotCards();
+    refreshBusyState();
+    ui::setStyledEditorText (summaryEditor,
+                             staticFilters != nullptr && staticFilters->isValid()
+                                 ? juce::String::fromUTF8 ("이 결과로는 곡선을 그릴 수 없습니다. 스피커 XTC에서 필터를 다시 생성하세요.")
+                                 : juce::String::fromUTF8 ("XTC 필터가 없어 곡선을 그릴 수 없습니다. 스피커 XTC에서 필터를 생성하세요."),
+                             juce::FontOptions (16.0f));
+    refreshDetailedDiagnosticsText();
+    refreshDeveloperPreviewCards();
+    refreshParentLayout();
+    resized();
+    repaint();
+}
+
+void AnalysisComponent::setJobInFlight (bool inFlight)
+{
+    analysisJobInFlight = inFlight;
+    refreshBusyState();
+}
+
+void AnalysisComponent::refreshBusyState()
+{
+    keepReferenceButton.setEnabled (! analysisJobInFlight && rawAnalysisResult != nullptr && rawAnalysisResult->isReady()
+                                    && rawAnalysisGeneration == latestAnalysisGeneration.load());
+    const auto showsCurves = ! plotCards.empty() || displayTimePlots != nullptr;
+    busyLabel.setVisible (analysisJobInFlight && showsCurves && hasAnalysisSource());
+    if (analysisJobInFlight && ! showsCurves && hasAnalysisSource())
+        ui::setStyledEditorText (summaryEditor, juce::String::fromUTF8 ("분석 중입니다. 끝나면 곡선이 여기에 나타납니다."),
+                                 juce::FontOptions (16.0f));
+}
+
+double AnalysisComponent::comparisonLevelOffsetDb() const
+{
+    if (rawMeasurementGain <= 0.0 || comparisonMeasurementGain <= 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
+    return 20.0 * std::log10 (rawMeasurementGain / comparisonMeasurementGain);
 }
 
 bool AnalysisComponent::captureCurrentComparisonReference()
@@ -2425,11 +2646,15 @@ bool AnalysisComponent::captureCurrentComparisonReference()
     comparisonReference = rawAnalysisResult;
     comparisonTimePlots = rawTimePlots;
     comparisonMeasurement = measurement;
-    comparisonProvenance = (staticFilters != nullptr ? juce::String (generation::name (staticFilters->effectiveGenerator)) : juce::String ("Unknown generator"))
-        + " / " + juce::Time::getCurrentTime().toString (true, true)
-        + " / " + (measurement != nullptr ? measurement->describe() : juce::String ("exact FIR; BRIR unavailable"))
-        + " / plot window " + (analysisMeasurementConditioningMode == BrirConditioningMode::timeWindow
-            ? juce::String (analysisMeasurementTimeWindowMs, 1) + " ms" : juce::String ("original"));
+    comparisonMeasurementGain = rawMeasurementGain;
+    const auto separator = juce::String::fromUTF8 (" · ");
+    const auto source = measurement == nullptr ? juce::String::fromUTF8 ("BRIR 없음")
+        : measurement->getSourceFile() != juce::File() ? measurement->getSourceFile().getFileName()
+                                                       : juce::String (measurement->getNumSamples()) + juce::String::fromUTF8 (" 샘플 BRIR");
+    comparisonProvenance = (staticFilters != nullptr ? juce::String (generation::name (staticFilters->effectiveGenerator)) : juce::String::fromUTF8 ("알 수 없는 생성기"))
+        + separator + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M") + separator + source;
+    if (effectiveConditioningMode() == BrirConditioningMode::timeWindow)
+        comparisonProvenance << separator << juce::String::fromUTF8 ("분석 시간 창 ") << juce::String (analysisMeasurementTimeWindowMs, 1) << " ms";
     clearReferenceButton.setEnabled (true);
     requestComparisonDisplay();
     return true;
@@ -2472,15 +2697,24 @@ void AnalysisComponent::refreshSummaryText()
     {
         summary = juce::String (generation::name (staticFilters->effectiveGenerator))
             + juce::String::fromUTF8(" · 적용된 FIR 평가. Gamma 상한이나 평탄한 필터 포락선 제약은 없습니다.");
-        for (const auto& line : juce::StringArray::fromLines (rawAnalysisResult != nullptr ? rawAnalysisResult->status : analysisResult.status))
-            if (line.startsWith ("Installed FIR maximum gain:")) { summary << "\n" << line; break; }
+        const auto maximumDb = rawAnalysisResult != nullptr ? installedFirMaximumDb (*rawAnalysisResult) : std::nullopt;
+        if (maximumDb)
+            summary << juce::String::fromUTF8 ("\n적용된 FIR 최대 게인: ") << juce::String (*maximumDb, 2)
+                    << juce::String::fromUTF8 (" dB (평활화 없음, 20 Hz ~ 20 kHz)");
     }
     if (!havePlant) summary << juce::String::fromUTF8("\nBRIR이 없어 귀 응답과 누화를 추정할 수 없습니다.");
     if (comparisonReference != nullptr)
         summary << juce::String::fromUTF8("\n비교 기준: ") << comparisonProvenance
                 << (comparisonMeasurement == nullptr && measurement == nullptr ? juce::String::fromUTF8(" [필터만 비교 · 음향 입력 없음]")
                     : comparisonMeasurement.get() == measurement.get() ? juce::String::fromUTF8(" [같은 입력]") : juce::String::fromUTF8(" [다른 입력 · 입력 변화가 비교에 포함됨]"));
+    if (const auto offset = comparisonLevelOffsetDb(); comparisonReference != nullptr && std::abs (offset) >= 0.05)
+        summary << juce::String::fromUTF8 ("\n비교본 BRIR의 녹음 레벨이 지금보다 ") << juce::String (std::abs (offset), 1)
+                << (offset > 0.0 ? juce::String::fromUTF8 (" dB 높습니다.") : juce::String::fromUTF8 (" dB 낮습니다."))
+                << juce::String::fromUTF8 (" 원본·예상 응답 곡선에 반영했습니다.");
+    else if (comparisonReference != nullptr && havePlant && comparisonMeasurement != nullptr && ! std::isfinite (offset))
+        summary << juce::String::fromUTF8 ("\nBRIR 녹음 레벨을 알 수 없어 레벨 차이는 표시하지 않습니다.");
     ui::setStyledEditorText (summaryEditor, summary, juce::FontOptions (16.0f));
+    summaryEditor.moveCaretToTop (false);
 }
 
 void AnalysisComponent::refreshDetailedDiagnosticsText()
@@ -2488,17 +2722,64 @@ void AnalysisComponent::refreshDetailedDiagnosticsText()
     juce::String details;
     details << juce::String::fromUTF8("측정: ") << (measurement != nullptr ? juce::String::fromUTF8("불러옴") : juce::String::fromUTF8("불러오지 않음")) << "\n";
     details << juce::String::fromUTF8("설계: ") << (design != nullptr && design->isValid() ? juce::String::fromUTF8("준비됨") : juce::String::fromUTF8("준비 안 됨")) << "\n";
-    details << juce::String::fromUTF8("XTC 우회: ") << (audioEngine.isXtcBypassed() ? juce::String::fromUTF8("켬") : juce::String::fromUTF8("끔")) << "\n";
+    displayedXtcUse = xtcUseText();
+    details << "XTC: " << displayedXtcUse << "\n";
     details << juce::String::fromUTF8("고정 필터: ")
             << (staticFilters != nullptr && staticFilters->isValid() ? juce::String::fromUTF8("준비됨") : juce::String::fromUTF8("사용 안 함"))
             << "\n";
-    if (analysisResult.status.isNotEmpty())
-        details << juce::String::fromUTF8("\n상세 분석 요약\n") << analysisResult.status;
+    if (staticFilters != nullptr && staticFilters->isValid())
+    {
+        const auto samples = [rate = staticFilters->sampleRate] (int count, const char* unit)
+        { return juce::String (count) + juce::String::fromUTF8 (unit) + " (" + juce::String (1000.0 * count / rate, 1) + " ms)"; };
+        details << juce::String::fromUTF8 ("생성 방식: ") << generation::name (staticFilters->effectiveGenerator) << "\n"
+                << juce::String::fromUTF8 ("필터 길이: ") << samples (staticFilters->filterLength, " 탭") << "\n"
+                << juce::String::fromUTF8 ("필터에 포함된 지연: ") << samples (staticFilters->designDelaySamples, " 샘플") << "\n";
+        if (rawAnalysisResult != nullptr)
+            if (const auto maximumDb = installedFirMaximumDb (*rawAnalysisResult))
+                details << juce::String::fromUTF8 ("최대 게인: ") << juce::String (*maximumDb, 2) << " dB\n";
+        if (rawAnalysisResult != nullptr)
+            if (const auto range = regularisationRangeDb (*rawAnalysisResult))
+                details << juce::String::fromUTF8 ("정규화 벌점: ") << juce::String (range->getStart(), 1) << " ~ "
+                        << juce::String (range->getEnd(), 1) << " dB\n";
+    }
+    if (developerModeEnabled && analysisResult.status.isNotEmpty())
+        details << juce::String::fromUTF8 ("\n개발자용 원본 기록\n") << analysisResult.status;
 
     ui::setStyledEditorText (detailedDiagnosticsEditor,
-                             details,
+                             details.trimEnd(),
                              juce::FontOptions (16.0f));
+    detailedDiagnosticsEditor.moveCaretToTop (false);
 }
+
+juce::String AnalysisComponent::xtcUseText() const
+{
+    const auto active = juce::String::fromUTF8 ("사용 중");
+    const auto accepted = audioEngine.getAcceptedSpatialState();
+    if (accepted.graph != nullptr && accepted.spatialEnabled
+        && accepted.graph->design().configuration.rendererMode != spatial::RendererMode::legacy)
+    {
+        // A scene compiles the speaker XTC itself and holds the old static path in bypass.
+        const auto& design = accepted.graph->design();
+        const auto holdsFilter = design.physicalXtc != nullptr || design.trackedStereo != nullptr || design.physicalXtcHash.isNotEmpty();
+        return spatial::rendererUsesXtc (design.configuration) && holdsFilter ? active
+            : juce::String::fromUTF8 ("사용 안 함 (지금 듣는 방식에는 스피커 XTC가 없음)");
+    }
+    return audioEngine.hasActiveFilters() && ! audioEngine.isXtcBypassed() ? active : juce::String::fromUTF8 ("사용 안 함");
+}
+
+void AnalysisComponent::updateXtcUseTimer()
+{
+    if (diagnosticsExpanded && isShowing()) startTimer (500);
+    else stopTimer();
+}
+
+void AnalysisComponent::timerCallback()
+{
+    // Rewrite only on a change, so that a selection or scroll position survives.
+    if (! isShowing()) stopTimer();
+    else if (xtcUseText() != displayedXtcUse) refreshDetailedDiagnosticsText();
+}
+
 void AnalysisComponent::refreshDetailsToggleText()
 {
     diagnosticsToggleButton.setButtonText (diagnosticsExpanded ? juce::String::fromUTF8("상세 진단 접기")
@@ -2548,6 +2829,7 @@ void AnalysisComponent::applyOutputSelectionToPlots()
     if (effectiveImpulseCard != nullptr) effectiveImpulseCard->setOutputSelection (outputSelection);
     if (effectiveRmsCard != nullptr) effectiveRmsCard->setOutputSelection (outputSelection);
 
+    refreshParentLayout();
     resized();
     repaint();
 }
@@ -2581,7 +2863,7 @@ void AnalysisComponent::refreshEmptyState()
     refreshAnalysisConditioningControls();
     if(!haveSource)
     {
-        detailedDiagnosticsEditor.setVisible(false);
+        detailedDiagnosticsEditor.setVisible(false);busyLabel.setVisible(false);
         for(auto& card:plotCards)card->setVisible(false);
         if(effectiveImpulseCard)effectiveImpulseCard->setVisible(false);if(effectiveRmsCard)effectiveRmsCard->setVisible(false);
         ui::setStyledEditorText(summaryEditor,juce::String::fromUTF8("분석할 XTC 결과가 없습니다."),juce::FontOptions(16.f));

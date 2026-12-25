@@ -4,6 +4,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace xtc
@@ -53,6 +54,13 @@ private:
     std::array<std::vector<float>, 4> channels;
     int validatedDesignAdvanceSamples = -1;
 };
+
+// JUCE can zero-fill short reads even when the advertised WAV frame count is intact.
+bool hasCompleteMeasurementPayload (const juce::File&);
+
+// Shared BRIR and microphone export. Publish only after exact float32 readback.
+bool saveMeasurementWav (const juce::File&, double sampleRate,
+                         std::span<const std::vector<float>> channels, juce::String& error);
 
 // Bounded provenance for exact float32 Project staging; contains per-path hashes
 // and is revalidated on import. Empty when no acquisition reference was accepted.

@@ -52,15 +52,15 @@ juce::String buildConvolutionStatusText (const RoutingState& state, ChannelLayer
     if ((convolution->mode == InputConvolutionMode::customFile
          || convolution->mode == InputConvolutionMode::matrixFile)
         && convolution->filePath.isEmpty())
-        return "FIR file missing";
+        return juce::String::fromUTF8 ("FIR 파일 없음");
 
     if (convolution->mode == InputConvolutionMode::customFile && convolution->filePath.isNotEmpty())
         return convolution->sourceChannelIndex >= 0
-            ? "Shared FIR ch " + juce::String (convolution->sourceChannelIndex + 1)
-            : "Custom FIR";
+            ? juce::String::fromUTF8 ("다채널 FIR의 ") + juce::String (convolution->sourceChannelIndex + 1) + juce::String::fromUTF8 ("번")
+            : juce::String::fromUTF8 ("직접 지정한 FIR");
 
     if (convolution->mode == InputConvolutionMode::matrixFile && convolution->filePath.isNotEmpty())
-        return "From Matrix";
+        return juce::String::fromUTF8 ("행렬 FIR");
 
     if (layer == ChannelLayer::inputSource)
     {
@@ -73,7 +73,7 @@ juce::String buildConvolutionStatusText (const RoutingState& state, ChannelLayer
         return "Input " + juce::String (channelIndex + 1);
     }
 
-    return "No channel FIR";
+    return juce::String::fromUTF8 ("개별 FIR 없음");
 }
 
 void assignCustomConvolutionFile (RoutingState& state,
@@ -111,7 +111,7 @@ bool assignMultichannelConvolutionFileToOutputs (RoutingState& state,
 {
     if (outputIndices.empty() || ! sourceFile.existsAsFile())
     {
-        error = "Select at least one Hardware Output and a valid FIR file.";
+        error = juce::String::fromUTF8 ("물리 출력을 하나 이상 고르고 있는 FIR 파일을 선택하세요.");
         return false;
     }
 
@@ -121,12 +121,12 @@ bool assignMultichannelConvolutionFileToOutputs (RoutingState& state,
     {
         if (! juce::isPositiveAndBelow (output, (int) state.outputChannels.size()))
         {
-            error = "The selected Hardware Output is no longer active.";
+            error = juce::String::fromUTF8 ("선택한 물리 출력이 더는 켜져 있지 않습니다. 출력을 다시 고르세요.");
             return false;
         }
         if (std::find (uniqueOutputs.begin(), uniqueOutputs.end(), output) != uniqueOutputs.end())
         {
-            error = "A Hardware Output was selected more than once.";
+            error = juce::String::fromUTF8 ("같은 물리 출력을 두 번 골랐습니다. 출력을 다시 고르세요.");
             return false;
         }
         uniqueOutputs.push_back (output);
@@ -135,21 +135,21 @@ bool assignMultichannelConvolutionFileToOutputs (RoutingState& state,
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (sourceFile));
     if (reader == nullptr || reader->lengthInSamples <= 0)
     {
-        error = "The selected file is not a readable FIR audio file.";
+        error = juce::String::fromUTF8 ("선택한 파일을 FIR로 읽을 수 없습니다. WAV 또는 AIFF 파일을 고르세요.");
         return false;
     }
     if ((int) reader->numChannels != (int) uniqueOutputs.size())
     {
-        error = "The FIR file has " + juce::String ((int) reader->numChannels)
-              + " channel(s), but " + juce::String ((int) uniqueOutputs.size())
-              + " Hardware Output(s) are selected.";
+        error = juce::String::fromUTF8 ("FIR 파일의 채널 수(") + juce::String ((int) reader->numChannels)
+              + juce::String::fromUTF8 ("개)와 고른 물리 출력 수(") + juce::String ((int) uniqueOutputs.size())
+              + juce::String::fromUTF8 ("개)가 다릅니다. 같은 수로 맞추세요.");
         return false;
     }
     if (! std::isfinite (expectedSampleRate) || expectedSampleRate <= 0.0
         || std::abs (reader->sampleRate - expectedSampleRate) > 0.5)
     {
-        error = "The FIR sample rate must match the active output sample rate ("
-              + juce::String (expectedSampleRate, 0) + " Hz).";
+        error = juce::String::fromUTF8 ("FIR의 샘플레이트가 출력과 다릅니다. ") + juce::String (expectedSampleRate, 0)
+              + juce::String::fromUTF8 (" Hz FIR를 고르세요.");
         return false;
     }
 

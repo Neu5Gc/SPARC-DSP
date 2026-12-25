@@ -63,6 +63,11 @@ struct BusMatrixEdit
     juce::String firOwner;
 };
 
+// What a secondary click on a cell offers, in menu order.
+std::vector<BusMatrixEditKind> busMatrixCellActions (const BusMatrixCellSnapshot&);
+// Accepts -60 to +12 dB. Returns the linear gain of the path.
+bool parseBusMatrixGainDb (const juce::String& text, double& gain);
+
 // RoutingComponent can place this editor in Mix and translate onEdit into its
 // graph configuration. Neither file selection nor graph installation runs here.
 class BusMatrixComponent final : public juce::Component, private juce::Timer
@@ -72,6 +77,9 @@ public:
     ~BusMatrixComponent() override;
 
     void setStages (std::array<BusMatrixStageSnapshot, 3>);
+    // Another project or output was loaded. A path that was disconnected before
+    // must not pass its volume on to the same place in the new matrix.
+    static void forgetDisconnectedGains() noexcept { ++gainGeneration; }
     void setStage (int);
     int getStage() const noexcept { return selectedStage; }
     int getPreferredHeight (int width) const noexcept;
@@ -114,9 +122,14 @@ private:
     BusMatrixViewSnapshot& viewFor (BusMatrixSide) noexcept;
     void selectCell (BusMatrixSide, int source, int destination, bool toggle);
     void toggleSelectedConnection();
+    void clearRememberedGains();
+    void showCellMenu();
+    void askForGain (BusMatrixEdit);
     void refreshViews();
     void selectDefaultCell();
 
+    inline static std::uint64_t gainGeneration = 0; // message thread
+    std::uint64_t rememberedGeneration = 0;
     std::array<BusMatrixStageSnapshot, 3> stages;
     std::array<juce::TextButton, 3> stageButtons;
     std::unique_ptr<MatrixView> directView;

@@ -1,6 +1,7 @@
 #include "HeadTrackingMonitorComponent.h"
 
 #include "UiTheme.h"
+#include "HeadTracking/TrackingMessageText.h"
 #include "HeadTracking/TrackingPositionEstimate.h"
 
 #include <array>
@@ -12,38 +13,8 @@ namespace xtc
 {
 namespace
 {
-// Translate controlled display text without changing backend values.
-juce::String trackingDisplayText (const juce::String& value)
-{
-    if (value == "Disabled") return juce::String::fromUTF8("사용 안 함");
-    if (value == "Tracking") return juce::String::fromUTF8("추적 중");
-    if (value == "Tracking (recentered)") return juce::String::fromUTF8("추적 중 · 기준 설정됨");
-    if (value == "Changing tracking input; waiting for the new session.") return juce::String::fromUTF8("추적 입력 변경 중 · 새 연결을 기다립니다.");
-    if (value == "Managed webcam helper or loopback receiver is not running.") return juce::String::fromUTF8("웹캠 추적 도우미 또는 로컬 수신기가 실행 중이 아닙니다.");
-    if (value == "OpenTrack receiver is not listening.") return juce::String::fromUTF8("OpenTrack 수신기가 대기 중이 아닙니다.");
-    if (value == "Waiting for a face pose from the built-in webcam") return juce::String::fromUTF8("내장 웹캠의 얼굴 자세를 기다리는 중");
-    if (value == "Waiting for OpenTrack pose data") return juce::String::fromUTF8("OpenTrack 자세 입력을 기다리는 중");
-    if (value == "Pose data is stale") return juce::String::fromUTF8("자세 입력이 오래되었습니다");
-    if (value == "Pose timing or values are invalid") return juce::String::fromUTF8("자세 시간 또는 값이 유효하지 않습니다");
-    if (value == "Fresh tracking and Recenter are required.") return juce::String::fromUTF8("최신 추적 입력과 중앙 맞추기가 필요합니다.");
-    if (value == "OpenTrack coordinates in cm; axes follow the sender.") return juce::String::fromUTF8("OpenTrack 좌표 단위는 cm이며 축은 송신기 기준입니다.");
-    if (value == "No camera position reference. Recenter with the webcam active.") return juce::String::fromUTF8("카메라 위치 기준이 없습니다. 웹캠이 켜진 상태에서 중앙을 맞추세요.");
-    if (value == "Invalid camera orientation.") return juce::String::fromUTF8("카메라 방향이 유효하지 않습니다.");
-    if (value == "Estimated face width is outside 5..35 cm.") return juce::String::fromUTF8("추정 얼굴 너비가 5~35 cm 범위를 벗어났습니다.");
-    if (value == "Invalid camera position.") return juce::String::fromUTF8("카메라 위치가 유효하지 않습니다.");
-    if (value == "Camera depth branch changed. Recenter after tracking stabilises.") return juce::String::fromUTF8("카메라 깊이 추정이 바뀌었습니다. 추적이 안정되면 중앙을 다시 맞추세요.");
-    if (value == "Nose-to-head-centre offset is outside 0..20 cm.") return juce::String::fromUTF8("코와 머리 중심 간격이 0~20 cm 범위를 벗어났습니다.");
-    if (value == "Estimated head-centre position; +X your right, +Y up, +Z toward camera. Ears are not measured.") return juce::String::fromUTF8("추정 머리 중심 위치입니다. +X는 사용자 오른쪽, +Y는 위, +Z는 카메라 방향입니다. 귀 위치는 측정하지 않습니다.");
-    if (value == "Camera position exceeds the supported 2 m reference range.") return juce::String::fromUTF8("카메라 위치가 지원 범위인 기준점 2 m를 벗어났습니다.");
-    if (value == "Stereo XTC / current-pose BRIR + XTC") return juce::String::fromUTF8("스테레오 XTC / 현재 자세 BRIR + XTC");
-    if (value == "Modelled BRIR / head rotation") return juce::String::fromUTF8("모델 BRIR / 머리 회전");
-    if (value == "Face forward at the reference seat, Recenter, then move gently within +/-15 cm. Camera head-centre scale is estimated from the BRIR donor/manual prior, not measured ear anatomy. Virtual speaker range is assumed.") return juce::String::fromUTF8("기준 좌석에서 정면을 보고 중앙을 맞춘 뒤 ±15 cm 안에서 천천히 움직이세요. 머리 중심 척도는 BRIR 제공자 정보나 수동 입력으로 추정하며 귀의 실제 측정값이 아닙니다. 가상 스피커 거리는 가정값입니다.");
-    if (value == "Fixed listening centre. Recenter defines forward; moving your head sideways is not modelled.") return juce::String::fromUTF8("청취 중심은 고정됩니다. 중앙 맞추기로 정면을 정하며 머리의 좌우 이동은 모델링하지 않습니다.");
-    if (value == "Waiting for fresh tracking input.") return juce::String::fromUTF8("최신 추적 입력을 기다리는 중입니다.");
-    if (value == "Outside the calibrated range; the current filter is held.") return juce::String::fromUTF8("보정 범위를 벗어나 현재 필터를 유지합니다.");
-    return value;
-}
-
+using head_tracking::trackingErrorText;
+using head_tracking::trackingStatusText;
 
 constexpr auto errorColour = 0xffae473f;
 constexpr auto warningColour = 0xff9c6719;
@@ -265,7 +236,7 @@ public:
     {
         const auto fresh = freshPose (value);
         const auto nextEarSpacing = std::isfinite (earSpacingCm) ? juce::jlimit (10.0, 25.0, earSpacingCm) : 17.5;
-        const auto prefix = fresh ? juce::String() : juce::String ("Last ");
+        const auto prefix = fresh ? juce::String() : juce::String::fromUTF8("마지막 ");
         absoluteLabel.setText (value.source.latestPose
             ? prefix + juce::String::fromUTF8("원본 절대 각도: ") + angles (value.source.latestPose->pose)
             : juce::String::fromUTF8("절대 각도: 받은 자세 없음"), juce::dontSendNotification);
@@ -469,7 +440,7 @@ public:
                 + "   Z " + juce::String (next.zCm, 1) + " cm"
             : juce::String ("X --   Y --   Z -- cm");
         reading.setText (nextText, juce::dontSendNotification);
-        detail.setText (trackingDisplayText (next.detail) + juce::String::fromUTF8("\n머리 모양은 귀 검출 결과가 아닌 개략도입니다. 너비 ")
+        detail.setText (trackingStatusText (next.detail) + juce::String::fromUTF8("\n머리 모양은 귀 검출 결과가 아닌 개략도입니다. 너비 ")
             + juce::String (nextEarSpacing, 1) + " cm.", juce::dontSendNotification);
         if (next.available != value.available || next.estimated != value.estimated
             || next.xCm != value.xCm || next.yCm != value.yCm || next.zCm != value.zCm
@@ -518,8 +489,13 @@ public:
         }
         else
         {
-            g.setColour (juce::Colour (warningColour));
-            xtc::ui::drawFittedText (g, juce::String::fromUTF8("위치 정보 없음"), canvas.reduced (4), juce::Justification::centred, 2);
+            // Inside each plot: the middle of the card holds an axis label when the plots are stacked.
+            for (const auto& plot : { frontPlot, sidePlot })
+            {
+                const auto line = plot.reduced (1).withSizeKeepingCentre (plot.getWidth() - 2, juce::jmin (22, plot.getHeight()));
+                g.setColour (ui::controlBackgroundColour()); g.fillRect (line);
+                xtc::ui::drawFittedText (g, juce::String::fromUTF8("위치 정보 없음"), line, juce::Justification::centred, 1);
+            }
         }
     }
 private:
@@ -708,7 +684,6 @@ HeadTrackingMonitorComponent::HeadTrackingMonitorComponent (
     geometryButton.setButtonText (juce::String::fromUTF8("청취자 설정 · 보정"));
 
     description.setText (juce::String::fromUTF8("받은 추적 결과와 실제 적용된 필터를 확인하고 청취 기준을 맞추세요. 장치는 환경 설정 > 머리 추적 입력에서 선택합니다."), juce::dontSendNotification);
-    alignmentInstructions.setText (juce::String::fromUTF8("청취 위치에서 정면을 보고 중앙 맞추기를 누르세요. 복원은 이전 기준을 불러옵니다."), juce::dontSendNotification);
     for (auto* label : { &title, &description, &inputTitle, &inputState, &sourceLabel, &lifecycleLabel,
                          &rateLabel, &qualityLabel, &inputMessage, &alignmentTitle, &alignmentInstructions,
                          &referenceLabel, &actionMessage, &processingTitle, &modeLabel, &filterLabel,
@@ -760,14 +735,14 @@ HeadTrackingMonitorComponent::HeadTrackingMonitorComponent (
         juce::String error;
         const auto success = service.recenter (error);
         setActionMessage (success ? juce::String::fromUTF8("청취 기준을 바꿨습니다. 이전 기준이 있으면 복원할 수 있습니다.")
-                                  : juce::String::fromUTF8("중앙 맞추기 실패: ") + error, ! success);
+                                  : juce::String::fromUTF8("중앙 맞추기 실패: ") + trackingErrorText (error), ! success, error);
         refreshFromService();
     };
     restoreButton.onClick = [this]
     {
         juce::String error;
         const auto success = service.restorePreviousReference (error);
-        setActionMessage (success ? juce::String::fromUTF8("이전 청취 기준을 복원했습니다.") : juce::String::fromUTF8("기준 복원 실패: ") + error, ! success);
+        setActionMessage (success ? juce::String::fromUTF8("이전 청취 기준을 복원했습니다.") : juce::String::fromUTF8("기준 복원 실패: ") + trackingErrorText (error), ! success, error);
         refreshFromService();
     };
     clearButton.onClick = [this]
@@ -954,14 +929,21 @@ void HeadTrackingMonitorComponent::applySnapshot (
                                  : juce::String::fromUTF8("수신 ") + juce::String (snapshot.source.acceptedSamples)
                                     + juce::String::fromUTF8(" | 거부 ") + juce::String (snapshot.source.rejectedSamples), juce::dontSendNotification);
     qualityLabel.setTooltip (qualityLabel.getText() + juce::String::fromUTF8(". 추적기 원본 점수는 신뢰도 백분율이 아닙니다."));
-    inputMessage.setText (trackingDisplayText (snapshot.statusMessage), juce::dontSendNotification);
+    const auto failed = snapshot.state == head_tracking::HeadTrackingRuntimeState::error;
+    inputMessage.setText (failed ? trackingErrorText (snapshot.statusMessage)
+                                 : trackingStatusText (snapshot.statusMessage), juce::dontSendNotification);
+    inputMessage.setTooltip (failed ? snapshot.statusMessage : juce::String());
+    // The left-right axis is the camera's own, so its place matters when centring.
+    alignmentInstructions.setText (webcam
+        ? juce::String::fromUTF8("카메라를 얼굴 정면에 두고, 청취 위치에서 정면을 보며 중앙 맞추기를 누르세요.")
+        : juce::String::fromUTF8("청취 위치에서 정면을 보고 중앙 맞추기를 누르세요. 복원은 이전 기준을 불러옵니다."), juce::dontSendNotification);
     landmarks->setSnapshot (snapshot, processing.listenerSettings.mirrorTrackingView);
     orientation->setSnapshot (snapshot, processing.listenerSettings.mirrorTrackingView, processing.listenerSettings.earSpacingCm);
     position->setSnapshot (snapshot, processing.listenerSettings); cells->setState (processing);
     referenceLabel.setText ((snapshot.hasReferencePose ? juce::String::fromUTF8("기준 설정됨 | 기준 세대 ") + juce::String (snapshot.referenceGeneration)
                             : juce::String (juce::String::fromUTF8("기준 미설정 | 중앙 맞추기 필요")))
-                            + (processing.alignmentDetail.isNotEmpty() ? "\n" + trackingDisplayText (processing.alignmentDetail) : juce::String()), juce::dontSendNotification);
-    referenceLabel.setTooltip (trackingDisplayText (processing.alignmentDetail));
+                            + (processing.alignmentDetail.isNotEmpty() ? "\n" + trackingStatusText (processing.alignmentDetail) : juce::String()), juce::dontSendNotification);
+    referenceLabel.setTooltip (trackingStatusText (processing.alignmentDetail));
     restartButton.setEnabled (! restartBusy && snapshot.config.enabled);
     recenterButton.setEnabled (! restartBusy && fresh && snapshot.source.latestPose && snapshot.source.latestPose->lateralCoordinate.has_value());
     restoreButton.setEnabled (! restartBusy && fresh && snapshot.canRestoreReference);
@@ -969,7 +951,7 @@ void HeadTrackingMonitorComponent::applySnapshot (
     geometryButton.setEnabled (processing.listenerSetupAvailable && (bool) openGeometryCallback);
     geometryButton.setTooltip (processing.poseAdaptiveXtc?juce::String::fromUTF8("현재 자세 BRIR + XTC에 사용할 청취자 치수와 추정 머리 중심 위치입니다."):processing.continuousRotation?juce::String::fromUTF8("고정 중심 BRIR 회전은 중앙 맞추기를 사용합니다. 이 모드는 좌우 이동 XTC 기하를 쓰지 않습니다."):processing.listenerSetupAvailable ? juce::String::fromUTF8("청취자 치수, 표시 방향과 추적 보정입니다.")
                                                                : juce::String::fromUTF8("추적 모드를 선택하면 청취자 설정을 바꿀 수 있습니다."));
-    modeLabel.setText (processing.modeName.isNotEmpty() ? trackingDisplayText (processing.modeName) : juce::String (juce::String::fromUTF8("처리 상태 없음")), juce::dontSendNotification);
+    modeLabel.setText (processing.modeName.isNotEmpty() ? trackingStatusText (processing.modeName) : juce::String (juce::String::fromUTF8("처리 상태 없음")), juce::dontSendNotification);
     auto filterState = processing.poseAdaptiveXtc
         ?juce::String(!processing.filtersReady?juce::String::fromUTF8("자세 적응 XTC 사용 불가"):processing.bypassed?juce::String::fromUTF8("렌더러 우회 중"):processing.transitioning?juce::String::fromUTF8("BRIR + XTC 전환 중"):juce::String::fromUTF8("현재 자세 BRIR + XTC 사용 중"))
         :processing.continuousRotation
@@ -983,9 +965,11 @@ void HeadTrackingMonitorComponent::applySnapshot (
     filterLabel.setTooltip (juce::String(processing.continuousRotation?juce::String::fromUTF8("적용한 머리 자세 갱신 "):juce::String::fromUTF8("필터 묶음 세대 ")) + juce::String (processing.bankGeneration)
         + (processing.bankStale ? juce::String::fromUTF8("; 묶음 갱신 필요") : juce::String::fromUTF8("; 최신 묶음")));
     filterLabel.setColour (juce::Label::textColourId, processing.bankStale || processing.bypassed ? juce::Colour (warningColour) : ui::textColour());
-    processingDetail.setText (processing.detail.isNotEmpty() ? trackingDisplayText (processing.detail)
+    processingDetail.setText (processing.detail.isNotEmpty() ? trackingStatusText (processing.detail)
         : processing.trackingMode ? juce::String::fromUTF8("추적 필터 묶음을 기다리는 중입니다.") : juce::String::fromUTF8("이 모드는 머리 위치로 필터를 선택하지 않습니다."), juce::dontSendNotification);
-    headroomDetail.setText (processing.headroomDetail, juce::dontSendNotification);
+    processingDetail.setTooltip (trackingStatusText (processing.detail));
+    headroomDetail.setText (trackingStatusText (processing.headroomDetail), juce::dontSendNotification);
+    headroomDetail.setTooltip (trackingStatusText (processing.headroomDetail));
     coordinateLabel.setText (processing.poseAdaptiveXtc?juce::String(juce::String::fromUTF8("회전 + 추정 이동 ±15 cm · 자세가 유효하지 않으면 마지막 유효 H*C 유지"))
         :processing.continuousRotation?juce::String(juce::String::fromUTF8("고정 청취 기준 / 회전만 반영"))
         :processing.normalizedCoordinate ? juce::String::fromUTF8("모델 좌표 ") + juce::String (*processing.normalizedCoordinate, 2) + juce::String::fromUTF8(" | 범위 -1~+1")
@@ -1011,12 +995,13 @@ void HeadTrackingMonitorComponent::finishRestart (int generation, head_tracking:
     else if (result.succeeded())
         setActionMessage (juce::String::fromUTF8("입력을 다시 시작했습니다. 최신 자세를 받은 뒤 청취 위치에서 중앙을 맞추세요."));
     else
-        setActionMessage (juce::String::fromUTF8("입력 재시작 실패: ") + result.error, true);
+        setActionMessage (juce::String::fromUTF8("입력 재시작 실패: ") + trackingErrorText (result.error), true, result.error);
     if (isShowing()) triggerAsyncUpdate();
 }
 
-void HeadTrackingMonitorComponent::setActionMessage (juce::String message, bool error)
+void HeadTrackingMonitorComponent::setActionMessage (juce::String message, bool error, juce::String technicalDetail)
 {
+    actionMessage.setTooltip (std::move (technicalDetail));
     actionMessage.setText (std::move (message), juce::dontSendNotification);
     actionMessage.setColour (juce::Label::textColourId, error ? juce::Colour (errorColour) : ui::accentColour());
 }

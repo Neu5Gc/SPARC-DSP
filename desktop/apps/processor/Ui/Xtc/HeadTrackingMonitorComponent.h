@@ -45,7 +45,7 @@ private:
     void updateVisibility();
     void restartInput();
     void finishRestart (int generation, head_tracking::HeadTrackingConfigApplyResult);
-    void setActionMessage (juce::String, bool error = false);
+    void setActionMessage (juce::String, bool error = false, juce::String technicalDetail = {});
     void applySnapshot (const head_tracking::HeadTrackingRuntimeSnapshot&,
                         const HeadTrackingMonitorProcessingState&, double nowSeconds);
     void updateReceivedRate (const head_tracking::HeadTrackingRuntimeSnapshot&, double nowSeconds);

@@ -27,14 +27,14 @@ public:
     void setCompactPresentation(bool);
     int getPreferredContentHeight(int width) const;
     std::function<void()> onPreferredHeightChanged;
-    void setSourceFiles(const juce::String& brir,const juce::String& orir)
-    {brirFile.setText(brir,false);omniFile.setText(orir,false);invalidateReview();}
+    void setSourceFiles(const juce::String& brir,const juce::String& orir);
 
 private:
     friend struct SpatialImpulseImportUiTestAccess;
     friend struct SpatialImpulseImportCompactUiTestAccess;
     void choose (juce::TextEditor&, bool directory);
     void commitPickedFile(juce::TextEditor&,const juce::File&);
+    void clearPrefill(juce::TextEditor&);
     void invalidateReview();
     void updateSource();
     void updateProfileOrder();

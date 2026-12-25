@@ -62,12 +62,12 @@ TimingGroupValidation validateSelectedTimingGroup (
 {
     const auto* selectedPath = measurements.findPath (selected.key);
     if (selectedPath == nullptr)
-        return { false, 0.0, "The selected measurement is no longer available." };
+        return { false, 0.0, juce::String::fromUTF8 ("측정 응답을 다시 선택하세요.") };
     const auto selectedReference = selectedPath->acousticTiming.referenceOutputIndex;
     if (! measurements::isUsableAcousticTiming (selectedPath->acousticTiming)
         || (selectedPath->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && selectedPath->outputRole != OutputRole::lfe)
         || selectedReference < 0 || ! std::isfinite (selectedPath->acousticTiming.relativeDelayMs))
-        return { false, 0.0, "Selected output timing is invalid. Remeasure timing before Preview or Apply." };
+        return { false, 0.0, juce::String::fromUTF8 ("선택한 출력의 타이밍을 다시 측정하세요.") };
 
     auto latestArrivalMs = -std::numeric_limits<double>::infinity();
     for (const auto& entry : designs)
@@ -75,14 +75,14 @@ TimingGroupValidation validateSelectedTimingGroup (
         if (! entry.included) continue;
         const auto* path = measurements.findPath (entry.key);
         if (path == nullptr)
-            return { false, 0.0, "A measured output is missing. Refresh measurements before Preview or Apply." };
+            return { false, 0.0, juce::String::fromUTF8 ("누락된 출력을 다시 측정하세요.") };
         if (! measurements::isUsableAcousticTiming (path->acousticTiming)
             || (path->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && path->outputRole != OutputRole::lfe)
             || path->acousticTiming.referenceOutputIndex < 0
             || ! std::isfinite (path->acousticTiming.relativeDelayMs))
-            return { false, 0.0, "All measured outputs need valid timing before Preview or Apply." };
+            return { false, 0.0, juce::String::fromUTF8 ("모든 출력의 타이밍을 확인하세요.") };
         if (path->acousticTiming.referenceOutputIndex != selectedReference)
-            return { false, 0.0, "Measured outputs use different timing references. Remeasure them with one reference." };
+            return { false, 0.0, juce::String::fromUTF8 ("모든 출력을 같은 기준으로 다시 측정하세요.") };
         if (path->acousticTiming.status == measurements::AcousticTimingStatus::valid)
             latestArrivalMs = std::max (latestArrivalMs, path->acousticTiming.relativeDelayMs);
     }
@@ -90,7 +90,7 @@ TimingGroupValidation validateSelectedTimingGroup (
     if (selectedPath->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned)
         return { true, 0.0, {} };
     if (! std::isfinite (latestArrivalMs))
-        return { false, 0.0, "No valid timing group is available for Preview or Apply." };
+        return { false, 0.0, juce::String::fromUTF8 ("타이밍 기준을 확인하고 다시 측정하세요.") };
     return { true, juce::jmax (0.0, latestArrivalMs - selectedPath->acousticTiming.relativeDelayMs), {} };
 }
 
@@ -237,6 +237,12 @@ private:
 
 namespace
 {
+bool wornBank (const measurements::RoomCorrectionTargetSnapshot& topology)
+{
+    return std::count (topology.outputRoles.begin(), topology.outputRoles.end(), OutputRole::headphone) == 2
+        && std::find (topology.outputRoles.begin(), topology.outputRoles.end(), OutputRole::speaker) == topology.outputRoles.end();
+}
+
 juce::String validateCompleteMeasurementCatalog (
     const measurements::MeasurementResultSet& catalog,
     const std::vector<measurements::RoomCorrectionDesignEntry>& designs,
@@ -244,19 +250,37 @@ juce::String validateCompleteMeasurementCatalog (
     const measurements::RoomCorrectionTargetSnapshot& topology, bool requireIncluded)
 {
     if (topology.outputChannelCount <= 0 || topology.outputRoles.size() != (size_t) topology.outputChannelCount)
-        return "The current output topology is incomplete.";
+        return juce::String::fromUTF8 ("재생 구성에서 출력 배정을 확인하세요.");
+    const bool worn = wornBank (topology);
+    const measurements::MeasurementPath* first = nullptr;
     int eligible = 0;
     for (int output = 0; output < topology.outputChannelCount; ++output)
     {
         const auto role = topology.outputRoles[(size_t) output];
         if (role != OutputRole::speaker && role != OutputRole::lfe) continue;
         ++eligible;
-        const measurements::MeasurementPathKey key {
+        measurements::MeasurementPathKey key {
             { measurements::MeasurementTargetDomain::hardwareOutput, output },
             measurements::MeasurementReceiverRole::omnidirectionalMicrophone };
+        const auto prefix = juce::String::fromUTF8 ("출력 ") + juce::String (output + 1) + " · ";
+        if (worn)
+        {
+            int included = 0;
+            for (const auto& e : designs)
+                if (e.included && e.key.target == key.target) { key = e.key; ++included; }
+            if (included != 1 || key.receiver == measurements::MeasurementReceiverRole::omnidirectionalMicrophone)
+                return prefix + juce::String::fromUTF8 ("헤드폰 착용 상태에서 SUB를 측정한 뒤 기준 귀 하나만 포함하세요.");
+        }
         const auto* path = catalog.findPath (key);
-        const auto prefix = "Output " + juce::String (output + 1) + ": ";
-        if (path == nullptr || path->impulseSamples.empty()) return prefix + "measure this Speaker/LFE before designing the system.";
+        if (path == nullptr || path->impulseSamples.empty()) return prefix + juce::String::fromUTF8 ("이 스피커 또는 SUB를 먼저 측정하세요.");
+        if (worn && (path->captureCondition != "headphones-worn" || path->headphoneIdentifier.trim().isEmpty()
+            || ! juce::isPositiveAndBelow (path->acousticTiming.referenceOutputIndex, topology.outputChannelCount)
+            || topology.outputRoles[(size_t) path->acousticTiming.referenceOutputIndex] != OutputRole::headphone
+            || (first && (first->headphoneIdentifier != path->headphoneIdentifier || first->key.receiver != key.receiver))))
+            return prefix + juce::String::fromUTF8 ("동일한 헤드폰과 기준 귀로 다시 측정하세요.");
+        if (first && first->physicalMicChannel != path->physicalMicChannel)
+            return prefix + juce::String::fromUTF8 ("같은 마이크 입력으로 다시 측정하세요.");
+        first = path;
         if (!measurements::responseCalibrationMatches(path->responseCalibrationIdentity, topology.responseCalibrationIdentity))
             return prefix + juce::String::fromUTF8("스피커 보정이 달라졌습니다. 현재 보정으로 다시 측정하세요.");
         if (path->routingOutputIndex != output || path->outputRole != role
@@ -264,35 +288,122 @@ juce::String validateCompleteMeasurementCatalog (
             || path->capturedOutputRoles != topology.outputRoles
             || (! topology.topologyIdentifier.isEmpty() && path->capturedTopologyIdentifier != topology.topologyIdentifier)
             || path->measurementPositionId != positionId)
-            return prefix + "remeasure for the current output topology and listening position.";
+            return prefix + juce::String::fromUTF8 ("현재 출력 구성과 청취 위치에서 다시 측정하세요.");
         if (path->sampleRate != 48000.0 || ! measurements::isUsableAcousticTiming (path->acousticTiming)
             || (path->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && path->outputRole != OutputRole::lfe)
             || path->acousticTiming.referenceOutputIndex < 0 || ! std::isfinite (path->acousticTiming.relativeDelayMs))
-            return prefix + "a valid 48 kHz measurement with acoustic timing is required.";
+            return prefix + juce::String::fromUTF8 ("타이밍을 포함해 48 kHz로 다시 측정하세요.");
         const auto entry = std::find_if (designs.begin(), designs.end(),
             [&] (const auto& e) { return e.key == key; });
-        if (entry == designs.end()) return prefix + "the correction design entry is missing.";
+        if (entry == designs.end()) return prefix + juce::String::fromUTF8 ("측정 응답을 다시 선택하세요.");
         if (requireIncluded && ! entry->included)
-            return prefix + "include every Speaker/LFE for one complete correction set. Exclusion is available for preview only.";
+            return prefix + juce::String::fromUTF8 ("적용하려면 모든 스피커와 SUB를 포함하세요.");
     }
-    return eligible > 0 ? juce::String() : juce::String ("No Speaker or LFE outputs are available.");
+    if (worn)
+        for (const auto& e : designs)
+            if (e.included && (e.key.target.domain != measurements::MeasurementTargetDomain::hardwareOutput
+                || ! juce::isPositiveAndBelow (e.key.target.logicalIndex, topology.outputChannelCount)
+                || topology.outputRoles[(size_t)e.key.target.logicalIndex] != OutputRole::lfe))
+                return juce::String::fromUTF8 ("헤드폰 착용 보정에는 측정한 SUB만 포함하세요.");
+    return eligible > 0 ? juce::String() : juce::String (juce::String::fromUTF8 ("스피커 또는 SUB를 배정하세요."));
 }
 
 bool sameCorrectionPlant (const RoutingState& a, const RoutingState& b)
 {
-    if (a.outputChannels.size() != b.outputChannels.size()) return false;
-    for (size_t i = 0; i < a.outputChannels.size(); ++i)
+    return roomCorrectionPlantSignature (a) == roomCorrectionPlantSignature (b);
+}
+
+// Applying a design never raises an output gain, so a gain above 0 dB does not count as kept.
+double keptOutputGainDb (const ChannelDspConfig& dsp) { return std::min (0.0, dsp.gainDb); }
+
+constexpr double shownGainStepDb = 0.005; // Smaller differences are rounding.
+
+/** True if a preview raises an output above its present gain although that gain is the user's own by now. */
+bool raisesUserGain (const measurements::RoomCorrectionWorkspace& workspace, const RoutingState& live)
+{
+    const auto user = workspace.withUserGains (live);
+    const auto& entries = workspace.designEntriesForUi();
+    return std::any_of (entries.begin(), entries.end(), [&] (const auto& entry)
     {
-        const auto& x = a.outputChannels[i]; const auto& y = b.outputChannels[i];
-        if (x.source != y.source || x.role != y.role || x.dsp.peqBands.size() != y.dsp.peqBands.size()) return false;
-        for (size_t j = 0; j < x.dsp.peqBands.size(); ++j)
+        const auto output = entry.key.target.logicalIndex;
+        return entry.included && entry.preview && juce::isPositiveAndBelow (output, (int) live.outputChannels.size())
+            && entry.preview->appliedGainDb > live.outputChannels[(size_t) output].dsp.gainDb + shownGainStepDb
+            && entry.preview->appliedGainDb > keptOutputGainDb (user.outputChannels[(size_t) output].dsp) + shownGainStepDb;
+    });
+}
+
+/** Designs the FIR so that response x EQ x FIR x installed gain reaches the target.
+    The gain drops only as far as the EQ and FIR need at the boost limit. A design that
+    starts from the installed gain gives the same result, so repeated runs do not walk down. */
+template <typename Design>
+bool designForKeptGain (measurements::RoomCorrectionDesignPreview& preview, const ChannelDspConfig& dsp,
+                        double maximumBoostDb, const Design& design)
+{
+    constexpr double toleranceDb = 0.005;
+    const auto kept = keptOutputGainDb (dsp);
+    double offset = 0.0, headroom = 0.0;
+    const auto attempt = [&] (double offsetDb)
+    {
+        offset = offsetDb;
+        preview.design = design (offset);
+        headroom = preview.design.valid
+            ? measurements::roomCorrectionHeadroomGainDb (preview.design, dsp, maximumBoostDb) : 0.0;
+        return preview.design.valid && std::isfinite (headroom);
+    };
+    auto usable = attempt (-kept);
+    preview.appliedGainDb = kept;
+    if (usable && headroom < kept - toleranceDb)
+    {
+        usable = kept == 0.0 || attempt (0.0);
+        preview.appliedGainDb = std::min (kept, headroom);
+        const auto uncompensated = preview.design;
+        // The peak rises by at most the offset, so the excess is always safe to take off.
+        auto next = -preview.appliedGainDb;
+        for (int pass = 0; usable; ++pass)
         {
-            const auto& p = x.dsp.peqBands[j]; const auto& q = y.dsp.peqBands[j];
-            if (p.enabled != q.enabled || p.type != q.type || p.frequencyHz != q.frequencyHz
-                || p.gainDb != q.gainDb || p.q != q.q) return false;
+            if (pass == 8 || next <= toleranceDb)
+            {
+                preview.design = uncompensated;
+                offset = 0.0;
+                break;
+            }
+            usable = attempt (next);
+            const auto excess = preview.appliedGainDb - headroom;
+            if (excess <= toleranceDb) break;
+            next -= excess;
         }
     }
+    if (! usable) return false;
+    // The stored diagnostics show the acoustic target, like those rebuilt from a project.
+    preview.design.referenceLevelDb -= offset;
+    for (auto& value : preview.design.targetDb) value -= offset;
     return true;
+}
+
+/** Median distance below the target over the correction range that this output reproduces.
+    Narrow dips do not count. */
+double levelBelowTargetDb (const measurements::RoomCorrectionDesignPreview& preview,
+                           const measurements::CorrectionSettings& settings)
+{
+    const auto& d = preview.design;
+    const auto count = d.frequenciesHz.size();
+    if (! settings.technicalTarget || d.targetDb.size() != count || d.designConditionedDb.size() != count
+        || d.actualFilterDb.size() != count) return 0.0;
+    std::vector<std::pair<double, double>> values;
+    double total = 0.0;
+    for (size_t i = 1; i < count; ++i)
+    {
+        const auto hz = d.frequenciesHz[i];
+        if (hz < settings.correctionLowHz || hz > settings.correctionHighHz
+            || d.targetDb[i] < d.referenceLevelDb - 6.5) continue;
+        values.emplace_back (d.targetDb[i] - d.designConditionedDb[i] - d.actualFilterDb[i] - preview.appliedGainDb, 1.0 / hz);
+        total += 1.0 / hz;
+    }
+    std::sort (values.begin(), values.end());
+    double sum = 0.0;
+    for (const auto& [value, weight] : values)
+        if ((sum += weight) >= total * 0.5) return value;
+    return 0.0;
 }
 }
 
@@ -301,11 +412,11 @@ class FilterDesignComponent::SystemDesignJob final : public juce::ThreadPoolJob
 public:
     SystemDesignJob (juce::Component::SafePointer<FilterDesignComponent> ui,
         std::shared_ptr<std::atomic<std::uint64_t>> latest, std::uint64_t id,
-        measurements::RoomCorrectionWorkspace::Snapshot input, RoutingState route,
-        bool recommend, double range)
+        measurements::RoomCorrectionWorkspace::Snapshot input, RoutingState route, RoutingState userRoute,
+        bool recommend, double range, measurements::RoomCorrectionFeedSettings feeds, bool wornSub)
         : juce::ThreadPoolJob ("Room correction system design"), owner (ui), latestGeneration (std::move (latest)),
-          generation (id), snapshot (std::move (input)), routingState (std::move (route)),
-          recommendCrossover (recommend), searchRange (range) {}
+          generation (id), snapshot (std::move (input)), routingState (std::move (route)), userRouting (std::move (userRoute)),
+          recommendCrossover (recommend), searchRange (range), feedSettings (feeds), worn (wornSub) {}
     JobStatus runJob() override
     {
         const auto cancelled = [this] { return shouldExit() || latestGeneration->load() != generation; };
@@ -314,6 +425,7 @@ public:
         std::vector<std::vector<float>> inputs, conditioned;
         std::vector<size_t> indices;
         std::vector<measurements::TechnicalCorrectionMeasurement> seedInputs;
+        const auto feeds = measurements::resolveRoomCorrectionFeeds (routingState, feedSettings);
         bool hasSub = false;
         for (size_t i = 0; i < snapshot.designs.size(); ++i)
         {
@@ -324,16 +436,23 @@ public:
             if (path == nullptr || path->routingOutputIndex < 0
                 || path->routingOutputIndex >= (int) routingState.outputChannels.size()
                 || (path->outputRole != OutputRole::speaker && path->outputRole != OutputRole::lfe))
-            { error = "Every included response must map to a current Speaker or LFE output."; break; }
-            if ((int) routingState.outputChannels[(size_t) path->routingOutputIndex].source > 3)
-            { error = "System correction currently requires L, R or L+R sources. Input mapping is in Playback; output routing is in RC > Outputs."; break; }
+            { error = juce::String::fromUTF8 ("각 측정의 스피커와 SUB 배정을 확인하세요."); break; }
+            if (! worn && feeds.error.isNotEmpty()) { error = feeds.error; break; }
+            if (worn && ! recommendCrossover && (entry.settings.correctionLowHz < 10 || entry.settings.correctionHighHz > 200))
+            { error = juce::String::fromUTF8 ("착용 SUB 보정 대역은 측정 범위인 10~200 Hz 안에서 설정하세요."); break; }
             if (! validateSelectedTimingGroup (snapshot, entry).valid || path->sampleRate != 48000.0)
-            { error = "Every included response needs valid 48 kHz timing on the same reference."; break; }
+            { error = juce::String::fromUTF8 ("같은 기준으로 모든 출력을 48 kHz로 다시 측정하세요."); break; }
             std::vector<float> input;
             if (! measurements::prepareCorrectionInput (*path, input, error)) break;
             input = applyCorrectionEq (input, routingState.outputChannels[(size_t) path->routingOutputIndex].dsp, path->sampleRate);
-            hasSub |= path->outputRole == OutputRole::lfe;
-            seedInputs.push_back ({ input, path->sampleRate, path->outputRole == OutputRole::lfe });
+            hasSub |= ! worn && path->outputRole == OutputRole::lfe;
+            // Suggest a level for what is heard through the kept gains. An output trimmed beyond
+            // the cut range counts as muted and must not pull the shared level down.
+            auto heard = input;
+            const auto kept = keptOutputGainDb (userRouting.outputChannels[(size_t) path->routingOutputIndex].dsp);
+            if (kept > -measurements::stableDefaultMaximumCutDb)
+                for (auto& x : heard) x *= juce::Decibels::decibelsToGain ((float) kept);
+            seedInputs.push_back ({ std::move (heard), path->sampleRate, ! worn && path->outputRole == OutputRole::lfe });
             conditioned.push_back (path->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned
                 ? input : measurements::prepareStableCorrectionConditioningCancellable (
                     input, path->sampleRate, path->validatedDirectPeakSample,
@@ -341,7 +460,7 @@ public:
             if (error.isNotEmpty()) break;
             inputs.push_back (std::move (input)); indices.push_back (i);
         }
-        if (indices.empty() && error.isEmpty()) error = "Select at least one measured Speaker or LFE response.";
+        if (indices.empty() && error.isEmpty()) error = juce::String::fromUTF8 ("측정한 스피커나 SUB를 하나 이상 선택하세요.");
         if (recommendCrossover && error.isEmpty())
         {
             const auto seed = measurements::recommendTechnicalCorrection (seedInputs, cancelled, &snapshot.microphoneCalibration);
@@ -378,24 +497,28 @@ public:
                 if (recommendCrossover)
                 {
                     settings.maximumBoostDb = 3.0; settings.correctionLowHz = 20.0; settings.correctionHighHz = 200.0;
-                    settings.crossoverType = path.outputRole == OutputRole::lfe ? measurements::CrossoverType::lowPass
+                    settings.crossoverType = worn ? measurements::CrossoverType::off : path.outputRole == OutputRole::lfe ? measurements::CrossoverType::lowPass
                         : hasSub ? measurements::CrossoverType::highPass : measurements::CrossoverType::off;
                     settings.crossoverFrequencyHz = candidate.first; settings.linkwitzRileyOrder = candidate.second;
                 }
                 measurements::RoomCorrectionDesignPreview preview;
                 preview.sourceRevision = path.analysisRevision;
-                preview.appliedDelayMs = validateSelectedTimingGroup (trial, entry).selectedDelayMs;
-                preview.design = measurements::designMinimumPhaseCorrectionCancellable (
-                    inputs[j], path.sampleRate, settings, trial.targetCurve, path.validatedDirectPeakSample,
-                    preview.appliedDelayMs, &conditioned[j], cancelled, &trial.microphoneCalibration);
-                if (! preview.design.valid) { error = preview.design.error; valid = false; break; }
-                preview.appliedGainDb = measurements::roomCorrectionHeadroomGainDb (preview.design,
-                    routingState.outputChannels[(size_t) path.routingOutputIndex].dsp, settings.maximumBoostDb);
-                if (! std::isfinite (preview.appliedGainDb))
-                { error = "The combined correction EQ/FIR headroom could not be validated."; valid = false; break; }
-                const auto headroomGain = std::pow (10.0, preview.appliedGainDb / 20.0);
-                for (auto& x : preview.design.predictedComplex) x *= headroomGain;
-                for (auto& x : preview.design.predictedDb) x += preview.appliedGainDb;
+                const auto& dsp = userRouting.outputChannels[(size_t) path.routingOutputIndex].dsp;
+                preview.appliedDelayMs = worn ? dsp.delayMs : validateSelectedTimingGroup (trial, entry).selectedDelayMs;
+                if (! designForKeptGain (preview, dsp, settings.maximumBoostDb, [&] (double offsetDb)
+                    {
+                        auto target = trial.targetCurve;
+                        target.targetLevelDb += offsetDb;
+                        return measurements::designMinimumPhaseCorrectionCancellable (
+                            inputs[j], path.sampleRate, settings, target, path.validatedDirectPeakSample,
+                            preview.appliedDelayMs, &conditioned[j], cancelled, &trial.microphoneCalibration);
+                    }))
+                {
+                    error = ! preview.design.valid ? preview.design.error
+                        : juce::String::fromUTF8 ("EQ와 FIR의 합산 증폭을 확인할 수 없습니다. 필터를 확인하세요.");
+                    valid = false;
+                    break;
+                }
                 preview.design.summary += "; output gain " + juce::String (preview.appliedGainDb, 2)
                     + " dB for combined correction EQ/FIR headroom budget";
                 double penalty = 0.0; int bins = 0;
@@ -403,8 +526,15 @@ public:
                     if (preview.design.frequenciesHz[b] >= candidate.first / 2 && preview.design.frequenciesHz[b] <= candidate.first * 2)
                     { penalty += std::max (0.0, preview.design.requestedFilterDb[b] - settings.maximumBoostDb); ++bins; }
                 boostPenalty += penalty / std::max (1, bins);
-                responses.push_back (measurements::makeRoomCorrectionSystemResponse (path, preview.design,
-                    routingState.outputChannels[(size_t) path.routingOutputIndex].source, preview.appliedDelayMs, preview.appliedGainDb));
+                const auto& feed = feeds.outputs[(size_t) path.routingOutputIndex];
+                const auto mask = outputSourceInputMask (feed.source) & 3u;
+                if (mask != 0)
+                {
+                    auto response = measurements::makeRoomCorrectionSystemResponse (path, preview.design,
+                        (OutputSourceSelect) mask, preview.appliedDelayMs, preview.appliedGainDb);
+                    for (auto& v : response.correctedComplex) v *= feed.bassGain;
+                    responses.push_back (std::move (response));
+                }
                 entry.preview = std::move (preview);
             }
             if (! valid) { ++rejected; continue; }
@@ -429,25 +559,24 @@ public:
                 preview.appliedDelayMs += added;
                 const auto sign = path.outputRole == OutputRole::lfe && alignment.invertSubwoofer ? -1.0 : 1.0;
                 for (auto& x : preview.design.impulseResponse) x *= (float) sign;
-                for (size_t b = 0; b < preview.design.filterComplex.size(); ++b)
-                {
-                    preview.design.filterComplex[b] *= sign;
-                    preview.design.predictedComplex[b] *= sign * std::polar (1.0, -juce::MathConstants<double>::twoPi
-                        * preview.design.frequenciesHz[b] * added * 0.001);
-                }
+                for (auto& x : preview.design.filterComplex) x *= sign;
+                const auto rendered = measurements::makeRoomCorrectionSystemResponse (path, preview.design,
+                    OutputSourceSelect::off, preview.appliedDelayMs, preview.appliedGainDb);
+                preview.design.predictedComplex = rendered.correctedComplex;
+                preview.design.predictedDb = magnitudeFromComplex (rendered.frequenciesHz, rendered.correctedComplex).rawValuesDb;
                 preview.design.summary += "; system delay " + juce::String (preview.appliedDelayMs, 2) + " ms"
                     + (sign < 0.0 ? "; LFE polarity inverted" : "");
             }
             bestCost = cost; bestSnapshot = std::move (trial); bestAlignment = std::move (alignment);
         }
         if (cancelled()) return jobHasFinished;
-        if (! std::isfinite (bestCost) && error.isEmpty()) error = "No feasible crossover recommendation; review usable range and correction limits.";
+        if (! std::isfinite (bestCost) && error.isEmpty()) error = juce::String::fromUTF8 ("크로스오버를 제안할 수 없습니다. 보정 대역과 증폭 한도를 확인하세요.");
         if (std::isfinite (bestCost))
         {
             error.clear();
-            if (hasSub) bestAlignment.warning = "L/R vector average + LFE: RMS " + juce::String (bestAlignment.smoothedErrorDb, 2)
-                + " dB; cancellation " + juce::String (bestAlignment.cancellationDb, 2) + " dB; "
-                + juce::String (rejected) + " rejected candidate(s). " + bestAlignment.warning;
+            if (hasSub) bestAlignment.warning = juce::String::fromUTF8 ("좌우 평균 + SUB의 RMS 오차 ") + juce::String (bestAlignment.smoothedErrorDb, 2)
+                + juce::String::fromUTF8 (" dB, 상쇄 ") + juce::String (bestAlignment.cancellationDb, 2) + " dB; "
+                + juce::String (rejected) + juce::String::fromUTF8 ("개 후보 제외. ") + bestAlignment.warning;
         }
         juce::MessageManager::callAsync ([safe = owner, id = generation, originalRevision,
             result = std::move (bestSnapshot), route = std::move (routingState), alignment = std::move (bestAlignment), error] () mutable
@@ -459,14 +588,16 @@ private:
     std::shared_ptr<std::atomic<std::uint64_t>> latestGeneration;
     std::uint64_t generation;
     measurements::RoomCorrectionWorkspace::Snapshot snapshot;
-    RoutingState routingState;
+    RoutingState routingState, userRouting; // The outputs as they play, and with the gains the user had set.
     bool recommendCrossover;
     double searchRange;
+    measurements::RoomCorrectionFeedSettings feedSettings;
+    bool worn;
 };
 
 void FilterDesignComponent::launchSystemDesign (bool recommend)
 {
-    if (workspace == nullptr || workspace->designEntriesForUi().empty()) return;
+    if (workspace == nullptr || workspace->designEntriesForUi().empty() || feedback.pending()) return;
     stopTimer();
     const auto snapshot = workspace->snapshot();
     if (! recommend && ! snapshot.targetCurveInitialised) { setStatus (juce::String::fromUTF8("미리 보기 전에 목표를 설정하세요.")); return; }
@@ -478,10 +609,13 @@ void FilterDesignComponent::launchSystemDesign (bool recommend)
     const auto generation = ++*previewGeneration;
     activePreviewGeneration = generation; activeRecommendationGeneration = recommend ? generation : 0;
     systemAlignment = {}; previewRouting.reset();
+    applyOutcome.clear();
+    previewFeeds = room_ui::playbackFeeds (audioEngine);
     previewPool.removeAllJobs (true, 0);
+    const auto route = audioEngine.getRoutingState();
     previewPool.addJob (new SystemDesignJob (juce::Component::SafePointer<FilterDesignComponent> (this),
-        previewGeneration, generation, snapshot, audioEngine.getRoutingState(), recommend, delaySearchSlider.getValue()), true);
-    setStatus (recommend ? "Comparing actual FIR crossover candidates and system alignment..." : "Designing the complete correction set and system alignment...");
+        previewGeneration, generation, snapshot, route, workspace->withUserGains (route), recommend, delaySearchSlider.getValue(), previewFeeds, wornBank (*topology)), true);
+    setStatus (recommend ? juce::String::fromUTF8 ("크로스오버 후보와 지연을 비교하는 중입니다.") : juce::String::fromUTF8 ("전체 출력 필터와 지연을 계산하는 중입니다."));
 }
 void FilterDesignComponent::suggestTechnicalSetup() { launchSystemDesign (true); }
 
@@ -491,7 +625,7 @@ void FilterDesignComponent::handleSystemDesignResult (std::uint64_t generation, 
 {
     if (workspace == nullptr || generation != previewGeneration->load() || revision != workspace->revision()) return;
     activePreviewGeneration = 0; activeRecommendationGeneration = 0;
-    if (! sameCorrectionPlant (route, audioEngine.getRoutingState()))
+    if (! sameCorrectionPlant (route, audioEngine.getRoutingState()) || previewFeeds != room_ui::playbackFeeds (audioEngine))
     { setStatus (juce::String::fromUTF8("설계 중 출력 보정 EQ 또는 채널 배분이 변경되었습니다. 미리 보기를 다시 생성하세요.")); return; }
     if (error.isNotEmpty()) { setStatus (error); return; }
     workspace->dismissTechnicalSuggestion();
@@ -503,7 +637,7 @@ void FilterDesignComponent::handleSystemDesignResult (std::uint64_t generation, 
     previewRouting = std::move (route); systemAlignment = std::move (alignment); systemAlignmentRevision = workspace->revision();
     observedWorkspaceRevision = workspace->revision(); hasObservedWorkspaceRevision = true;
     refreshFromWorkspace();
-    setStatus (systemAlignment.valid ? systemAlignment.warning : "Complete correction set ready for Apply.");
+    if (systemAlignment.valid) setStatus (statusLabel.getText() + "\n" + systemAlignment.warning);
 }
 
 FilterDesignComponent::FilterDesignComponent (AppStateStore& stateStore,
@@ -518,7 +652,14 @@ FilterDesignComponent::FilterDesignComponent (AppStateStore& stateStore,
 {
     delaySearchSlider.setRange (5.0, 100.0, 1.0);
     delaySearchSlider.setValue (30.0, juce::dontSendNotification);
-    delaySearchSlider.onValueChange = [this] { systemAlignment = {}; previewRouting.reset(); scheduleTechnicalPreview(); };
+    delaySearchSlider.onValueChange = [this]
+    {
+        ++*previewGeneration;
+        systemAlignment = {};
+        previewRouting.reset();
+        workspace->clearDesignPreviews();
+        scheduleTechnicalPreview();
+    };
     jassert (workspace != nullptr);
     workspace->addChangeListener (this);
     for (auto* component : std::initializer_list<juce::Component*> {
@@ -541,7 +682,7 @@ FilterDesignComponent::FilterDesignComponent (AppStateStore& stateStore,
     crossoverOrderSelector.addItem (juce::String::fromUTF8("6차"), 6);
     crossoverOrderSelector.addItem (juce::String::fromUTF8("8차"), 8);
     for (const auto length : { 4096 })
-        firLengthSelector.addItem (juce::String (length) + " taps", length);
+        firLengthSelector.addItem (juce::String (length) + juce::String::fromUTF8 ("탭"), length);
     firLengthSelector.setEnabled (false);
     firLengthLabel.setText ("48 kHz FIR", juce::dontSendNotification);
     suggestButton.setComponentID ("correction-suggest");
@@ -549,7 +690,7 @@ FilterDesignComponent::FilterDesignComponent (AppStateStore& stateStore,
     suggestButton.setTooltip (juce::String::fromUTF8("측정 응답으로 공통 기준 레벨·크로스오버·하한을 제안합니다. 이 작업공간의 기존 목표 설정을 대체하며 적용 전까지 현재 필터는 유지됩니다."));
     setFrequencyRange (correctionLowSlider, 10.0, 2000.0, 1.0); setFrequencyRange (correctionHighSlider, 20.0, 24000.0, 1.0);
     maximumBoostSlider.setRange (0.0, 18.0, 0.5);
-    setFrequencyRange (crossoverFrequencySlider, 20.0, 500.0, 1.0);
+    setFrequencyRange (crossoverFrequencySlider, 20.0, 1000.0, 1.0);
     targetLevelSlider.setRange (-60.0, 30.0, 0.1);
     targetTiltSlider.setRange (measurements::TargetCurveModel::tiltMinimumDbPerOctave,
                                measurements::TargetCurveModel::tiltMaximumDbPerOctave, 0.1);
@@ -626,12 +767,12 @@ FilterDesignComponent::FilterDesignComponent (AppStateStore& stateStore,
             {
                 addManualPointFromPlot (frequency, level);
             });
-            setStatus ("Click to place target points; drag a point and release to update. Shift-drag pans.");
+            setStatus (juce::String::fromUTF8 ("클릭해 목표점을 배치하고 끌어서 수정하세요. Shift를 누르고 끌면 화면이 이동합니다."));
         }
         else
         {
             plot.setMagnitudePointCreationCallback ({});
-            setStatus ("Point placement off. Existing points can still be dragged; release to update.");
+            setStatus (juce::String::fromUTF8 ("목표점 배치를 껐습니다. 기존 점은 끌어서 수정할 수 있습니다."));
         }
     };
     // Local analytic feedback while dragging; mutation and FIR work on release.
@@ -769,6 +910,7 @@ void FilterDesignComponent::activatePage()
 
 void FilterDesignComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    feedback.refresh();
     if (workspace == nullptr)
         return;
 
@@ -823,13 +965,20 @@ void FilterDesignComponent::refreshFromWorkspace()
         responseSelector.addItem (path != nullptr ? correctionResponseLabel (*path) : entry.stableId,
                                   responseSelector.getNumItems() + 1);
     }
-    if (selectedStableId.isEmpty() && selectedManualOutputIndex<0 && ! snapshot.designs.empty()) selectedStableId = snapshot.designs.front().stableId;
+    if (selectedStableId.isEmpty() && selectedManualOutputIndex<0 && ! snapshot.designs.empty())
+    {
+        const auto included = std::find_if (snapshot.designs.begin(), snapshot.designs.end(), [] (const auto& entry) { return entry.included; });
+        selectedStableId = (included != snapshot.designs.end() ? *included : snapshot.designs.front()).stableId;
+    }
     if (workspace->findDesign (selectedStableId) == nullptr) selectedStableId = selectedManualOutputIndex>=0||snapshot.designs.empty() ? juce::String() : snapshot.designs.front().stableId;
     const auto selected = std::find (responseIds.begin(), responseIds.end(), selectedStableId);
     responseSelector.setSelectedId (selected != responseIds.end() ? (int) std::distance (responseIds.begin(), selected) + 1 : 0,
                                     juce::dontSendNotification);
     syncControlsFromSelectedEntry(); syncSelectedOutputHighlight (snapshot); syncTargetControls(); refreshPlot (snapshot);
-    if (isShowing() && workspace->needsTechnicalSuggestion()
+    bool comparable = false;
+    if (isShowing() && workspace->needsTechnicalSuggestion())
+        room_ui::review (*workspace, false, &comparable);
+    if (comparable
         && (activeRecommendationGeneration == 0 || activeRecommendationGeneration != previewGeneration->load()))
         suggestTechnicalSetup();
 }
@@ -849,8 +998,27 @@ void FilterDesignComponent::syncControlsFromSelectedEntry()
 {
     const juce::ScopedValueSetter<bool> syncing (synchronisingControls, true);
     const auto* entry = workspace != nullptr ? workspace->findDesign (selectedStableId) : nullptr;
+    includeToggle.setEnabled (entry != nullptr);
+    suggestButton.setEnabled (entry != nullptr);
+    delaySearchSlider.setEnabled (entry && std::any_of (workspace->designEntriesForUi().begin(), workspace->designEntriesForUi().end(),
+        [this] (const auto& d) { const auto* p = workspace->measurementResults().findPath (d.key);
+            return d.included && p && p->outputRole == OutputRole::lfe && p->captureCondition != "headphones-worn"; }));
     if (entry == nullptr)
     {
+        includeToggle.setToggleState (false, juce::dontSendNotification);
+        for (auto* control : std::initializer_list<juce::Component*> {
+            &correctionLowSlider, &correctionHighSlider, &maximumBoostSlider,
+            &crossoverSelector, &crossoverFrequencySlider, &crossoverOrderSelector, &targetLevelSlider })
+            control->setEnabled (false);
+        setFrequencyRange (correctionLowSlider, 10, 2000, 1);
+        setFrequencyRange (correctionHighSlider, 20, 21600, 1);
+        correctionLowSlider.setValue (20, juce::dontSendNotification);
+        correctionHighSlider.setValue (200, juce::dontSendNotification);
+        maximumBoostSlider.setValue (3, juce::dontSendNotification);
+        crossoverFrequencySlider.setValue (80, juce::dontSendNotification);
+        crossoverOrderSelector.setSelectedId (4, juce::dontSendNotification);
+        crossoverSelector.setSelectedId (1, juce::dontSendNotification);
+        firLengthSelector.setSelectedId (4096, juce::dontSendNotification);
         restrictedRoleApprovalToggle.setVisible (false);
         upgradeLegacyButton.setVisible (false);
         conditioningStatusLabel.setText ({}, juce::dontSendNotification);
@@ -870,7 +1038,7 @@ void FilterDesignComponent::syncControlsFromSelectedEntry()
                           || firLengthSelector.getItemId (index) == s.firLength;
     if (! firLengthAvailable && s.firLength > 0)
         firLengthSelector.addItem (
-            juce::String (s.firLength) + " taps (project)", s.firLength);
+            juce::String (s.firLength) + juce::String::fromUTF8 ("탭 (프로젝트)"), s.firLength);
     firLengthSelector.setSelectedId (s.firLength, juce::dontSendNotification);
     refreshCorrectionCurtainBounds();
     correctionLowSlider.setValue (s.correctionLowHz, juce::dontSendNotification);
@@ -879,17 +1047,17 @@ void FilterDesignComponent::syncControlsFromSelectedEntry()
     crossoverSelector.setSelectedId ((int) s.crossoverType + 1, juce::dontSendNotification); crossoverFrequencySlider.setValue (s.crossoverFrequencyHz, juce::dontSendNotification);
     crossoverOrderSelector.setSelectedId (s.linkwitzRileyOrder, juce::dontSendNotification);
     const auto legacy = ! s.technicalTarget;
-    upgradeLegacyButton.setButtonText ("Use technical target");
+    upgradeLegacyButton.setButtonText (juce::String::fromUTF8 ("공통 목표로 전환"));
     const auto legacyVisibilityChanged = upgradeLegacyButton.isVisible() != legacy;
     upgradeLegacyButton.setVisible (legacy);
     conditioningStatusLabel.setText (
         s.conditioningMode == measurements::CorrectionConditioningMode::referenceAligned
-            ? "Full response | shared timing reference | direct arrival unknown | boost protection"
+            ? juce::String::fromUTF8 ("전체 응답 · 공통 타이밍 기준 · 직접음 시점 미확인 · 증폭 제한")
             : s.technicalTarget
-            ? "Minimum phase | smoothed response | boost protection | 4096 taps"
+            ? juce::String::fromUTF8 ("최소 위상 · 응답 평활화 · 증폭 제한 · 4096탭")
             : legacy
-            ? "Legacy compatibility: " + smoothingModeLabel (s.smoothingMode)
-                  + ", -" + juce::String (s.maximumCutDb, 1) + " dB cut floor"
+            ? juce::String::fromUTF8 ("기존 설계 호환 · ") + smoothingModeLabel (s.smoothingMode)
+                  + ", -" + juce::String (s.maximumCutDb, 1) + juce::String::fromUTF8 (" dB 감쇠 한도")
             : "Stable: FDW + adaptive smoothing + null protection, -"
                   + juce::String (s.maximumCutDb, 1) + " dB safety floor",
         juce::dontSendNotification);
@@ -1032,7 +1200,7 @@ void FilterDesignComponent::addManualPoint()
     target.manualOffsets.push_back ({ frequencyHz, offsetDb });
     juce::String error;
     if (! workspace->setTargetCurve (std::move (target), error))
-        setStatus ("Manual point: " + error);
+        setStatus (juce::String::fromUTF8 ("수동 목표점 · ") + error);
     else
     {
         ++*previewGeneration;
@@ -1080,7 +1248,7 @@ void FilterDesignComponent::addManualPointFromPlot (double frequencyHz, double v
     juce::String error;
     if (! workspace->setTargetCurve (std::move (target), error))
     {
-        setStatus ("Target point: " + error);
+        setStatus (juce::String::fromUTF8 ("목표점 · ") + error);
         return;
     }
     ++*previewGeneration;
@@ -1104,7 +1272,7 @@ void FilterDesignComponent::updateManualPoint()
     target.manualOffsets[(size_t) index] = { frequencyHz, offsetDb };
     juce::String error;
     if (! workspace->setTargetCurve (std::move (target), error))
-        setStatus ("Manual point: " + error);
+        setStatus (juce::String::fromUTF8 ("수동 목표점 · ") + error);
     else
     {
         ++*previewGeneration;
@@ -1125,7 +1293,7 @@ void FilterDesignComponent::deleteManualPoint()
     target.manualOffsets.erase (target.manualOffsets.begin() + index);
     juce::String error;
     if (! workspace->setTargetCurve (std::move (target), error))
-        setStatus ("Manual point: " + error);
+        setStatus (juce::String::fromUTF8 ("수동 목표점 · ") + error);
     else
     {
         ++*previewGeneration;
@@ -1298,7 +1466,7 @@ void FilterDesignComponent::handlePlotEdit (
     juce::String error;
     if (! workspace->setTargetCurve (std::move (target), error))
     {
-        setStatus ("Target point: " + error);
+        setStatus (juce::String::fromUTF8 ("목표점 · ") + error);
         return;
     }
 
@@ -1316,7 +1484,7 @@ void FilterDesignComponent::handlePlotEdit (
         juce::dontSendNotification);
     selectManualPoint();
     setStatus (
-        "Target point changed. Generate Preview to review the updated correction.");
+        juce::String::fromUTF8 ("목표점을 변경했습니다. 미리 보기를 다시 생성하세요."));
     refreshManualPointSelector();
     workspacePlotRefreshPending = true;
     activatePage();
@@ -1422,13 +1590,13 @@ void FilterDesignComponent::handlePreviewResult (std::uint64_t generation, std::
         workspace->hasInitialisedTargetCurve());
     setStatus (
         pendingPreviewCount > 0
-            ? "Calculating remaining responses..."
-            : batchPreviewError.isNotEmpty() ? "Preview failed: " + batchPreviewError
+            ? juce::String::fromUTF8 ("나머지 응답을 계산하고 있습니다.")
+            : batchPreviewError.isNotEmpty() ? juce::String::fromUTF8 ("미리 보기 실패 · ") + batchPreviewError
             : previewValid
-            ? "Preview ready. Apply will revalidate measurement timing and output topology."
-            : "Preview failed: " + (previewError.isNotEmpty()
+            ? juce::String::fromUTF8 ("미리 보기 준비 완료. 적용할 때 타이밍과 구성을 다시 확인합니다.")
+            : juce::String::fromUTF8 ("미리 보기 실패 · ") + (previewError.isNotEmpty()
                                          ? previewError
-                                         : juce::String ("The correction designer returned no usable FIR.")));
+                                         : juce::String (juce::String::fromUTF8 ("보정 대역과 측정값을 확인하세요."))));
 }
 
 void FilterDesignComponent::exportSelectedFir()
@@ -1448,7 +1616,7 @@ void FilterDesignComponent::exportSelectedFir()
     // Preserve exactly the preview selected when the chooser was opened.
     auto snapshot = std::make_shared<const measurements::CorrectionFilterExport> (
         measurements::CorrectionFilterExport { entry->preview->design.impulseResponse,
-            path->sampleRate, entry->preview->appliedDelayMs, path->stableLabel });
+            path->sampleRate, entry->preview->appliedDelayMs, path->stableLabel, entry->preview->appliedGainDb });
     const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
         .getChildFile ("SPARC-correction-output-" + juce::String (path->routingOutputIndex + 1) + ".wav");
     exportFirChooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8("보정 FIR 내보내기 (float32 모노 WAV)"), suggested, "*.wav");
@@ -1464,11 +1632,14 @@ void FilterDesignComponent::exportSelectedFir()
             {
                 juce::String error;
                 if (measurements::exportCorrectionFilter (*snapshot, selectedFile, error))
-                    safe->setStatus ("FIR exported: " + selectedFile.getFileName()
-                        + ". Alignment delay " + juce::String (snapshot->alignmentDelayMs, 3)
-                        + " ms is metadata only; configure it separately in the destination processor.");
+                    safe->setStatus (juce::String::fromUTF8 ("FIR 저장 완료 · ") + selectedFile.getFileName()
+                        + juce::String::fromUTF8 (". 정렬 지연 ") + juce::String (snapshot->alignmentDelayMs, 3)
+                        + (snapshot->outputGainDb != 0.0
+                               ? juce::String::fromUTF8 (" ms와 출력 게인 ") + juce::String (snapshot->outputGainDb, 2) + " dB"
+                               : juce::String (" ms"))
+                        + juce::String::fromUTF8 ("는 메타데이터입니다. 재생 장치에서 별도로 설정하세요."));
                 else
-                    safe->setStatus ("FIR export failed: " + error);
+                    safe->setStatus (juce::String::fromUTF8 ("FIR 저장 실패 · ") + error);
             }
             // Do not destroy the chooser while its callback is executing.
             const auto outcome = safe->statusLabel.getText();
@@ -1484,13 +1655,16 @@ void FilterDesignComponent::exportSelectedFir()
 
 void FilterDesignComponent::applyPreviews()
 {
+    if (feedback.pending()) return;
     if (workspace == nullptr || ! callbacks.currentOutputTopology) { setStatus (juce::String::fromUTF8("현재 출력 구성을 사용할 수 없습니다.")); return; }
     const auto topology = callbacks.currentOutputTopology();
     if (! topology || topology->sampleRate <= 0.0) { setStatus (juce::String::fromUTF8("현재 출력 구성을 사용할 수 없습니다.")); return; }
     if (! previewRouting || systemAlignmentRevision != workspace->revision()
-        || ! sameCorrectionPlant (*previewRouting, audioEngine.getRoutingState()))
-    { setStatus ("System measurements, correction EQ or routing changed. Generate Preview again."); return; }
-    const auto snapshot = workspace->snapshot();
+        || previewFeeds != room_ui::playbackFeeds (audioEngine)
+        || ! sameCorrectionPlant (*previewRouting, audioEngine.getRoutingState())
+        || raisesUserGain (*workspace, *previewRouting))
+    { setStatus (juce::String::fromUTF8 ("측정이나 출력 설정이 바뀌었습니다. 미리 보기를 다시 생성하세요.")); return; }
+    auto snapshot = workspace->snapshot();
     const auto catalogError = validateCompleteMeasurementCatalog (snapshot.measurements, snapshot.designs, snapshot.measurementPositionId, *topology, true);
     if (catalogError.isNotEmpty()) { setStatus (catalogError); return; }
     std::vector<measurements::RoomCorrectionApplyCandidate> candidates;
@@ -1503,7 +1677,7 @@ void FilterDesignComponent::applyPreviews()
         { setStatus (juce::String::fromUTF8("세트를 적용하려면 포함된 모든 출력에 현재 설정의 유효한 미리 보기가 필요합니다.")); return; }
         if ((! topology->topologyIdentifier.isEmpty() && path->capturedTopologyIdentifier != topology->topologyIdentifier)
             || path->measurementPositionId != snapshot.measurementPositionId)
-        { setStatus ("A measurement no longer matches the current outputs or listening position."); return; }
+        { setStatus (juce::String::fromUTF8 ("현재 출력과 청취 위치에서 다시 측정하세요.")); return; }
         const auto timing = validateSelectedTimingGroup (snapshot, entry);
         if (! timing.valid) { setStatus (timing.error); return; }
         candidates.push_back ({ path->routingOutputIndex, path->outputRole, path->capturedOutputChannelCount,
@@ -1512,10 +1686,12 @@ void FilterDesignComponent::applyPreviews()
             entry.preview->design.valid, entry.restrictedRoleAuthorised });
         included.push_back (&entry);
     }
-    const auto validation = measurements::validateRoomCorrectionApplyCandidates (candidates, *topology);
+    const auto validation = wornBank (*topology)
+        ? measurements::validateWornSubApplyCandidates (candidates, *topology)
+        : measurements::validateRoomCorrectionApplyCandidates (candidates, *topology);
     if (! validation.valid) { setStatus (validation.error); return; }
     const auto directory = appStateStore.getSharedFilterDirectory();
-    if (! directory.createDirectory()) { setStatus ("Could not create the shared filter directory."); return; }
+    if (! directory.createDirectory()) { setStatus (juce::String::fromUTF8 ("공유 필터 폴더의 쓰기 권한을 확인하세요.")); return; }
     if (measurements::pendingRoomCorrectionRequestFile (directory).existsAsFile())
     { setStatus (juce::String::fromUTF8("이전 보정 세트가 대기 중입니다. 적용 완료 뒤 다시 적용하세요.")); return; }
     measurements::RoomCorrectionApplyRequest request;
@@ -1535,7 +1711,7 @@ void FilterDesignComponent::applyPreviews()
         created.push_back (temporaryFile); created.push_back (finalFile);
         if (! writeMonoWav (temporaryFile, preview.design.impulseResponse, topology->sampleRate, error, preview.appliedDelayMs)
             || ! temporaryFile.moveFileTo (finalFile))
-        { cleanup(); setStatus (error.isNotEmpty() ? error : "Could not publish a correction FIR."); return; }
+        { cleanup(); setStatus (error.isNotEmpty() ? error : juce::String::fromUTF8 ("필터 저장 위치를 확인하세요.")); return; }
         request.channels.push_back ({ path.routingOutputIndex, finalFile.getFullPathName(), preview.appliedDelayMs,
             preview.design.summary, path.outputRole, false, false, entry->stableId,
             path.stableLabel.isNotEmpty() ? path.stableLabel : entry->stableId,
@@ -1543,10 +1719,33 @@ void FilterDesignComponent::applyPreviews()
     }
     if (! measurements::writeRoomCorrectionApplyRequest (measurements::pendingRoomCorrectionRequestFile (directory), request, error))
     { cleanup(); setStatus (error); return; }
-    workspace->stageApply (request.requestId, snapshot);
+    workspace->recordOutputGains (snapshot, workspace->withUserGains (*previewRouting));
+    workspace->stageApply (request.requestId, std::move (snapshot));
     routing.noteRoomCorrectionApplyPending (request); hardwareOutputStrip.refreshFromRouting();
-    setStatus ("Correction set pending for " + juce::String ((int) included.size())
-        + " outputs. Applied appears after the audio runtime confirms the entire set.");
+    applyButton.setEnabled (false);
+    generatePreviewButton.setEnabled (false);
+    applyEpoch = workspace->replacementGeneration();
+    feedback.watch (request, routing, *workspace, [this, id = request.requestId] (juce::String text)
+    {
+        applyOutcome = text;
+        if (previewRouting && workspace->appliedRevision() == id)
+        {
+            // The installed filters, delays and gains belong to this preview. Any other edit still outdates it.
+            const auto live = audioEngine.getRoutingState();
+            auto installed = *previewRouting;
+            for (size_t i = 0; i < std::min (installed.outputChannels.size(), live.outputChannels.size()); ++i)
+            {
+                installed.outputChannels[i].convolution = live.outputChannels[i].convolution;
+                installed.outputChannels[i].dsp.delayMs = live.outputChannels[i].dsp.delayMs;
+                installed.outputChannels[i].dsp.gainDb = live.outputChannels[i].dsp.gainDb;
+            }
+            if (sameCorrectionPlant (installed, live)) previewRouting = live;
+        }
+        workspaceUiRefreshPending = true;
+        if (isShowing()) triggerAsyncUpdate();
+        setStatus (text);
+    });
+    setStatus (juce::String::fromUTF8 ("출력 보정 세트 적용을 기다리는 중입니다."));
 }
 void FilterDesignComponent::refreshPlot (
     const measurements::RoomCorrectionWorkspace::Snapshot& snapshot)
@@ -1607,7 +1806,7 @@ void FilterDesignComponent::refreshPlot (
         auto measured = measurement_ui::buildMeasurementPathPlotSeries (
             *path,
             {
-                entry.stableId == selectedStableId ? "Measured" : correctionResponseLabel (*path),
+                entry.stableId == selectedStableId ? juce::String::fromUTF8 ("측정") : correctionResponseLabel (*path),
                 measuredColours[index % measuredColours.size()],
                 entry.stableId == selectedStableId,
                 entry.stableId == selectedStableId
@@ -1673,12 +1872,12 @@ void FilterDesignComponent::refreshPlot (
             }
         }
         if (! selectedEntry->settings.technicalTarget)
-            add ("target", "Legacy target", juce::Colour (0xff6fbf73), std::move (target), snapshot.revision);
+            add ("target", juce::String::fromUTF8 ("기존 목표"), juce::Colour (0xff6fbf73), std::move (target), snapshot.revision);
         else
         {
             const auto activeType = selectedEntry->settings.crossoverType;
             if (activeType == measurements::CrossoverType::off)
-                add ("target-flat", "Target (no crossover)", juce::Colour (0xff6fbf73), std::move (target), snapshot.revision);
+                add ("target-flat", juce::String::fromUTF8 ("목표 (크로스오버 끔)"), juce::Colour (0xff6fbf73), std::move (target), snapshot.revision);
             else for (const auto type : { measurements::CrossoverType::lowPass, measurements::CrossoverType::highPass })
             {
                 auto branch = target;
@@ -1690,7 +1889,7 @@ void FilterDesignComponent::refreshPlot (
                 const auto active = type == activeType;
                 add (type == measurements::CrossoverType::lowPass ? "target-lp" : "target-hp",
                      juce::String (type == measurements::CrossoverType::lowPass ? "LP" : "HP")
-                         + (active ? " target (selected)" : " target (comparison)"),
+                         + (active ? juce::String::fromUTF8 (" 목표 (선택)") : juce::String::fromUTF8 (" 목표 (비교)")),
                      type == measurements::CrossoverType::lowPass ? juce::Colour (0xff6fbf73) : juce::Colour (0xff36a8b5),
                      std::move (branch), snapshot.revision);
                 series.back().highlighted = active;
@@ -1702,31 +1901,31 @@ void FilterDesignComponent::refreshPlot (
         && selectedEntry->preview->design.valid)
     {
         const auto& design = selectedEntry->preview->design;
-        add ("filter", "Correction FIR", juce::Colour (0xffe1a34e),
+        add ("filter", juce::String::fromUTF8 ("보정 FIR"), juce::Colour (0xffe1a34e),
              magnitudeFromComplex (
                  design.frequenciesHz, design.filterComplex),
              selectedEntry->preview->sourceRevision);
-        add ("predicted", "Predicted", juce::Colour (0xffd45d7a),
+        add ("predicted", juce::String::fromUTF8 ("예측"), juce::Colour (0xffd45d7a),
              magnitudeFromComplex (
                  design.frequenciesHz, design.predictedComplex),
              selectedEntry->preview->sourceRevision);
         if (selectedEntry->settings.conditioningMode == measurements::CorrectionConditioningMode::stable
             && ! design.designConditionedDb.empty())
-            add ("stable-conditioned", "Stable conditioned", juce::Colour (0xff7c84cf),
+            add ("stable-conditioned", juce::String::fromUTF8 ("평활 응답"), juce::Colour (0xff7c84cf),
                  magnitudeFromDb (design.frequenciesHz, design.designConditionedDb),
                  selectedEntry->preview->sourceRevision);
     }
     if (systemAlignment.valid && systemAlignmentRevision == snapshot.revision)
     {
-        add ("system-main", "L/R vector average", juce::Colour (0xff70b8dd),
+        add ("system-main", juce::String::fromUTF8 ("좌우 벡터 평균"), juce::Colour (0xff70b8dd),
              magnitudeFromComplex (systemAlignment.frequenciesHz, systemAlignment.mainAverage), snapshot.revision);
-        add ("system-sub", "LFE group", juce::Colour (0xffb99fe8),
+        add ("system-sub", juce::String::fromUTF8 ("SUB 합산"), juce::Colour (0xffb99fe8),
              magnitudeFromComplex (systemAlignment.frequenciesHz, systemAlignment.subwoofer), snapshot.revision);
-        add ("system-sum", "L/R average + LFE", juce::Colour (0xffe8dc70),
+        add ("system-sum", juce::String::fromUTF8 ("좌우 평균 + SUB"), juce::Colour (0xffe8dc70),
              magnitudeFromComplex (systemAlignment.frequenciesHz, systemAlignment.combined), snapshot.revision);
-        add ("system-left", "Left + LFE", juce::Colour (0xff81c995),
+        add ("system-left", juce::String::fromUTF8 ("왼쪽 + SUB"), juce::Colour (0xff81c995),
              magnitudeFromComplex (systemAlignment.frequenciesHz, systemAlignment.leftCombined), snapshot.revision);
-        add ("system-right", "Right + LFE", juce::Colour (0xffd796aa),
+        add ("system-right", juce::String::fromUTF8 ("오른쪽 + SUB"), juce::Colour (0xffd796aa),
              magnitudeFromComplex (systemAlignment.frequenciesHz, systemAlignment.rightCombined), snapshot.revision);
     }
     // Deep stop-band targets should not flatten the useful editing region.
@@ -1741,14 +1940,14 @@ void FilterDesignComponent::refreshPlot (
     std::vector<measurement_ui::MagnitudePlotEditHandle> handles;
     handles.push_back ({
         "curtain-low",
-        "Low",
+        juce::String::fromUTF8 ("하한"),
         selectedEntry->settings.correctionLowHz,
         std::nullopt,
         juce::Colour (0xffd59b45)
     });
     handles.push_back ({
         "curtain-high",
-        "High",
+        juce::String::fromUTF8 ("상한"),
         selectedEntry->settings.correctionHighHz,
         std::nullopt,
         juce::Colour (0xffd59b45)
@@ -1779,14 +1978,14 @@ void FilterDesignComponent::refreshPlot (
         const auto level = snapshot.targetCurve.targetLevelDb;
         const auto order = selectedEntry->settings.linkwitzRileyOrder;
         const auto type = selectedEntry->settings.crossoverType;
-        handles.push_back ({ "technical-level", "Level",
+        handles.push_back ({ "technical-level", juce::String::fromUTF8 ("레벨"),
             type == measurements::CrossoverType::highPass ? frequency * 3.0 : std::max (10.0, frequency / 3.0),
             level, juce::Colour (0xff6fbf73), true });
         if (type != measurements::CrossoverType::off)
         {
-            handles.push_back ({ "technical-crossover", "Crossover", frequency, std::nullopt, juce::Colour (0xff36a8b5) });
+            handles.push_back ({ "technical-crossover", juce::String::fromUTF8 ("크로스오버"), frequency, std::nullopt, juce::Colour (0xff36a8b5) });
             const auto slopeFrequency = type == measurements::CrossoverType::highPass ? frequency / 2.0 : frequency * 2.0;
-            handles.push_back ({ "technical-order", "Slope", slopeFrequency,
+            handles.push_back ({ "technical-order", juce::String::fromUTF8 ("기울기"), slopeFrequency,
                 measurements::technicalCorrectionTargetDb (slopeFrequency, level, type, frequency, order, selectedPath->sampleRate),
                 juce::Colour (0xff9a78bd) });
         }
@@ -1814,9 +2013,9 @@ void FilterDesignComponent::selectResponseForOutput (int outputIndex)
         hardwareOutputStrip.setHighlightedOutputIndex (outputIndex);
         syncControlsFromSelectedEntry();
         generatePreviewButton.setButtonText (juce::String::fromUTF8("미리 보기"));
-        applyButton.setButtonText ("Apply system");
-        setActionAvailability (false, "Select a measured output.",
-                               false, "Select a measured output.");
+        applyButton.setButtonText (juce::String::fromUTF8 ("보정 세트 적용"));
+        setActionAvailability (false, juce::String::fromUTF8 ("측정한 출력을 선택하세요."),
+                               false, juce::String::fromUTF8 ("측정한 출력을 선택하세요."));
         refreshPlot (snapshot);
         const auto identity=routing.getHardwareOutputIdentity(outputIndex);
         setStatus(identity.target+juce::String::fromUTF8 (" · ")+identity.hardware+juce::String::fromUTF8(": 연결된 측정 응답이 없습니다. 위의 개별 EQ·지연·FIR는 측정 없이 편집할 수 있습니다. 측정 기반 설계는 해당 채널을 측정한 뒤 사용하세요."));
@@ -1856,7 +2055,7 @@ void FilterDesignComponent::syncSelectedOutputHighlight (
                               && std::abs (entry->preview->design.sampleRate - path->sampleRate) < 0.5;
     exportFirButton.setEnabled (exportAvailable && exportFirChooser == nullptr);
     exportFirButton.setTooltip (exportAvailable
-        ? "Export the selected preview as float32 mono FIR WAV. Alignment delay is recorded as metadata, not baked into samples."
+        ? juce::String::fromUTF8 ("선택한 FIR을 32비트 부동소수점 모노 WAV로 저장합니다. 정렬 지연과 출력 게인은 메타데이터로만 기록합니다.")
         : juce::String::fromUTF8("FIR을 내보내기 전에 현재 설정의 유효한 미리 보기를 생성하세요."));
     const auto outputIndex = path != nullptr ? path->routingOutputIndex : -1;
     hardwareOutputStrip.setHighlightedOutputIndex (outputIndex>=0?outputIndex:selectedManualOutputIndex);
@@ -1864,42 +2063,48 @@ void FilterDesignComponent::syncSelectedOutputHighlight (
     {
         const auto identity=routing.getHardwareOutputIdentity(outputIndex);
         const auto outputName = identity.target+juce::String::fromUTF8 (" · ")+identity.hardware;
-        generatePreviewButton.setButtonText (entry != nullptr && entry->settings.technicalTarget ? "Preview responses" : "Preview " + outputName);
-        applyButton.setButtonText ("Apply system");
+        generatePreviewButton.setButtonText (entry != nullptr && entry->settings.technicalTarget ? juce::String::fromUTF8 ("미리 보기") : juce::String::fromUTF8 ("미리 보기 · ") + outputName);
+        applyButton.setButtonText (juce::String::fromUTF8 ("보정 세트 적용"));
     }
     else
     {
         generatePreviewButton.setButtonText (juce::String::fromUTF8("미리 보기"));
-        applyButton.setButtonText ("Apply system");
+        applyButton.setButtonText (juce::String::fromUTF8 ("보정 세트 적용"));
     }
 
     if (entry == nullptr || path == nullptr || outputIndex < 0)
     {
-        setActionAvailability (false, "Select a measured output.",
-                               false, "Select a measured output.");
+        setActionAvailability (false, juce::String::fromUTF8 ("측정한 출력을 선택하세요."),
+                               false, juce::String::fromUTF8 ("측정한 출력을 선택하세요."));
         return;
     }
 
+    if (feedback.pending())
+    {
+        const auto reason = juce::String::fromUTF8 ("출력 보정 세트 적용을 기다리는 중입니다.");
+        setActionAvailability (false, reason, false, reason);
+        return;
+    }
     if (path->sampleRate != 48000.0)
     {
-        setActionAvailability (false, "Remeasure at 48 kHz to design correction.", false,
-            "SPARC DSP operates at 48 kHz. This stored measurement uses another sample rate.");
+        setActionAvailability (false, juce::String::fromUTF8 ("48 kHz로 다시 측정하세요."), false,
+            juce::String::fromUTF8 ("저장된 응답의 표본화율이 다릅니다. 48 kHz로 다시 측정하세요."));
         return;
     }
     const auto previewInProgress = activePreviewGeneration != 0
                                 && activePreviewGeneration == previewGeneration->load();
     if (previewInProgress)
     {
-        setActionAvailability (false, "A preview is being generated.",
-                               false, "Wait for the current preview to finish.");
+        setActionAvailability (false, juce::String::fromUTF8 ("미리 보기를 생성하고 있습니다."),
+                               false, juce::String::fromUTF8 ("미리 보기가 끝날 때까지 기다리세요."));
         return;
     }
 
     const auto timing = validateSelectedTimingGroup (measurements, designs, *entry);
     if (! targetCurveInitialised)
     {
-        setActionAvailability (false, "Set the shared target curve before generating a preview.",
-                               false, "Set the shared target curve and generate a preview first.");
+        setActionAvailability (false, juce::String::fromUTF8 ("공통 목표를 먼저 설정하세요."),
+                               false, juce::String::fromUTF8 ("공통 목표를 설정하고 미리 보기를 생성하세요."));
         return;
     }
     if (! timing.valid)
@@ -1911,32 +2116,34 @@ void FilterDesignComponent::syncSelectedOutputHighlight (
     if (! entry->included)
     {
         setActionAvailability (true, {}, false,
-                               "Include all Speaker and LFE outputs before applying the system.");
+                               juce::String::fromUTF8 ("적용할 스피커와 SUB 응답을 포함하세요."));
         return;
     }
     if (! entry->preview)
     {
         setActionAvailability (true, {}, false,
-                               "Generate a preview before applying correction.");
+                               juce::String::fromUTF8 ("적용 전에 미리 보기를 생성하세요."));
         return;
     }
     if (! entry->preview->design.valid)
     {
         setActionAvailability (true, {}, false,
-                               "The current preview is invalid. Generate Preview again.");
+                               juce::String::fromUTF8 ("유효한 미리 보기를 다시 생성하세요."));
         return;
     }
     if (entry->preview->sourceRevision != path->analysisRevision)
     {
         setActionAvailability (true, {}, false,
-                               "The preview is out of date. Generate Preview again.");
+                               juce::String::fromUTF8 ("미리 보기를 다시 생성하세요."));
         return;
     }
     if (! previewRouting || systemAlignmentRevision != workspace->revision()
-        || ! sameCorrectionPlant (*previewRouting, audioEngine.getRoutingState()))
+        || previewFeeds != room_ui::playbackFeeds (audioEngine)
+        || ! sameCorrectionPlant (*previewRouting, audioEngine.getRoutingState())
+        || raisesUserGain (*workspace, *previewRouting))
     {
         setActionAvailability (true, {}, false,
-                               "Timing changed since Preview. Generate Preview again.");
+                               juce::String::fromUTF8 ("출력 설정이 바뀌었습니다. 미리 보기를 다시 생성하세요."));
         return;
     }
     if (! callbacks.currentOutputTopology)
@@ -1963,8 +2170,9 @@ void FilterDesignComponent::syncSelectedOutputHighlight (
         entry->preview->appliedDelayMs, entry->preview->design.valid,
         entry->restrictedRoleAuthorised
     }};
-    const auto validation = measurements::validateRoomCorrectionApplyCandidates (
-        candidates, *topology);
+    const auto validation = wornBank (*topology)
+        ? measurements::validateWornSubApplyCandidates (candidates, *topology)
+        : measurements::validateRoomCorrectionApplyCandidates (candidates, *topology);
     setActionAvailability (true, {}, validation.valid,
                            validation.valid ? juce::String() : validation.error);
 }
@@ -1977,19 +2185,75 @@ void FilterDesignComponent::setActionAvailability (bool previewEnabled,
     generatePreviewButton.setEnabled (previewEnabled);
     applyButton.setEnabled (applyEnabled);
     generatePreviewButton.setTooltip (
-        previewEnabled ? "Generate FIR previews and alignment for the included outputs."
+        previewEnabled ? juce::String::fromUTF8 ("포함한 출력의 필터와 지연을 미리 봅니다.")
                        : previewReason);
     applyButton.setTooltip (
-        applyEnabled ? "Apply all included outputs as one correction set. Routing validates the live topology before installation."
+        applyEnabled ? juce::String::fromUTF8 ("현재 출력 구성을 확인하고 포함된 필터를 한 번에 적용합니다.")
                      : applyReason);
 
     if (! previewEnabled)
-        setStatus ("Preview unavailable: " + previewReason);
+        setStatus (juce::String::fromUTF8 ("미리 보기 불가 · ") + previewReason);
     else if (! applyEnabled)
-        setStatus ("Apply unavailable: " + applyReason);
+        setStatus (juce::String::fromUTF8 ("적용 불가 · ") + applyReason);
+    else if (applyOutcome.isNotEmpty() && applyEpoch == workspace->replacementGeneration())
+        setStatus (applyOutcome);
     else
-        setStatus (juce::String::fromUTF8("미리 보기 적용 준비 완료. 설치 전에 실제 출력 구성을 검증합니다."));
+    {
+        auto message = juce::String::fromUTF8 ("적용 전 예측 응답과 지연을 확인하세요.");
+        if (previewRouting)
+        {
+            const auto userRouting = workspace->withUserGains (*previewRouting);
+            for (const auto& entry : workspace->designEntriesForUi())
+            {
+                const auto* p = workspace->measurementResults().findPath (entry.key);
+                if (! p || ! entry.included || ! entry.preview
+                    || ! juce::isPositiveAndBelow (p->routingOutputIndex, (int) previewRouting->outputChannels.size())) continue;
+                const auto number = juce::String (p->routingOutputIndex + 1);
+                const auto applied = entry.preview->appliedGainDb;
+                const auto live = previewRouting->outputChannels[(size_t) p->routingOutputIndex].dsp.gainDb;
+                if (applied < live - shownGainStepDb)
+                    message += juce::String::fromUTF8 (" 증폭 제한으로 출력 ") + number
+                        + juce::String::fromUTF8 (" 게인을 ") + juce::String (applied, 2)
+                        + juce::String::fromUTF8 (" dB로 낮춥니다.");
+                else if (applied > live + shownGainStepDb)
+                    message += juce::String::fromUTF8 (" 이전 보정이 낮춘 출력 ") + number
+                        + juce::String::fromUTF8 (" 게인을 ") + juce::String (applied, 2)
+                        + juce::String::fromUTF8 (" dB로 올립니다.");
+                else if (workspace->hasUnrecordedCut (*previewRouting, p->routingOutputIndex))
+                    message += juce::String::fromUTF8 (" 출력 ") + number + juce::String::fromUTF8 (" 게인 ") + juce::String (live, 2)
+                        + juce::String::fromUTF8 (" dB는 이전 보정이 설정한 값입니다. 더 크게 하려면 출력 게인을 직접 올리세요.");
+                const auto below = levelBelowTargetDb (*entry.preview, entry.settings);
+                if (below <= 1.0) continue;
+                message += juce::String::fromUTF8 (" 출력 ") + number + juce::String::fromUTF8 ("의 예측 레벨이 목표보다 ")
+                    + juce::String (below, 1) + juce::String::fromUTF8 (" dB 낮습니다.");
+                // Raising the output gain helps only while the design kept it and did not lower it for headroom.
+                const auto kept = keptOutputGainDb (userRouting.outputChannels[(size_t) p->routingOutputIndex].dsp);
+                const auto trimmed = applied < -shownGainStepDb && applied > kept - shownGainStepDb;
+                const auto enough = trimmed && below + applied <= 1.0;
+                if (trimmed)
+                    message += juce::String::fromUTF8 (" 출력 게인이 ") + juce::String (applied, 2)
+                        + (enough ? juce::String::fromUTF8 (" dB입니다. 출력 게인을 올리세요.")
+                                  : juce::String::fromUTF8 (" dB입니다. 출력 게인을 올리고, 그래도 낮으면"));
+                if (! enough)
+                    message += entry.settings.maximumBoostDb < maximumBoostSlider.getMaximum()
+                        ? juce::String::fromUTF8 (" 최대 부스트를 올리거나 목표 레벨을 낮추세요.")
+                        : juce::String::fromUTF8 (" 목표 레벨을 낮추세요.");
+            }
+        }
+        setStatus (message);
+    }
 }
 
-void FilterDesignComponent::setStatus (juce::String text) { statusLabel.setText (std::move (text), juce::dontSendNotification); }
+void FilterDesignComponent::setStatus (juce::String text)
+{
+    if (workspace)
+    {
+        if (applyEpoch == workspace->replacementGeneration() && applyOutcome.isNotEmpty() && !text.contains (applyOutcome))
+            text = applyOutcome + "\n" + text;
+        const auto review = room_ui::review (*workspace, false);
+        if (! text.startsWith (review)) text = review + text;
+    }
+    statusLabel.setTooltip (text);
+    statusLabel.setText (text, juce::dontSendNotification);
+}
 } // namespace xtc

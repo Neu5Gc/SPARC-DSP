@@ -25,17 +25,29 @@ if ($LASTEXITCODE -ne 0) { throw 'Release staging failed' }
 
 ## macOS arm64
 
-먼저 [macOS 이식 PR](https://github.com/Neu5Gc/SPARC-DSP/pull/18)의 구현이 포함된 커밋에서 통합 앱을 빌드합니다. 실제 Mac에서 마이크·시스템 오디오 권한을 승인한 뒤 다른 앱의 신호가 들어오는지, 자기 출력이 되먹임되지 않는지, 장치를 바꿀 수 있는지와 측정 창에서 스윕이 동작하는지 확인하세요. 무음 입력만으로는 수신을 검증할 수 없습니다.
+[macOS 빌드](../../desktop/README.md#macos)와 시험을 마칩니다. 실제 Mac에서 마이크·시스템 오디오 권한을 승인한 뒤 다른 앱의 신호가 들어오는지, 자기 출력이 되먹임되지 않는지, 장치를 바꿀 수 있는지와 측정 창에서 스윕이 동작하는지 확인하세요. 무음 입력만으로는 수신을 검증할 수 없습니다.
 
-Developer ID 서명과 공증을 마치고 공증 티켓이 붙은 앱을 준비합니다. 아래 명령은 키나 인증 정보를 받지 않습니다. 앱과 출력 폴더는 저장소 밖에 두세요.
+Developer ID로 서명하고 공증한 뒤 티켓을 붙입니다. 공증에는 강화된 런타임이 필요합니다. 이때 빌드가 만든 권한 파일을 함께 지정하지 않으면 macOS가 마이크를 묻지도 않고 막고, 다른 회사의 VST3 플러그인도 열리지 않습니다. `$TAG`는 게시할 릴리스 태그이며 앱의 업데이트 확인에 쓰입니다. 서명 전에 넣어야 합니다. `$IDENTITY`와 `$PROFILE`은 본인의 서명 이름과 `notarytool`에 저장한 프로필 이름입니다.
+
+```sh
+cd desktop/build/apps/processor/SPARCDSP_artefacts
+printf %s "$TAG" > "Release/SPARC DSP.app/Contents/Resources/RELEASE-TAG.txt"
+codesign --force --options runtime --timestamp --entitlements JuceLibraryCode/SPARCDSP.entitlements --sign "$IDENTITY" "Release/SPARC DSP.app"
+ditto -c -k --keepParent "Release/SPARC DSP.app" notarize.zip
+xcrun notarytool submit notarize.zip --keychain-profile "$PROFILE" --wait
+xcrun stapler staple "Release/SPARC DSP.app"
+```
+
+아래 명령은 키나 인증 정보를 받지 않습니다. 앱과 출력 폴더는 저장소 밖에 두세요.
 
 ```sh
 python3 -B desktop/scripts/test_package_macos.py
-python3 -B desktop/scripts/package_macos.py "/path/SPARC DSP.app" "/path/JUCE" "$(git rev-parse HEAD)" "/path/SPARC-DSP-macOS-arm64.zip"
+python3 -B desktop/scripts/test_release_files.py
+python3 -B desktop/scripts/package_macos.py "/path/SPARC DSP.app" "/path/JUCE" "$(git rev-parse HEAD)" "/path/SPARC-DSP-macOS-arm64.zip" --release-tag "$TAG"
 shasum -a 256 "/path/SPARC-DSP-macOS-arm64.zip"
 ```
 
-원본과 압축 해제본의 arm64 실행 파일, 권한 설명, SOFA·MIMO 리소스, 서명, 공증 티켓, Gatekeeper 평가를 대조합니다. 합성 시험은 실제 Mac에서의 검사를 대신할 수 없습니다. 새 리소스가 필요하면 목록과 시험을 함께 갱신하세요.
+원본과 압축 해제본의 arm64 실행 파일, 최소 macOS 버전, 아이콘, 권한 설명과 권한 파일, SOFA·MIMO 리소스, 서명, 공증 티켓, Gatekeeper 평가를 대조하고 장치 연결 없이 모든 화면을 그려 봅니다. 합성 시험은 실제 Mac에서의 검사를 대신할 수 없습니다. 새 리소스가 필요하면 목록과 시험을 함께 갱신하세요.
 
 ## 게시 전 점검
 
@@ -43,7 +55,7 @@ shasum -a 256 "/path/SPARC-DSP-macOS-arm64.zip"
 - [ ] 실제 설치 및 제거, 이전 프로젝트 다시 열기, 재생과 측정, 선택 구성 요소를 대상 OS에서 확인했다.
 - [ ] 시험한 OS, 서명 상태, 미검증 기능을 릴리스 설명에 적었다. 실제 게임의 MAT 2.1 객체 위치와 청취 결과를 자동 시험과 구분했다.
 - [ ] 각 플랫폼에서 검증한 파일만 첨부했다. Windows와 Mac을 한 릴리스에 제공할 경우 최종 해시 목록에 양쪽 파일을 모두 넣었다.
-- [ ] 게시 뒤 내려받은 바이트를 해시와 대조하고, README의 다운로드 링크 및 설치된 앱의 업데이트 확인을 검증했다.
+- [ ] 게시 뒤 내려받은 바이트를 해시와 대조하고, README의 다운로드 링크를 검증했다. Windows에서는 설치된 앱의 업데이트 확인도 검증했다.
 
 ## Windows 다운로드가 뒤처지지 않도록 관리하기
 

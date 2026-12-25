@@ -400,6 +400,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
     addChildComponent (inlineFeatureHost);
     inlineFeatureHost.onStackChanged = [this]
     {
+        updatePlayedLevel(); // The level editor may have changed the output trims.
         resized();
         const auto changed = onPreferredHeightChanged;
         if (changed) changed();
@@ -430,7 +431,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
     for (auto* label : { &captureTitle, &captureActionsTitle, &captureActionStatus, &resultsTitle, &previewTitle, &outputLabel, &targetOutputLabel, &measurementInputLabel,
                          &timingReferenceOutputLabel, &timingReferenceDistanceLabel,
                          &sweepRangeLabel, &sweepRangeToLabel, &durationLabel, &gainLabel, &levelBandLabel, &capturedChannelLabel,
-                         &arrivalMethodLabel, &previewModeLabel, &smoothingLabel, &summaryLabel,
+                         &arrivalMethodLabel, &previewModeLabel, &smoothingLabel, &playedLevelLabel,
                          &microphoneCalibrationTitle, &microphoneCalibrationStatusLabel })
         addAndMakeVisible (*label);
 
@@ -482,8 +483,20 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
     microphoneCalibrationTitle.setText (juce::String::fromUTF8("측정 마이크 주파수 응답 보정"), juce::dontSendNotification);
     microphoneCalibrationStatusLabel.setJustificationType (juce::Justification::topLeft);
     microphoneCalibrationStatusLabel.setMinimumHorizontalScale (0.8f);
-    summaryLabel.setJustificationType (juce::Justification::topLeft);
-    summaryLabel.setMinimumHorizontalScale (0.8f);
+    playedLevelLabel.setComponentID ("measurement.playedLevel");
+    playedLevelLabel.setFont (juce::FontOptions (16.0f));
+    playedLevelLabel.setJustificationType (juce::Justification::topLeft);
+    playedLevelLabel.setMinimumHorizontalScale (1.0f);
+    playedLevelLabel.setColour (juce::Label::textColourId, ui::textColour());
+    // Eight outputs do not fit the card, so the summary scrolls.
+    addAndMakeVisible (summaryLabel);
+    summaryLabel.setComponentID ("measurement.summary");
+    summaryLabel.setMultiLine (true);
+    summaryLabel.setReadOnly (true);
+    summaryLabel.setCaretVisible (false);
+    summaryLabel.setScrollbarsShown (true);
+    summaryLabel.setWantsKeyboardFocus (false);
+    ui::styleTextEditor (summaryLabel);
     for (auto* title : { &captureTitle, &resultsTitle, &previewTitle, &microphoneCalibrationTitle })
         title->setFont (juce::FontOptions (22.0f, juce::Font::bold));
 
@@ -585,6 +598,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
             sweepEndSlider.setValue (juce::jmin (sweepEndSlider.getMaximum(),
                                                 sweepStartSlider.getValue() + 1.0),
                                      juce::dontSendNotification);
+        updatePlayedLevel();
     };
     sweepEndSlider.onValueChange = [this]
     {
@@ -592,7 +606,9 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
             sweepStartSlider.setValue (juce::jmax (sweepStartSlider.getMinimum(),
                                                   sweepEndSlider.getValue() - 1.0),
                                        juce::dontSendNotification);
+        updatePlayedLevel();
     };
+    durationSlider.onValueChange = gainSlider.onValueChange = [this] { updatePlayedLevel(); };
     refreshChannelsButton.onClick = [this] { refreshChannelChoices(); };
     outputBox.onChange = [this]
     {
@@ -611,6 +627,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
                     levelBandBox.setSelectedId (2, juce::dontSendNotification);
             }
         }
+        updatePlayedLevel();
     };
     measureButton.onClick = [this]
     {
@@ -663,7 +680,10 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
             microphoneCurveConventionBox.getSelectedId();
         if (! calibration.profile.has_value()
             || (selectedConvention != 1 && selectedConvention != 2))
+        {
+            updateMicrophoneCalibrationControls(); // Back to the meaning in use.
             return;
+        }
         const auto wasAmbiguous = calibration.profile->conventionAmbiguous;
         calibration.profile->convention = selectedConvention == 2
             ? measurements::MicrophoneCalibrationCurveConvention::correctionToAdd
@@ -692,6 +712,11 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
             return;
         }
         selectedMicrophoneMenuId = measurementInputBox.getSelectedId();
+        if (const auto input = getSelectedDiagnosticInputChannel(); input >= 0)
+        {
+            inputMemory.choose (inputDevice, { input, -1 });
+            setMissingInput ({});
+        }
         updateMeasurementInputIdentity (currentMicrophoneIdentity(), false);
         juce::String deviceName;
         auto physicalChannel = -1;
@@ -899,9 +924,26 @@ juce::String OmnidirectionalMeasurementComponent::currentMicrophoneIdentity() co
     auto physicalInput = -1;
     if (! currentMicrophoneInput (inputDevice, physicalInput)) return {};
     const auto endpoint = audioEngine.measurementMicrophoneId();
-    return (endpoint.isNotEmpty() ? "Windows microphone|" + endpoint
-                                 : audioEngine.getDeviceManager().getCurrentAudioDeviceType() + "|" + inputDevice)
-        + "|input:" + juce::String (physicalInput);
+    const auto olderChannel = "|input:" + juce::String (physicalInput);
+    if (endpoint.isNotEmpty()) return "Windows microphone|" + endpoint + olderChannel;
+    const auto type = audioEngine.getDeviceManager().getCurrentAudioDeviceType() + "|";
+    // Older versions wrote "|input:" and could name the output of a device pair. Accept that for
+    // the first input seen with the project, so only a real microphone change counts. The present
+    // form always names the microphone and has its own ending, so it never gets this exception.
+    const auto& stored = roomCorrectionWorkspace->measurementInputIdentity();
+    if (const auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
+        stored == type + inputDevice + olderChannel || (device != nullptr && stored == type + device->getName() + olderChannel))
+    {
+        const auto generation = roomCorrectionWorkspace->replacementGeneration();
+        if (legacyIdentityInput.isEmpty() || legacyIdentityGeneration != generation)
+        {
+            legacyIdentityInput = inputDevice;
+            legacyIdentityGeneration = generation;
+        }
+        if (legacyIdentityInput == inputDevice)
+            return stored;
+    }
+    return type + inputDevice + "|microphone-input:" + juce::String (physicalInput);
 }
 
 bool OmnidirectionalMeasurementComponent::updateMeasurementInputIdentity (
@@ -914,9 +956,7 @@ bool OmnidirectionalMeasurementComponent::updateMeasurementInputIdentity (
         if (identity != roomCorrectionWorkspace->measurementInputIdentity()
             || ! applied.has_value() || applied->measurementInputIdentity != identity)
         {
-            summaryLabel.setText (
-                juce::String::fromUTF8 ("마이크 입력이 적용된 측정 설정과 다릅니다. 검증 전에 이 입력으로 전체 시스템을 다시 측정하세요."),
-                juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("마이크 입력이 적용된 측정 설정과 다릅니다. 검증 전에 이 입력으로 전체 시스템을 다시 측정하세요."));
             return false;
         }
         return true;
@@ -947,7 +987,7 @@ void OmnidirectionalMeasurementComponent::beginLoadMicrophoneCalibration()
     }
 
     microphoneCalibrationChooser = std::make_unique<juce::FileChooser> (
-        juce::String::fromUTF8 ("마이크 보정 불러오기"), appStateStore.getSharedMicCalibrationDirectory(), "*.cal;*.txt;*.csv");
+        juce::String::fromUTF8 ("마이크 보정 불러오기"), appStateStore.getSharedMicCalibrationDirectory(), "*.cal;*.txt;*.csv;*.frd");
     const auto chooserCaptureGeneration = captureGeneration;
     const auto chooserSessionGeneration = audioEngine.getMeasurementSessionGeneration();
     juce::Component::SafePointer<OmnidirectionalMeasurementComponent> safeThis (this);
@@ -1008,12 +1048,23 @@ void OmnidirectionalMeasurementComponent::installMicrophoneCalibrationLoad (
             juce::dontSendNotification);
         return;
     }
+    const auto kept = roomCorrectionWorkspace->microphoneCalibration().profile.has_value()
+        ? juce::String::fromUTF8 (" 기존 보정은 그대로 사용합니다.") : juce::String();
     if (! result)
     {
         updateMicrophoneCalibrationControls();
         updateActionButtons();
-        microphoneCalibrationStatusLabel.setText (juce::String::fromUTF8 ("보정 파일을 불러오지 못했습니다: ") + result.error,
+        microphoneCalibrationStatusLabel.setText (juce::String::fromUTF8 ("보정 파일을 불러오지 못했습니다: ") + result.error + kept,
                                                    juce::dontSendNotification);
+        return;
+    }
+    if (result.profile->points.size() < 2)
+    {
+        updateMicrophoneCalibrationControls();
+        updateActionButtons();
+        microphoneCalibrationStatusLabel.setText (
+            juce::String::fromUTF8 ("이 파일에는 주파수 응답이 없습니다. 측정점이 2개 이상인 보정 파일을 선택하세요.") + kept,
+            juce::dontSendNotification);
         return;
     }
 
@@ -1093,11 +1144,13 @@ void OmnidirectionalMeasurementComponent::updateMicrophoneCalibrationControls()
 
     loadMicrophoneCalibrationButton.setEnabled (interactionEnabled);
     clearMicrophoneCalibrationButton.setEnabled (interactionEnabled && hasProfile);
-    applyMicrophoneFrequencyResponseToggle.setEnabled (interactionEnabled && hasFr && ! ambiguousFr);
-    microphoneCurveConventionBox.setVisible (hasFr && ambiguousFr);
-    microphoneCurveConventionBox.setEnabled (interactionEnabled && hasFr && ambiguousFr);
+    microphoneCurveConventionBox.setVisible (hasFr);
+    microphoneCurveConventionBox.setEnabled (interactionEnabled && hasFr);
+    // A disabled JUCE button keeps its old tick, so enable it for the change.
+    applyMicrophoneFrequencyResponseToggle.setEnabled (true);
     applyMicrophoneFrequencyResponseToggle.setToggleState (calibration.applyFrequencyResponse,
                                                             juce::dontSendNotification);
+    applyMicrophoneFrequencyResponseToggle.setEnabled (interactionEnabled && hasFr && ! ambiguousFr);
     if (hasProfile)
         microphoneCurveConventionBox.setSelectedId (
             ambiguousFr ? 3 : calibration.profile->convention == measurements::MicrophoneCalibrationCurveConvention::correctionToAdd ? 2 : 1,
@@ -1115,7 +1168,7 @@ void OmnidirectionalMeasurementComponent::updateMicrophoneCalibrationControls()
         status << "  FR: " << (ambiguousFr ? juce::String::fromUTF8 ("곡선 의미를 선택하세요.") : calibration.applyFrequencyResponse ? juce::String::fromUTF8 ("적용됨.") : juce::String::fromUTF8 ("꺼짐."));
         if (calibration.profile->phaseAvailable) status << juce::String::fromUTF8 ("  위상 정보는 읽지만 적용하지 않습니다.");
     }
-    else status = juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일 (.cal, .txt, .csv)을 불러오세요.");
+    else status = juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일 (.cal, .txt, .csv, .frd)을 불러오세요.");
     if (microphoneCalibrationLoadWarnings.isNotEmpty()) status << "  " << microphoneCalibrationLoadWarnings;
     microphoneCalibrationStatusLabel.setText (status, juce::dontSendNotification);
 }
@@ -1221,6 +1274,72 @@ int OmnidirectionalMeasurementComponent::resultsCardHeight (int totalWidth) cons
     return resultsCardHeightForWidth (cardWidth) + 12 + resultHandoff.preferredHeight (juce::jmax (0, cardWidth - 36));
 }
 
+int OmnidirectionalMeasurementComponent::fullCaptureCardHeight (int cardWidth) const
+{
+    return captureCardHeight (cardWidth) + (audioEngine.isProcessorIntegrated() ? verificationControlsHeight : 0)
+        + measurementOutputTilesHeight (cardWidth) + playedLevelHeight (cardWidth) + 8;
+}
+
+int OmnidirectionalMeasurementComponent::playedLevelHeight (int cardWidth) const
+{
+    const auto border = playedLevelLabel.getBorderSize();
+    return juce::jmax (44, border.getTopAndBottom() + (int) std::ceil (ui::calculateTextHeight (
+        playedLevelLabel.getText(), (float) juce::jmax (100, cardWidth - 36 - border.getLeftAndRight()),
+        playedLevelLabel.getFont(), ui::textColour())));
+}
+
+// Tells what the sweep plays. Listening volume and output hold do not apply to it.
+void OmnidirectionalMeasurementComponent::updatePlayedLevel()
+{
+    std::vector<int> outputs;
+    if (audioEngine.isProcessorIntegrated())
+        outputs = selectedMeasurementOutputs;
+    else if (const auto index = outputBox.getSelectedId() - 1; juce::isPositiveAndBelow (index, (int) availablePlaybackChannels.size()))
+        outputs.push_back (availablePlaybackChannels[(size_t) index]);
+    if (timingReferenceOutputIndex >= 0) outputs.push_back (timingReferenceOutputIndex); // It plays the markers.
+    double lowest = 0.0, highest = 0.0;
+    for (size_t i = 0; i < outputs.size(); ++i)
+    {
+        const auto trim = audioEngine.getMeasurementChannelTrimDb (outputs[i]);
+        lowest = i == 0 ? trim : juce::jmin (lowest, trim);
+        highest = i == 0 ? trim : juce::jmax (highest, trim);
+    }
+    auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
+    const auto rate = device != nullptr ? device->getCurrentSampleRate() : 0.0;
+    const auto sweep = resolveCurrentSweep (rate > 0.0 ? rate : 48000.0);
+    const auto gain = gainSlider.getValue();
+    auto text = juce::String::fromUTF8 ("측정음은 청취 볼륨과 출력 보류를 무시합니다.\n출력별 레벨 보정 포함 ")
+        + juce::String (gain + lowest, 1) + (lowest == highest ? juce::String() : " ~ " + juce::String (gain + highest, 1)) + " dBFS";
+    if (sweep.valid)
+        text << juce::String::fromUTF8 (" · 실제 대역 ") << juce::String (sweep.definition.startHz, 0) << "~"
+             << juce::String (sweep.definition.endHz, 0) << " Hz";
+    const auto clock = audioEngine.separateClockNotice();
+    if (clock.isNotEmpty()) text << "\n" << clock;
+    if (playedLevelLabel.getText() == text) return;
+    const auto before = playedLevelHeight (juce::jmax (0, getWidth() - 8));
+    playedLevelLabel.setText (text, juce::dontSendNotification);
+    playedLevelLabel.setTooltip (text);
+    if (getWidth() > 0 && before != playedLevelHeight (getWidth() - 8))
+    {
+        resized();
+        if (onPreferredHeightChanged) onPreferredHeightChanged();
+    }
+}
+
+void OmnidirectionalMeasurementComponent::setMissingInput (const juce::String& message)
+{
+    // A refusal for an input that is available again is no longer true.
+    if (missingInput != message && missingInput.isNotEmpty() && workflowProblem == missingInput) workflowProblem.clear();
+    missingInput = message;
+}
+
+void OmnidirectionalMeasurementComponent::showRefusal (const juce::String& message)
+{
+    workflowProblem = message;
+    summaryLabel.setText (message, juce::dontSendNotification);
+    updateWorkflowHeader();
+}
+
 int OmnidirectionalMeasurementComponent::getPreferredContentHeight (int width) const noexcept
 {
     if (inlineFeatureHost.active())
@@ -1234,8 +1353,7 @@ int OmnidirectionalMeasurementComponent::getPreferredContentHeight (int width) c
     return 8 + workflowHeader.preferredHeight (availableWidth) + cardGap
              + measurement_ui::MeasurementWorkspaceLayout::preferredHeight (
                    availableWidth,
-                   captureCardHeight (cardWidth) + (audioEngine.isProcessorIntegrated() ? verificationControlsHeight : 0)
-                       + measurementOutputTilesHeight (cardWidth),
+                   fullCaptureCardHeight (cardWidth),
                    resultsCardHeight (availableWidth),
                    measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight,
                    previewCardHeight,
@@ -1265,8 +1383,7 @@ void OmnidirectionalMeasurementComponent::resized()
     // Standalone Measurements has one more output-routing row than the
     // processor-integrated view, so reserve enough height for both paths.
     const auto workspace = measurement_ui::MeasurementWorkspaceLayout::calculate (
-        area, captureCardHeight (cardWidth) + (audioEngine.isProcessorIntegrated() ? verificationControlsHeight : 0)
-                  + measurementOutputTilesHeight (cardWidth), resultsCardHeight (area.getWidth()),
+        area, fullCaptureCardHeight (cardWidth), resultsCardHeight (area.getWidth()),
         measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight, cardGap, minimumOmniCardWidth);
     captureCard = workspace.captureCard;
     resultsCard = workspace.resultsCard;
@@ -1356,6 +1473,8 @@ void OmnidirectionalMeasurementComponent::resized()
     }
     capture.setTop (juce::jmax (connectionRows.getY(), sweepRows.getY()));
     captureActionsTitle.setBounds(capture.removeFromTop(28));capture.removeFromTop(8);
+    playedLevelLabel.setBounds (capture.removeFromTop (playedLevelHeight (cardWidth)));
+    capture.removeFromTop (8);
     const auto action=measurement_ui::MeasurementActionPairLayout::calculate(capture.removeFromTop(measurement_ui::MeasurementActionPairLayout::preferredHeight(capture.getWidth())));
     measureButton.setBounds(action.primary);checkLevelsButton.setBounds(action.secondary);
     capture.removeFromTop(10);captureActionStatus.setBounds(capture.removeFromTop(96));
@@ -1662,8 +1781,27 @@ void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu()
         });
 }
 
+// Outputs can keep their number and roles while the device, the assignment, the
+// speaker correction or the microphone position changed. Recheck what is stored.
+void OmnidirectionalMeasurementComponent::refreshStoredResultState()
+{
+    auto changed = displayedMeasurementPositionId != roomCorrectionWorkspace->measurementPositionId();
+    displayedMeasurementPositionId = roomCorrectionWorkspace->measurementPositionId();
+    for (auto& capture : captures)
+    {
+        const auto stale = captureTopologyIsStale (capture);
+        changed = changed || stale != capture.topologyStale;
+        capture.topologyStale = stale;
+    }
+    if (! changed) return;
+    refreshOutputDisplayLabels();
+    updateMeasurementTargetButton();
+    updateSummary();
+}
+
 void OmnidirectionalMeasurementComponent::rebuildCapturesFromWorkspace()
 {
+    const auto selectedOutput = selectedRecord() != nullptr ? selectedRecord()->routingOutputIndex : -1;
     const auto replacement = roomCorrectionWorkspace->replacementGeneration();
     if (observedWorkspaceReplacementGeneration != replacement)
     {
@@ -1672,8 +1810,9 @@ void OmnidirectionalMeasurementComponent::rebuildCapturesFromWorkspace()
         timingFailures.clear();
         verificationStatus.clear();
         lastInputAnalysisFailure.clear();
+        workflowProblem.clear();
+        captures.clear(); // Revision numbers of another project can repeat.
     }
-    const auto selectedOutput = selectedRecord() != nullptr ? selectedRecord()->routingOutputIndex : -1;
     std::vector<CaptureRecord> next;
     for (const auto& path : resultSet().pathsInDisplayOrder())
     {
@@ -1690,6 +1829,7 @@ void OmnidirectionalMeasurementComponent::rebuildCapturesFromWorkspace()
         {
             capture.pass.available = ! path.impulseSamples.empty();
             capture.pass.sampleRate = path.sampleRate;
+            capture.pass.sweepRangeHz = path.sweepRangeHz;
             capture.pass.finalResponses[0] = path.impulseSamples;
             capture.pass.directPeakSample = path.validatedDirectPeakSample;
             capture.pass.cropStartSample = 0;
@@ -1726,7 +1866,6 @@ bool OmnidirectionalMeasurementComponent::refreshChannelChoicesInternal (
 
     const auto selectedOutput = outputBox.getSelectedId();
     const auto selectedTarget = targetOutputBox.getSelectedId();
-    const auto selectedPhysicalInput = getSelectedDiagnosticInputChannel();
     const auto selectedTimingReference = timingReferenceOutputBox.getSelectedId();
 
     std::vector<int> nextAvailablePlaybackChannels;
@@ -1735,7 +1874,9 @@ bool OmnidirectionalMeasurementComponent::refreshChannelChoicesInternal (
     auto nextProcessorTargetOutputCount = 0;
     std::vector<OutputRole> nextProcessorTargetRoles;
     microphoneSelector.refresh();
-    nextActiveInputPhysicalChannels = activeChannelIndices (audioEngine.measurementInputMask());
+    const auto activeInputs = audioEngine.measurementInputMask();
+    const auto nextInputDevice = activeInputs.isZero() ? inputDevice : measurement_ui::measurementInputDevice (audioEngine);
+    nextActiveInputPhysicalChannels = activeChannelIndices (activeInputs);
     nextInputChannelDisplayNames = audioEngine.measurementInputNames();
 
     if (auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice())
@@ -1766,12 +1907,17 @@ bool OmnidirectionalMeasurementComponent::refreshChannelChoicesInternal (
         nextProcessorTargetRoles.assign ((size_t) nextProcessorTargetOutputCount, OutputRole::speaker);
 
     if (channelChoicesInitialised
+        && nextInputDevice == inputDevice
         && nextAvailablePlaybackChannels == availablePlaybackChannels
         && nextActiveInputPhysicalChannels == activeInputPhysicalChannels
         && nextInputChannelDisplayNames == inputChannelDisplayNames
         && nextProcessorTargetOutputCount == processorTargetOutputCount
         && nextProcessorTargetRoles == processorTargetRoles)
+    {
+        refreshStoredResultState();
+        updatePlayedLevel();
         return false;
+    }
 
     availablePlaybackChannels = std::move (nextAvailablePlaybackChannels);
     activeInputPhysicalChannels = std::move (nextActiveInputPhysicalChannels);
@@ -1779,10 +1925,12 @@ bool OmnidirectionalMeasurementComponent::refreshChannelChoicesInternal (
     processorTargetOutputCount = nextProcessorTargetOutputCount;
     processorTargetRoles = std::move (nextProcessorTargetRoles);
     channelChoicesInitialised = true;
+    inputDevice = nextInputDevice;
 
     outputBox.clear();
     targetOutputBox.clear();
-    measurementInputBox.clear();
+    // Only the user or a new measurement may change the microphone of the stored results.
+    measurementInputBox.clear (juce::dontSendNotification);
     timingReferenceOutputBox.clear();
 
     for (size_t index = 0; index < availablePlaybackChannels.size(); ++index)
@@ -1826,10 +1974,18 @@ bool OmnidirectionalMeasurementComponent::refreshChannelChoicesInternal (
                                        ? selectedTarget
                                        : (targetOutputBox.indexOfItemId (outputBox.getSelectedId()) >= 0
                                               ? outputBox.getSelectedId() : 1));
-    const auto microphone = std::find (activeInputPhysicalChannels.begin(), activeInputPhysicalChannels.end(), selectedPhysicalInput);
+    auto input = -1;
+    juce::String missing;
+    if (! activeInputPhysicalChannels.empty())
+    {
+        const auto kept = inputMemory.inputsFor (inputDevice, activeInputs, 1);
+        input = kept[0];
+        missing = measurement_ui::MeasurementInputMemory::missingText (kept, activeInputs);
+    }
+    setMissingInput (missing);
+    const auto microphone = std::find (activeInputPhysicalChannels.begin(), activeInputPhysicalChannels.end(), input);
     measurementInputBox.setSelectedId (microphone != activeInputPhysicalChannels.end()
-        ? (int) std::distance (activeInputPhysicalChannels.begin(), microphone) + 1
-        : (activeInputPhysicalChannels.empty() ? 0 : 1), juce::dontSendNotification);
+        ? (int) std::distance (activeInputPhysicalChannels.begin(), microphone) + 1 : 0, juce::dontSendNotification);
     selectedMicrophoneMenuId = measurementInputBox.getSelectedId();
     {
         juce::String deviceName;
@@ -2038,6 +2194,7 @@ void OmnidirectionalMeasurementComponent::updateActionButtons()
         : ! captureConfigurationEnabled && ! actionActive
             ? juce::String (juce::String::fromUTF8 ("현재 작업이 측정 설정을 잠갔습니다. 먼저 해당 작업을 완료하세요."))
         : juce::String();
+    updatePlayedLevel();
     checkLevelsButton.setTooltip (levelCheckActive ? juce::String::fromUTF8 ("레벨 확인을 중지합니다. 기존 측정 결과는 유지됩니다.")
         : unavailable.isNotEmpty() ? unavailable
         : captureActive ? juce::String::fromUTF8 ("측정이나 분석 완료를 기다리거나 중지를 누르세요.")
@@ -2077,6 +2234,8 @@ void OmnidirectionalMeasurementComponent::updateWorkflowHeader()
     if (verificationStatus.isNotEmpty()) context += juce::String::fromUTF8 (" | 검증: 결과 안내 참조");
     auto step = WorkflowStep::setup;
     juce::String next;
+    const auto inputIdentity = currentMicrophoneIdentity();
+    const auto& storedIdentity = roomCorrectionWorkspace->measurementInputIdentity();
     if (selectedExportInFlight)
     {
         step = WorkflowStep::save;
@@ -2103,11 +2262,15 @@ void OmnidirectionalMeasurementComponent::updateWorkflowHeader()
         next = juce::String::fromUTF8 ("마이크 보정 파일을 불러올 때까지 기다리세요.");
     else if (! captureConfigurationEnabled)
         next = juce::String::fromUTF8 ("현재 작업을 완료하면 측정 설정 잠금이 풀립니다.");
+    else if (missingInput.isNotEmpty())
+        next = missingInput;
     else if (workflowProblem.isNotEmpty())
     {
         step = WorkflowStep::review;
         next = workflowProblem + juce::String::fromUTF8 (" 이전 완료 응답은 유지됩니다.");
     }
+    else if (! captures.empty() && inputIdentity.isNotEmpty() && storedIdentity.isNotEmpty() && inputIdentity != storedIdentity)
+        next = juce::String::fromUTF8 ("마이크 입력이 저장된 측정과 다릅니다. 이 입력으로 측정하면 모든 스피커/LFE 출력을 다시 측정해야 합니다.");
     else if (! unresolvedTimingOutputs.empty())
     {
         step = WorkflowStep::review;
@@ -2179,40 +2342,39 @@ void OmnidirectionalMeasurementComponent::beginLevelCheck()
     workflowProblem.clear();
     if (calibrationLoadActive)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일을 불러올 때까지 기다리세요."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일을 불러올 때까지 기다리세요."));
         return;
     }
     if (sharedSessionBusy || audioEngine.isMeasurementWorkflowBusy())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("다른 측정 작업이 진행 중입니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("다른 측정 작업이 진행 중입니다."));
         return;
     }
 
     const auto measurementIndex = measurementInputBox.getSelectedId() - 1;
     if (! juce::isPositiveAndBelow (measurementIndex, (int) activeInputPhysicalChannels.size()))
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("활성 측정 마이크 입력 하나를 선택하세요."), juce::dontSendNotification);
+        showRefusal (missingInput.isNotEmpty() ? missingInput : juce::String::fromUTF8 ("활성 측정 마이크 입력 하나를 선택하세요."));
         return;
     }
 
     if (audioEngine.isProcessorIntegrated() && outputBox.getSelectedId() == 1)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("레벨 확인에 사용할 하드웨어 출력 하나를 선택하세요."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("레벨 확인에 사용할 하드웨어 출력 하나를 선택하세요."));
         return;
     }
 
     const auto outputIndex = outputBox.getSelectedId() - (audioEngine.isProcessorIntegrated() ? 2 : 1);
     if (! juce::isPositiveAndBelow (outputIndex, (int) availablePlaybackChannels.size()))
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("레벨 확인에 사용할 수 있는 출력 하나를 선택하세요."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("레벨 확인에 사용할 수 있는 출력 하나를 선택하세요."));
         return;
     }
 
     auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
     if (device == nullptr || device->getCurrentSampleRate() <= 0.0)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("활성 측정 오디오 장치가 없습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("활성 측정 오디오 장치가 없습니다."));
         return;
     }
 
@@ -2235,8 +2397,7 @@ void OmnidirectionalMeasurementComponent::beginLevelCheck()
     juce::String error;
     if (! acquireMeasurementWorkflow())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("다른 측정이 이미 진행 중입니다."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("다른 측정이 이미 진행 중입니다."));
         return;
     }
     if (! audioEngine.startMeasurementLevelCheck (signals,
@@ -2247,7 +2408,7 @@ void OmnidirectionalMeasurementComponent::beginLevelCheck()
                                                    this))
     {
         releaseMeasurementWorkflow();
-        summaryLabel.setText (juce::String::fromUTF8 ("레벨 확인 시작 실패: ") + error, juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("레벨 확인 시작 실패: ") + error);
         return;
     }
 
@@ -2262,13 +2423,13 @@ juce::String OmnidirectionalMeasurementComponent::verificationExcitationDescript
 {
     juce::String note;
     note += pendingVerificationOutputs.size() > 1
-        ? " Unit " + juce::String (pendingVerificationInputIndex == 0 ? "L" : "R") + " post-XTC input excitation; selected output gains:"
-        : juce::String (" Single-output excitation gain is 1; selected output gains:");
+        ? juce::String::fromUTF8 (" XTC 뒤 입력 ") + (pendingVerificationInputIndex == 0 ? "L" : "R") + juce::String::fromUTF8 ("에 신호를 넣었습니다. 선택한 출력의 게인:")
+        : juce::String::fromUTF8 (" 단일 출력의 신호 게인은 1입니다. 선택한 출력의 게인:");
     for (size_t index = 0; index < pendingVerificationOutputs.size(); ++index)
         note += " " + juce::String (pendingVerificationOutputs[index] + 1) + "="
-            + (index < pendingVerificationChannelGains.size() ? juce::String (pendingVerificationChannelGains[index], 1) : "unknown");
-    note += ". Playback gain " + juce::String (pendingVerificationPlaybackGainDb, 1)
-        + " dB. Compare at the same raw-measurement playback and microphone gains; stored IR scale is acquisition-relative.";
+            + (index < pendingVerificationChannelGains.size() ? juce::String (pendingVerificationChannelGains[index], 1) : juce::String::fromUTF8 ("알 수 없음"));
+    note += juce::String::fromUTF8 (". 재생 게인 ") + juce::String (pendingVerificationPlaybackGainDb, 1)
+        + juce::String::fromUTF8 (" dB. 원래 측정과 재생·마이크 게인이 같을 때만 레벨을 비교하세요.");
     return note;
 }
 
@@ -2302,9 +2463,10 @@ bool OmnidirectionalMeasurementComponent::prepareVerificationExcitation (juce::S
 
 void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
 {
+    workflowProblem.clear();
     if (roomCorrectionWorkspace == nullptr)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("룸 보정 작업 공간을 사용할 수 없습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("룸 보정 작업 공간을 사용할 수 없습니다."));
         return;
     }
     rebuildCapturesFromWorkspace();
@@ -2312,13 +2474,12 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         || ! roomCorrectionWorkspace->appliedSnapshot().has_value()
         || audioEngine.getProcessorAppliedRevision() == 0))
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("보정 출력 검증 전에 전체 시스템 보정을 적용하세요."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("보정 출력 검증 전에 전체 시스템 보정을 적용하세요."));
         return;
     }
     if (calibrationLoadActive)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일을 불러올 때까지 기다리세요."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일을 불러올 때까지 기다리세요."));
         return;
     }
     if (sharedSessionBusy || audioEngine.isMeasurementWorkflowBusy())
@@ -2329,14 +2490,14 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
     const auto measurementIndex = measurementInputBox.getSelectedId() - 1;
     if (! juce::isPositiveAndBelow (measurementIndex, (int) activeInputPhysicalChannels.size()))
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("활성 측정 마이크 입력 하나를 선택하세요."), juce::dontSendNotification);
+        showRefusal (missingInput.isNotEmpty() ? missingInput : juce::String::fromUTF8 ("활성 측정 마이크 입력 하나를 선택하세요."));
         return;
     }
     const auto measurementInputChannel = activeInputPhysicalChannels[(size_t) measurementIndex];
     auto* device = const_cast<juce::AudioIODevice*> (audioEngine.getDeviceManager().getCurrentAudioDevice());
     if (device == nullptr || device->getCurrentSampleRate() <= 0.0)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("활성 측정 오디오 장치가 없습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("활성 측정 오디오 장치가 없습니다."));
         return;
     }
 
@@ -2344,7 +2505,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
     if (! updateMeasurementInputIdentity (inputIdentity, verification))
     {
         if (inputIdentity.isEmpty())
-            summaryLabel.setText (juce::String::fromUTF8 ("측정 전에 사용할 수 있는 마이크 입력 장치를 선택하세요."), juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("측정 전에 사용할 수 있는 마이크 입력 장치를 선택하세요."));
         return;
     }
     refreshOutputRouting();
@@ -2354,10 +2515,9 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         || ! measurements::omnidirectionalPolicyForRole (
                  processorTargetRoles[(size_t) selectedTimingReference]).allowTimingReference)
     {
-        summaryLabel.setText (audioEngine.isProcessorIntegrated()
+        showRefusal (audioEngine.isProcessorIntegrated()
                                   ? juce::String::fromUTF8 ("재생 구성 → 출력 채널 배정에서 FL을 지정한 뒤 측정하세요.")
-                                  : juce::String::fromUTF8 ("음향 시간 기준으로 사용할 스피커 출력을 선택하세요."),
-                              juce::dontSendNotification);
+                                  : juce::String::fromUTF8 ("음향 시간 기준으로 사용할 스피커 출력을 선택하세요."));
         return;
     }
 
@@ -2371,8 +2531,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
     const auto& explicitPolicy = measurements::omnidirectionalPolicyForRole (explicitRole);
     if (explicitlySelectedOutput >= 0 && ! explicitPolicy.allowExplicitMeasurement)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("선택한 출력 역할은 직접 측정할 수 없습니다."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("선택한 출력 역할은 직접 측정할 수 없습니다."));
         return;
     }
     if (explicitlySelectedOutput >= 0
@@ -2410,10 +2569,9 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
     const auto resolvedSweep = resolveCurrentSweep (sampleRate);
     if (! resolvedSweep.valid || activeProcessingOptions.outputLength <= 0)
     {
-        summaryLabel.setText (resolvedSweep.error.isNotEmpty()
+        showRefusal (resolvedSweep.error.isNotEmpty()
                                   ? resolvedSweep.error
-                                  : juce::String (juce::String::fromUTF8 ("무지향 응답 보관 설정이 유효하지 않습니다.")),
-                              juce::dontSendNotification);
+                                  : juce::String (juce::String::fromUTF8 ("무지향 응답 보관 설정이 유효하지 않습니다.")));
         return;
     }
     saveMeasurementPreferences();
@@ -2424,14 +2582,14 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         : 0.0;
     if (! std::isfinite (extraTailSeconds) || extraTailSeconds > 10.0)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("적용된 출력 지연이 검증 녹음 범위를 벗어납니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("적용된 출력 지연이 검증 녹음 범위를 벗어납니다."));
         return;
     }
     sweepDefinition.tailSamples += (int) std::ceil (extraTailSeconds * sampleRate);
     activeSweep = BrirMeasurementProcessor::prepareSweep (sweepDefinition);
     if (activeSweep.playbackSignal.empty())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("스윕 준비에 실패했습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("스윕 준비에 실패했습니다."));
         return;
     }
 
@@ -2459,7 +2617,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         const auto outputIndex = outputBox.getSelectedId() - (audioEngine.isProcessorIntegrated() ? 2 : 1);
         if (! juce::isPositiveAndBelow (outputIndex, (int) availablePlaybackChannels.size()))
         {
-            summaryLabel.setText (juce::String::fromUTF8 ("측정할 하드웨어 출력을 선택하세요."), juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("측정할 하드웨어 출력을 선택하세요."));
             return;
         }
         const auto targetOutputIndex = audioEngine.isProcessorIntegrated()
@@ -2467,7 +2625,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
             : targetOutputBox.getSelectedId() - 1;
         if (! juce::isPositiveAndBelow (targetOutputIndex, processorTargetOutputCount))
         {
-            summaryLabel.setText (juce::String::fromUTF8 ("선택한 SPARC 출력 대상을 사용할 수 없습니다."), juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("선택한 SPARC 출력 대상을 사용할 수 없습니다."));
             return;
         }
         pendingBatchTargets.push_back ({
@@ -2481,8 +2639,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
     }
     if (pendingBatchTargets.empty())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("측정할 스피커 또는 LFE 출력을 하나 이상 선택하세요."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("측정할 스피커 또는 LFE 출력을 하나 이상 선택하세요."));
         return;
     }
 
@@ -2506,8 +2663,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
             referencePlaybackChannel = selectedTimingReference;
         else
         {
-            summaryLabel.setText (juce::String::fromUTF8 ("독립 측정의 음향 시간 기준에는 대상과 기준 출력의 명확한 논리 채널 / 장치 채널 연결이 필요합니다."),
-                                  juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("독립 측정의 음향 시간 기준에는 대상과 기준 출력의 명확한 논리 채널 / 장치 채널 연결이 필요합니다."));
             return;
         }
     }
@@ -2518,8 +2674,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         device->getCurrentSampleRate(), activeSweep, activeTimingSettings);
     if (! activeTimingSequence.valid)
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("음향 시간 측정 준비 실패: ") + activeTimingSequence.error,
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("음향 시간 측정 준비 실패: ") + activeTimingSequence.error);
         return;
     }
 
@@ -2528,15 +2683,14 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         juce::String verificationError;
         if (! prepareVerificationExcitation (verificationError))
         {
-            summaryLabel.setText (verificationError, juce::dontSendNotification);
+            showRefusal (verificationError);
             return;
         }
     }
 
     if (! acquireMeasurementWorkflow())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("다른 측정이 이미 진행 중입니다."),
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("다른 측정이 이미 진행 중입니다."));
         return;
     }
 
@@ -2583,7 +2737,7 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
     if (pendingBatchTargets.empty())
     {
         resetCaptureSequenceState();
-        summaryLabel.setText (juce::String::fromUTF8 ("사용할 측정 대상이 없습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("사용할 측정 대상이 없습니다."));
         return;
     }
 
@@ -2591,7 +2745,7 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
     if (device == nullptr || pendingMeasurementInputChannel < 0)
     {
         stopActiveAction();
-        summaryLabel.setText (juce::String::fromUTF8 ("측정 입력을 사용할 수 없게 됐습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("측정 입력을 사용할 수 없게 됐습니다."));
         return;
     }
 
@@ -2607,9 +2761,8 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
     if (! subsequentTimingSequence.valid)
     {
         resetCaptureSequenceState();
-        summaryLabel.setText (juce::String::fromUTF8 ("다중 출력 시간 측정 준비 실패: ")
-                                  + subsequentTimingSequence.error,
-                              juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("다중 출력 시간 측정 준비 실패: ")
+                                  + subsequentTimingSequence.error);
         return;
     }
 
@@ -2630,8 +2783,7 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
         if (! shiftedSchedule)
         {
             resetCaptureSequenceState();
-            summaryLabel.setText (juce::String::fromUTF8 ("다중 출력 측정의 전체 시간이 너무 깁니다."),
-                                  juce::dontSendNotification);
+            showRefusal (juce::String::fromUTF8 ("다중 출력 측정의 전체 시간이 너무 깁니다."));
             return;
         }
 
@@ -2671,12 +2823,12 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
     if (! started)
     {
         resetCaptureSequenceState();
-        summaryLabel.setText (juce::String::fromUTF8 ("측정 시작 실패: ") + error, juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("측정 시작 실패: ") + error);
         return;
     }
 
     summaryLabel.setText (verificationCapture
-        ? (pendingVerificationOutputs.size() > 1 ? "Unit " + juce::String (pendingVerificationInputIndex == 0 ? "L" : "R") + juce::String::fromUTF8 (" + 연결된 LFE 검증: ") : juce::String (juce::String::fromUTF8 ("단일 출력 검증: ")))
+        ? (pendingVerificationOutputs.size() > 1 ? juce::String::fromUTF8 ("입력 ") + (pendingVerificationInputIndex == 0 ? "L" : "R") + juce::String::fromUTF8 (" + 연결된 LFE 검증: ") : juce::String (juce::String::fromUTF8 ("단일 출력 검증: ")))
             + juce::String ((int) pendingVerificationOutputs.size()) + juce::String::fromUTF8 ("개 선택 출력...")
         : juce::String::fromUTF8 ("측정 중: ") + juce::String ((int) pendingBatchTargets.size())
                               + (pendingBatchTargets.size() == 1 ? juce::String::fromUTF8 ("개 출력...") : juce::String::fromUTF8 ("개 출력...")),
@@ -2694,7 +2846,7 @@ void OmnidirectionalMeasurementComponent::handleBatchCaptureFinished (
         || pendingAppliedWorkspaceRevision != roomCorrectionWorkspace->appliedRevision()))
     {
         resetCaptureSequenceState();
-        summaryLabel.setText (juce::String::fromUTF8 ("검증 결과 폐기: 녹음 중 적용된 시스템이 바뀌었습니다."), juce::dontSendNotification);
+        showRefusal (juce::String::fromUTF8 ("검증 결과 폐기: 녹음 중 적용된 시스템이 바뀌었습니다."));
         return;
     }
     pendingVerificationLimited = result.outputProtectionTriggered || result.clipLatched[0]
@@ -2733,7 +2885,7 @@ void OmnidirectionalMeasurementComponent::handleBatchCaptureFinished (
                 unresolvedTimingOutputs, target.routingOutputIndex, decision.unresolved);
             timingFailures.push_back (
                 juce::String::fromUTF8("출력 ") + juce::String (target.routingOutputIndex + 1)
-                + ": capture failed: " + result.error
+                + juce::String::fromUTF8 (": 측정 실패: ") + result.error
                 + (hasPriorValidResult ? juce::String::fromUTF8 (" 이전 유효 결과는 유지됩니다.") : ""));
         }
         resetCaptureSequenceState();
@@ -2744,9 +2896,8 @@ void OmnidirectionalMeasurementComponent::handleBatchCaptureFinished (
     if (! audioEngine.beginMeasurementPostProcessing (this))
     {
         resetCaptureSequenceState();
-        summaryLabel.setText (
-            juce::String::fromUTF8 ("다른 측정이 진행 중이어서 분석을 시작하지 못했습니다."),
-            juce::dontSendNotification);
+        showRefusal (
+            juce::String::fromUTF8 ("다른 측정이 진행 중이어서 분석을 시작하지 못했습니다."));
         return;
     }
 
@@ -2858,6 +3009,7 @@ bool OmnidirectionalMeasurementComponent::installVerificationResult (CaptureAnal
     path.measurementPositionId = pendingMeasurementPositionId;
     path.capturedUtc = juce::Time::getCurrentTime().toISO8601 (true);
     path.impulseSamples = std::move (analysed.pass.finalResponses[0]);
+    path.sweepRangeHz = analysed.pass.sweepRangeHz;
     path.validatedDirectPeakSample = analysed.timing.status == measurements::AcousticTimingStatus::referenceAligned
         ? -1 : juce::jlimit (0, (int) path.impulseSamples.size() - 1,
             analysed.pass.directPeakSample - analysed.pass.cropStartSample);
@@ -2877,11 +3029,11 @@ bool OmnidirectionalMeasurementComponent::installVerificationResult (CaptureAnal
     path.verificationAppliedRevision = pendingAppliedRevision;
     path.verificationLimited = pendingVerificationLimited;
     path.verificationNote = pendingVerificationLimited
-        ? "Limited: input clipping, non-finite input or output protection was observed. Lower playback level and verify again."
-        : "Excited at the hardware-output input through correction, gain, delay and protection. Input taste EQ, XTC and Spatial processing are excluded.";
+        ? juce::String::fromUTF8 ("제한됨: 입력이 한계에 도달했거나 출력 보호가 작동했습니다. 재생 레벨을 낮추고 다시 검증하세요.")
+        : juce::String::fromUTF8 ("하드웨어 출력의 보정·게인·지연·보호를 거쳐 측정했습니다. 전체 입력 EQ·XTC·공간 처리는 포함하지 않습니다.");
     path.verificationNote += verificationExcitationDescription();
     if (analysed.timing.status == measurements::AcousticTimingStatus::referenceAligned)
-        path.verificationNote += " Reference-aligned response; direct arrival and distance are unknown.";
+        path.verificationNote += juce::String::fromUTF8 (" 기준 스피커에 맞춘 응답이라 직접음 도착 시간과 거리는 알 수 없습니다.");
     measurements::RoomCorrectionWorkspace::Snapshot snapshot;
     snapshot.measurementPositionId = pendingMeasurementPositionId;
     snapshot.measurementInputIdentity = pendingMeasurementInputIdentity;
@@ -2986,9 +3138,7 @@ bool OmnidirectionalMeasurementComponent::installCaptureAnalysisResult (
         analysed.capturedOutputChannelCount;
     record.capturedOutputRoles =
         std::move (analysed.capturedOutputRoles);
-    record.topologyStale =
-        record.capturedOutputChannelCount != processorTargetOutputCount
-        || record.capturedOutputRoles != processorTargetRoles;
+    record.topologyStale = captureTopologyIsStale (record);
     record.visible = visible;
     record.selectedForExport = selectedForExport;
     record.pass = std::move (analysed.pass);
@@ -3009,6 +3159,10 @@ bool OmnidirectionalMeasurementComponent::installCaptureAnalysisResult (
         ? measurements::ImpulseWindowSettings {} : impulseWindow;
     if (! updateResultTarget (record))
         return false;
+    // Only the final response is used from here on. The recordings are large.
+    record.pass.rawInputs = {};
+    record.pass.deconvolvedResponses = {};
+    record.pass.finalResponses[1] = {};
     if (const auto* installed = resultSet().findPath ({
         { measurements::MeasurementTargetDomain::hardwareOutput, routingOutput },
         measurements::MeasurementReceiverRole::omnidirectionalMicrophone }))
@@ -3016,6 +3170,7 @@ bool OmnidirectionalMeasurementComponent::installCaptureAnalysisResult (
     if (previous != captures.end()) *previous = std::move (record); else captures.push_back (std::move (record));
     if (! roomCorrectionWorkspace->hasInitialisedTargetCurve()
         && analysed.initialTargetLevel.has_value()
+        && usableTimingForOutput (analysed.timing, analysed.outputRole)
         && analysed.targetLevelCalibration == roomCorrectionWorkspace->microphoneCalibration())
     {
         auto target = measurements::TargetCurveModel::makeFlat();
@@ -3392,6 +3547,7 @@ bool OmnidirectionalMeasurementComponent::updateResultTarget (const CaptureRecor
     path.capturedOutputChannelCount = record.capturedOutputChannelCount;
     path.capturedOutputRoles = record.capturedOutputRoles;
     path.impulseSamples = record.pass.finalResponses[0];
+    path.sweepRangeHz = record.pass.sweepRangeHz;
     if (record.acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned)
         path.validatedDirectPeakSample = -1;
     else if (! path.impulseSamples.empty())
@@ -3451,6 +3607,8 @@ void OmnidirectionalMeasurementComponent::updateSummary()
             if(audioEngine.processorResponseCalibrationIdentityProvider && !measurements::responseCalibrationMatches(
                 capture.responseCalibrationIdentity,audioEngine.processorResponseCalibrationIdentityProvider()))
                 text += juce::String::fromUTF8("  스피커 보정 변경 · 현재 설정으로 다시 측정하세요.\n");
+            if (capture.measurementPositionId != roomCorrectionWorkspace->measurementPositionId())
+                text += juce::String::fromUTF8 ("  마이크 위치나 입력 변경 · 보정하려면 다시 측정하세요.\n");
             const auto& timing = capture.acousticTiming;
             text += juce::String::fromUTF8 ("  시간 ") + measurements::toDisplayString (timing.status)
                  + juce::String::fromUTF8 (" | 기준 출력 ") + (timing.referenceOutputIndex >= 0
@@ -3475,6 +3633,9 @@ void OmnidirectionalMeasurementComponent::updateSummary()
             }
             if (timing.clockDriftAvailable)
                 text += juce::String::fromUTF8 (" | 클록 변동 ") + juce::String (timing.clockDriftPpm, 1) + " ppm";
+            if (capture.pass.sweepRangeHz)
+                text += juce::String::fromUTF8 (" | 스윕 ") + juce::String ((*capture.pass.sweepRangeHz)[0], 0) + "~"
+                     + juce::String ((*capture.pass.sweepRangeHz)[1], 0) + " Hz";
             if (timing.message.isNotEmpty())
                 text += " | " + timing.message;
             text += "\n";
@@ -3669,7 +3830,7 @@ void OmnidirectionalMeasurementComponent::openImpulseWindowSettings()
                        juce::jmax (0, (int) record->pass.finalResponses[0].size() - 1),
                        record->pass.directPeakSample - record->pass.cropStartSample);
     const auto irStart = measurements::findRewStyleIrStart (
-        record->pass.finalResponses[0], directPeak);
+        record->pass.finalResponses[0], directPeak, record->pass.sampleRate);
     const auto routingOutput = record->routingOutputIndex;
     const auto dialogGeneration = captureGeneration;
     const auto dialogSessionGeneration = audioEngine.getMeasurementSessionGeneration();
@@ -3679,7 +3840,7 @@ void OmnidirectionalMeasurementComponent::openImpulseWindowSettings()
         record->impulseWindow,
         record->pass.sampleRate,
         (int) record->pass.finalResponses[0].size(),
-        irStart.sample,
+        irStart.reliable ? irStart.sample : -1,
         directPeak,
         [safeThis = juce::Component::SafePointer<OmnidirectionalMeasurementComponent> (this),
          routingOutput,
@@ -3752,8 +3913,19 @@ bool OmnidirectionalMeasurementComponent::canExportSelectedPaths() const
         && ! audioEngine.isMeasurementWorkflowBusy() && resultSet().hasSelectedPaths();
 }
 
-void OmnidirectionalMeasurementComponent::exportSelectedPaths()
+// Shows the outcome here and passes it on to the page that asked for the export.
+void OmnidirectionalMeasurementComponent::finishExport (bool succeeded, const juce::String& message, const juce::File& folder)
 {
+    if (message.isNotEmpty())
+        summaryLabel.setText (message, juce::dontSendNotification);
+    if (const auto report = std::exchange (exportReport, {}))
+        report (succeeded, message, folder);
+}
+
+void OmnidirectionalMeasurementComponent::exportSelectedPaths (ExportReport report)
+{
+    finishExport (false, {}); // A newer request replaces one whose dialog is still open.
+    exportReport = std::move (report);
     exportSelectedCaptureSet();
 }
 
@@ -3761,14 +3933,13 @@ void OmnidirectionalMeasurementComponent::exportSelectedCaptureSet()
 {
     if (isActionActive() || sharedSessionBusy || audioEngine.isMeasurementWorkflowBusy())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("측정 중에는 경로를 내보낼 수 없습니다."),
-                              juce::dontSendNotification);
+        finishExport (false, juce::String::fromUTF8 ("측정 중에는 경로를 내보낼 수 없습니다."));
         return;
     }
 
     if (! resultSet().hasSelectedPaths())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("내보낼 측정 출력을 하나 이상 선택하세요."), juce::dontSendNotification);
+        finishExport (false, juce::String::fromUTF8 ("내보낼 측정 출력을 하나 이상 선택하세요."));
         return;
     }
 
@@ -3797,17 +3968,20 @@ void OmnidirectionalMeasurementComponent::exportSelectedCaptureSet()
                                  exportGeneration,
                                  exportSessionGeneration] (const juce::FileChooser& chooser)
                                 {
-                                    if (safeThis == nullptr || chooser.getResult() == juce::File())
+                                    if (safeThis == nullptr)
                                         return;
+                                    if (chooser.getResult() == juce::File())
+                                    {
+                                        safeThis->finishExport (false, {});
+                                        return;
+                                    }
                                     if (safeThis->isActionActive()
                                         || safeThis->sharedSessionBusy
                                         || safeThis->audioEngine.isMeasurementWorkflowBusy()
                                         || safeThis->captureGeneration != exportGeneration
                                         || safeThis->audioEngine.getMeasurementSessionGeneration() != exportSessionGeneration)
                                     {
-                                        safeThis->summaryLabel.setText (
-                                            juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 선택한 경로를 내보내지 않았습니다."),
-                                            juce::dontSendNotification);
+                                        safeThis->finishExport (false, juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 선택한 경로를 내보내지 않았습니다."));
                                         return;
                                     }
 
@@ -3825,13 +3999,13 @@ bool OmnidirectionalMeasurementComponent::startSelectedCaptureExport (
         || audioEngine.isMeasurementWorkflowBusy() || ! snapshot
         || ! snapshot->hasSelectedPaths() || target == juce::File())
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("측정이 진행 중이거나 사용할 수 없으면 선택한 경로를 저장할 수 없습니다. 기존 응답은 유지됩니다."), juce::dontSendNotification);
+        finishExport (false, juce::String::fromUTF8 ("측정이 진행 중이거나 사용할 수 없으면 선택한 경로를 저장할 수 없습니다. 기존 응답은 유지됩니다."));
         return false;
     }
     auto lease = std::make_shared<int> (0);
     if (! audioEngine.beginMeasurementWorkflow (lease.get()))
     {
-        summaryLabel.setText (juce::String::fromUTF8 ("다른 작업이 측정 세션을 사용 중입니다. 완료한 뒤 저장하세요."), juce::dontSendNotification);
+        finishExport (false, juce::String::fromUTF8 ("다른 작업이 측정 세션을 사용 중입니다. 완료한 뒤 저장하세요."));
         return false;
     }
     selectedExportLease = lease;
@@ -3863,10 +4037,14 @@ bool OmnidirectionalMeasurementComponent::startSelectedCaptureExport (
             owner->selectedExportLease.reset();
             owner->selectedExportInFlight = false;
             owner->updateCaptureConfigurationControls();
+            const auto message = result.succeeded
+                ? juce::String (juce::String::fromUTF8 ("측정 WAV와 해당 JSON 메타데이터를 내보냈습니다. 전체 보정 작업 공간을 유지하려면 프로젝트를 저장하세요."))
+                : juce::String::fromUTF8 ("선택 항목 내보내기 실패: ") + result.error;
+            const auto folder = result.succeeded ? result.target.getParentDirectory() : juce::File();
             if (current)
-                owner->summaryLabel.setText (result.succeeded
-                    ? juce::String::fromUTF8 ("측정 WAV와 해당 JSON 메타데이터를 내보냈습니다. 전체 보정 작업 공간을 유지하려면 프로젝트를 저장하세요.")
-                    : juce::String::fromUTF8 ("선택 항목 내보내기 실패: ") + result.error, juce::dontSendNotification);
+                owner->finishExport (result.succeeded, message, folder);
+            else if (const auto report = std::exchange (owner->exportReport, {}))
+                report (result.succeeded, message, folder); // The status line belongs to newer work.
         }), true);
     return true;
 }

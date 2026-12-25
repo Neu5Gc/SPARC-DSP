@@ -76,6 +76,8 @@ def compare(exe, root, domain, backend, variant):
     for key in ("magnitude_rms_db", "phase_rms_deg", "maximum_row_gain_db"):
         np.testing.assert_allclose(reference[key], native[key], atol=1e-4, err_msg=key)
     assert len(reference["curves"]) == len(native["curves"])
+    for key in ("added_delay_ms", "reserved_delay_ms", "processing_latency_samples", "iir_decay_limit_active"):
+        assert reference[key] == native[key], key
     for ref, current in zip(reference["curves"], native["curves"]):
         assert (ref["position"], ref["input"]) == (current["position"], current["input"])
         np.testing.assert_allclose(ref["frequency"], current["frequency"], atol=1e-8)

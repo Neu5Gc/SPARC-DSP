@@ -13,7 +13,6 @@ constexpr double minimumPlausibleCrossItdUs = -250.0;
 constexpr double maximumPlausibleCrossItdUs = 1400.0;
 constexpr double weakCrossWarningDb = -55.0;
 constexpr double minimumExpectedDirectWindowRelativeDb = -40.0;
-constexpr double earliestCrossCandidateRelativeDb = -30.0;
 constexpr double suspiciousExpectedDirectWindowRelativeDb = -6.0;
 
 struct PeakInfo
@@ -57,62 +56,19 @@ PeakInfo findPeak (const std::vector<float>& samples)
     return findPeakInRange (samples, 0, (int) samples.size() - 1);
 }
 
-PeakInfo findEarliestLocalPeakInRangeAbove (const std::vector<float>& samples,
-                                            int startSample,
-                                            int endSample,
-                                            float minimumAbs)
-{
-    PeakInfo result;
-    if (samples.empty() || minimumAbs <= 0.0f)
-        return result;
-
-    const auto start = juce::jlimit (0, (int) samples.size() - 1, startSample);
-    const auto end = juce::jlimit (0, (int) samples.size() - 1, endSample);
-    if (end < start)
-        return result;
-
-    for (int index = start; index <= end; ++index)
-    {
-        const auto sample = samples[(size_t) index];
-        if (! std::isfinite (sample))
-            continue;
-
-        const auto magnitude = std::abs (sample);
-        if (magnitude < minimumAbs)
-            continue;
-
-        const auto previousMagnitude = index > 0 && std::isfinite (samples[(size_t) (index - 1)])
-            ? std::abs (samples[(size_t) (index - 1)])
-            : 0.0f;
-        const auto nextMagnitude = index + 1 < (int) samples.size() && std::isfinite (samples[(size_t) (index + 1)])
-            ? std::abs (samples[(size_t) (index + 1)])
-            : 0.0f;
-
-        if (magnitude >= previousMagnitude && magnitude >= nextMagnitude)
-        {
-            result.sample = index;
-            result.absValue = magnitude;
-            result.valid = true;
-            return result;
-        }
-    }
-
-    return result;
-}
-
 PeakInfo findDirectPeak (const std::vector<float>& samples,
-                         const BrirItdAnalysisOptions& options,
+                         int expected, int searchRadius,
                          bool& usedExpectedWindow)
 {
     usedExpectedWindow = false;
 
-    if (options.expectedDirectPeakSample >= 0)
+    if (expected >= 0)
     {
-        const auto radius = juce::jmax (0, options.directPeakSearchRadiusSamples);
+        const auto radius = juce::jmax (0, searchRadius);
         const auto globalPeak = findPeak (samples);
         auto windowPeak = findPeakInRange (samples,
-                                           options.expectedDirectPeakSample - radius,
-                                           options.expectedDirectPeakSample + radius);
+                                           expected - radius,
+                                           expected + radius);
         const auto minimumUsablePeak = globalPeak.valid
             ? globalPeak.absValue * (float) std::pow (10.0, minimumExpectedDirectWindowRelativeDb / 20.0)
             : 0.0f;
@@ -187,7 +143,6 @@ void appendWarning (juce::String& warning, const juce::String& message)
 }
 
 PeakInfo findCrossPeakNearDirect (const std::vector<float>& crossChannel,
-                                  float directPeakAbs,
                                   int directPeakSample,
                                   double sampleRate,
                                   bool& usedWindowedPeak)
@@ -195,25 +150,8 @@ PeakInfo findCrossPeakNearDirect (const std::vector<float>& crossChannel,
     const auto start = directPeakSample + usToSamplesRounded (minimumPlausibleCrossItdUs, sampleRate);
     const auto end = directPeakSample + usToSamplesRounded (maximumPlausibleCrossItdUs, sampleRate);
     const auto windowPeak = findPeakInRange (crossChannel, start, end);
-    const auto globalPeak = findPeak (crossChannel);
-
     usedWindowedPeak = windowPeak.valid;
-    if (windowPeak.valid)
-    {
-        const auto minimumUsablePeak = directPeakAbs > 0.0f
-            ? directPeakAbs * (float) std::pow (10.0, weakCrossWarningDb / 20.0)
-            : 0.0f;
-        const auto earliestThreshold = juce::jmax (minimumUsablePeak,
-                                                   windowPeak.absValue * (float) std::pow (10.0, earliestCrossCandidateRelativeDb / 20.0));
-        const auto earliestPeak = findEarliestLocalPeakInRangeAbove (crossChannel,
-                                                                     start,
-                                                                     end,
-                                                                     earliestThreshold);
-        return earliestPeak.valid ? earliestPeak : windowPeak;
-    }
-
-    usedWindowedPeak = false;
-    return globalPeak;
+    return windowPeak.valid ? windowPeak : findPeak (crossChannel);
 }
 } // namespace
 
@@ -240,8 +178,10 @@ BrirItdInfo analyseBrirItd (const std::array<std::vector<float>, 4>& channels,
 
     bool leftDirectWindowed = false;
     bool rightDirectWindowed = false;
-    const auto fllPeak = findDirectPeak (channels[fllIndex], options, leftDirectWindowed);
-    const auto frrPeak = findDirectPeak (channels[frrIndex], options, rightDirectWindowed);
+    const auto fllPeak = findDirectPeak (channels[fllIndex], options.expectedForSpeaker (0),
+                                         options.directPeakSearchRadiusSamples, leftDirectWindowed);
+    const auto frrPeak = findDirectPeak (channels[frrIndex], options.expectedForSpeaker (1),
+                                         options.directPeakSearchRadiusSamples, rightDirectWindowed);
     if (! fllPeak.valid || ! frrPeak.valid)
     {
         info.warning = "BRIR ITD analysis could not find usable direct-channel peaks.";
@@ -252,8 +192,8 @@ BrirItdInfo analyseBrirItd (const std::array<std::vector<float>, 4>& channels,
 
     bool leftWindowed = false;
     bool rightWindowed = false;
-    const auto flrPeak = findCrossPeakNearDirect (channels[flrIndex], fllPeak.absValue, fllPeak.sample, sampleRate, leftWindowed);
-    const auto frlPeak = findCrossPeakNearDirect (channels[frlIndex], frrPeak.absValue, frrPeak.sample, sampleRate, rightWindowed);
+    const auto flrPeak = findCrossPeakNearDirect (channels[flrIndex], fllPeak.sample, sampleRate, leftWindowed);
+    const auto frlPeak = findCrossPeakNearDirect (channels[frlIndex], frrPeak.sample, sampleRate, rightWindowed);
     if (! flrPeak.valid || ! frlPeak.valid)
     {
         info.warning = "BRIR ITD analysis could not find usable cross-channel peaks near the direct arrivals.";
@@ -285,11 +225,11 @@ BrirItdInfo analyseBrirItd (const std::array<std::vector<float>, 4>& channels,
     if (info.leftCrossPeakRelativeDb < weakCrossWarningDb || info.rightCrossPeakRelativeDb < weakCrossWarningDb)
         appendWarning (info.warning, "Cross-channel peak is weak; ITD readout may be unreliable.");
 
-    if (options.expectedDirectPeakSample >= 0 && (! info.leftDirectPeakWindowed || ! info.rightDirectPeakWindowed))
+    if ((options.expectedForSpeaker (0) >= 0 && ! leftDirectWindowed)
+        || (options.expectedForSpeaker (1) >= 0 && ! rightDirectWindowed))
         appendWarning (info.warning, "Direct-channel peak was outside the expected capture window; ITD readout may be unreliable.");
 
-    if (options.expectedDirectPeakSample >= 0
-        && (info.leftDirectPeakWindowed || info.rightDirectPeakWindowed)
+    if ((info.leftDirectPeakWindowed || info.rightDirectPeakWindowed)
         && (info.leftDirectPeakRelativeDb < suspiciousExpectedDirectWindowRelativeDb
             || info.rightDirectPeakRelativeDb < suspiciousExpectedDirectWindowRelativeDb))
     {

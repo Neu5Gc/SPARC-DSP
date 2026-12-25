@@ -109,8 +109,9 @@ private:
                                  int numChannels,
                                  int numFrames,
                                  bool interleaved,
-                                 const float* interleavedData) noexcept;
-    float readInterpolatedSample (int channel, double position) const noexcept;
+                                 const float* interleavedData,
+                                 const int* strides = nullptr) noexcept;
+    float readInterpolatedSample (int channel, double position) noexcept;
     void setLastError (const juce::String& error);
     juce::String getLastError() const;
 

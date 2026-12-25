@@ -25,6 +25,7 @@ public:
     void resized() override;
 
 private:
+    friend struct MicrophoneCalibrationPreferencesTestAccess;
     class LoadJob;
     void beginLoad();
     void installLoad (int generation, measurements::MicrophoneCalibrationLoadResult);

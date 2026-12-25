@@ -1,5 +1,5 @@
 #pragma once
-#include "PlaybackOutputController.h"
+#include "OutputMatrixPage.h"
 #include "UiTheme.h"
 #include "Ui/Workflow/OutputReviewComponent.h"
 #include <cmath>
@@ -111,7 +111,7 @@ public:
         matrixImport.setVisible(!phones);matrixEnabled.setVisible(!phones);matrixInfo.setVisible(!phones);
         matrixRemove.setVisible(!phones);matrixRemove.setEnabled(editable&&b.mimoFile.isNotEmpty());
         matrixImport.setEnabled(editable);matrixEnabled.setEnabled(editable&&b.mimoFile.isNotEmpty());matrixEnabled.setToggleState(b.mimoEnabled,juce::dontSendNotification);
-        matrixInfo.setText(b.mimoFile.isEmpty()?juce::String::fromUTF8("불러온 물리 출력 MIMO 필터 없음. 출력별 보정 사용 중."):juce::File(b.mimoFile).getFileName()+(b.mimoEnabled?juce::String::fromUTF8(" | MIMO 필터 · 모노 보정 설정 유지"):juce::String::fromUTF8(" | 꺼짐 · 출력별 보정 사용 중")),juce::dontSendNotification);
+        matrixInfo.setText(outputMatrixSummary(b),juce::dontSendNotification);
         matrixInfo.setTooltip(matrixInfo.getText());
         headphone.setVisible(phones);labels[1].setVisible(phones);levels[1].setVisible(phones);
         // Saved exclusions remain visible until an explicit layout commit;
@@ -191,8 +191,8 @@ private:
         p.overview=juce::String::fromUTF8("선택한 출력: ")+playbackOutputName(s.selected)+juce::String::fromUTF8("\n포함 여부: SUB ")+(bank.includeSubs?juce::String::fromUTF8("포함"):juce::String::fromUTF8("제외"))+" / TR "+(bank.includeTr?juce::String::fromUTF8("포함"):juce::String::fromUTF8("제외"));
         if(s.selected==PlaybackOutputType::headphones)
         {
-            const auto channel=[](int index){return index>=0?"Output "+juce::String(index+1):juce::String(juce::String::fromUTF8("미배정"));};
-            p.overview+=juce::String::fromUTF8("\n연결: L ")+channel(bank.headphoneLeft)+" / R "+channel(bank.headphoneRight);
+            const auto channel=[](int index){return index>=0?juce::String::fromUTF8("출력 ")+juce::String(index+1):juce::String(juce::String::fromUTF8("미배정"));};
+            p.overview+=juce::String::fromUTF8("\n연결: L ")+channel(controller.headphoneOutput(false))+" / R "+channel(controller.headphoneOutput(true));
         }
         else
         {
@@ -215,13 +215,15 @@ private:
     {
         const auto& s=controller.state();const auto& bank=s.active();const auto hardwareLabels=controller.outputLabels();
         juce::String text=playbackOutputName(s.selected)+"\nSUB: "+(bank.includeSubs?juce::String::fromUTF8("포함"):juce::String::fromUTF8("제외"))+" / TR: "+(bank.includeTr?juce::String::fromUTF8("포함"):juce::String::fromUTF8("제외"))+juce::String::fromUTF8("\n\n연결 (장치 출력 이름):\n");
-        for(size_t i=0;i<s.layout.outputChannels.size();++i)
+        const auto rows=controller.outputOrder().source;
+        for(size_t i=0;i<rows.size();++i)
         {
-            const auto& output=s.layout.outputChannels[i];
-            const bool hp=s.selected==PlaybackOutputType::headphones&&((int)i==bank.headphoneLeft||(int)i==bank.headphoneRight);
+            if(rows[i]<0)continue;
+            const auto& output=s.layout.outputChannels[(size_t)rows[i]];
+            const bool hp=s.selected==PlaybackOutputType::headphones&&(rows[i]==bank.headphoneLeft||rows[i]==bank.headphoneRight);
             const bool active=hp||(output.role==OutputRole::speaker&&s.selected==PlaybackOutputType::speakers)||(output.role==OutputRole::lfe&&bank.includeSubs)||(output.role==OutputRole::tr&&bank.includeTr);
             if(!active)continue;
-            text+="Output "+juce::String((int)i+1)+": "+(i<hardwareLabels.size()?hardwareLabels[i]:juce::String::fromUTF8("사용 불가"))+" / "+(hp?((int)i==bank.headphoneLeft?juce::String::fromUTF8("헤드폰 L"):juce::String::fromUTF8("헤드폰 R")):output.role==OutputRole::lfe?"SUB":output.role==OutputRole::tr?"TR":output.speakerPosition)+"\n";
+            text+=juce::String::fromUTF8("출력 ")+juce::String((int)i+1)+": "+(i<hardwareLabels.size()?hardwareLabels[i]:juce::String::fromUTF8("사용 불가"))+" / "+(hp?(rows[i]==bank.headphoneLeft?juce::String::fromUTF8("헤드폰 L"):juce::String::fromUTF8("헤드폰 R")):output.role==OutputRole::lfe?"SUB":output.role==OutputRole::tr?"TR":output.speakerPosition)+"\n";
         }
         text+=juce::String::fromUTF8("\n보고된 처리 상태 (저장 설정으로 추정하지 않음):\n");
         text+=readInstalledReview?readInstalledReview():juce::String(juce::String::fromUTF8("여기서는 처리 적용 여부를 알 수 없습니다. 청취 처리 설정에서 확인하세요."));
@@ -260,13 +262,13 @@ public:
         left.setTextWhenNothingSelected(juce::String::fromUTF8("헤드폰 왼쪽: 장치·채널 선택"));right.setTextWhenNothingSelected(juce::String::fromUTF8("헤드폰 오른쪽: 장치·채널 선택"));
         left.setComponentID("preferences.headphoneLeft");right.setComponentID("preferences.headphoneRight");
         left.onChange=right.onChange=[this]
-        {if(syncing)return;if(!isHeadphoneSelected()||controller.editsLocked()){refresh();return;}pairDirty=left.getSelectedId()-1!=baselineLeft||right.getSelectedId()-1!=baselineRight;refresh();};
+        {if(syncing)return;if(!isHeadphoneSelected()||controller.editsLocked()){refresh();return;}draftDropped=false;pairDirty=left.getSelectedId()-1!=baselineLeft||right.getSelectedId()-1!=baselineRight;refresh();};
         apply.setComponentID("preferences.headphoneApply");apply.setButtonText(juce::String::fromUTF8("헤드폰 출력 적용"));ui::stylePrimaryButton(apply);
-        pairStatus.setComponentID("preferences.headphoneStatus");pairStatus.setColour(juce::Label::textColourId,ui::textColour());pairStatus.setMinimumHorizontalScale(1.f);
+        pairStatus.setComponentID("preferences.headphoneStatus");pairStatus.setColour(juce::Label::textColourId,ui::textColour());pairStatus.setMinimumHorizontalScale(1.f);pairStatus.setJustificationType(juce::Justification::topLeft);
         apply.onClick=[this]
         {
             refresh();if(!apply.isEnabled())return;
-            if(controller.configureHeadphoneChannels(left.getSelectedId()-1,right.getSelectedId()-1)){pairDirty=false;refresh();}
+            if(controller.configureHeadphoneChannels(left.getSelectedId()-1,right.getSelectedId()-1)){pairDirty=draftDropped=false;refresh();}
             else pairStatus.setText(controller.status(),juce::dontSendNotification);
         };
         for(auto* child:std::initializer_list<juce::Component*>{&title,&left,&right,&apply,&pairStatus})addAndMakeVisible(*child);
@@ -275,7 +277,7 @@ public:
     }
     ~PlaybackOutputPreferences() override{cancelPendingUpdate();controller.removeChangeListener(this);}
     static constexpr int height=140;
-    static int preferredHeight(int width) noexcept { return width<720?190:height; }
+    static int preferredHeight(int width) noexcept { return width<720?226:height; }
     std::function<void()> onSelectionContextChanged;
     bool isHeadphoneSelected() const noexcept { return controller.state().selected == PlaybackOutputType::headphones; }
     void activatePage(){if(isShowing())triggerAsyncUpdate();}
@@ -287,21 +289,42 @@ public:
         juce::String key;for(const auto& n:names)key+=n+"|";
         if(pairDirty&&labelsKey.isNotEmpty()&&key!=labelsKey)pairTopologyConflict=true;
         if(key!=labelsKey){labelsKey=key;left.clear(juce::dontSendNotification);right.clear(juce::dontSendNotification);for(int i=0;i<(int)names.size();++i){left.addItem("L: "+names[(size_t)i],i+1);right.addItem("R: "+names[(size_t)i],i+1);}}
-        const auto& bank=controller.state().banks[1];
-        const bool conflict=pairDirty&&(pairTopologyConflict||(bank.headphoneLeft!=baselineLeft&&localLeft!=baselineLeft&&localLeft!=bank.headphoneLeft)
-            ||(bank.headphoneRight!=baselineRight&&localRight!=baselineRight&&localRight!=bank.headphoneRight));
-        const int nextLeft=pairDirty&&localLeft!=baselineLeft?localLeft:bank.headphoneLeft;
-        const int nextRight=pairDirty&&localRight!=baselineRight?localRight:bank.headphoneRight;
+        const int savedLeft=controller.headphoneOutput(false),savedRight=controller.headphoneOutput(true);
+        bool conflict=pairDirty&&(pairTopologyConflict||(savedLeft!=baselineLeft&&localLeft!=baselineLeft&&localLeft!=savedLeft)
+            ||(savedRight!=baselineRight&&localRight!=baselineRight&&localRight!=savedRight));
+        // An ear without a channel is not in the lists, so nobody could return this draft.
+        const auto listed=[&](int output){return output>=0&&output<(int)names.size();};
+        if(conflict&&(!listed(savedLeft)||!listed(savedRight))){conflict=pairDirty=false;draftDropped=true;}
+        // Nothing is selected while a saved ear has no channel on this device.
+        const int nextLeft=pairDirty&&localLeft>=0&&localLeft!=baselineLeft?localLeft:savedLeft;
+        const int nextRight=pairDirty&&localRight>=0&&localRight!=baselineRight?localRight:savedRight;
         left.setSelectedId(nextLeft+1,juce::dontSendNotification);right.setSelectedId(nextRight+1,juce::dontSendNotification);
-        if(!conflict){baselineLeft=bank.headphoneLeft;baselineRight=bank.headphoneRight;}
-        pairDirty=nextLeft!=bank.headphoneLeft||nextRight!=bank.headphoneRight;
-        if(!pairDirty)pairTopologyConflict=false;
-        const bool valid=nextLeft>=0&&nextRight>=0&&nextLeft!=nextRight&&nextLeft<(int)names.size()&&nextRight<(int)names.size();
-        apply.setEnabled(editable&&pairDirty&&valid&&!conflict);
-        pairStatus.setText(conflict?(pairTopologyConflict?juce::String::fromUTF8("편집 중 장치 채널이 바뀌었습니다. 현재 적용 L/R로 초안을 되돌린 뒤 실제 채널을 다시 지정하세요."):juce::String::fromUTF8("다른 화면에서 헤드폰 출력을 변경했습니다. 현재 적용 L/R과 충돌한 채널을 맞춰 주세요."))
+        pairDirty=nextLeft!=savedLeft||nextRight!=savedRight;
+        if(!pairDirty)conflict=pairTopologyConflict=false;
+        if(!conflict){baselineLeft=savedLeft;baselineRight=savedRight;}
+        const bool valid=listed(nextLeft)&&listed(nextRight)&&nextLeft!=nextRight;
+        const bool reviewNeeded=isHeadphoneSelected()&&controller.connectionReviewNeeded();
+        const auto optional=isHeadphoneSelected()?controller.headphoneOptionalChange(nextLeft,nextRight):HeadphoneOptionals{};
+        const auto missing=isHeadphoneSelected()?controller.missingPortText(controller.layoutPositions(),0,0,nextLeft,nextRight):juce::String();
+        apply.setEnabled(editable&&(pairDirty||reviewNeeded||optional.changes)&&valid&&!conflict&&!optional.overlaps);
+        const auto applied=[&]
+        {
+            const auto order=controller.outputOrder();const auto l=controller.portName(order,savedLeft),r=controller.portName(order,savedRight);
+            return juce::String::fromUTF8("현재 적용 L/R")+(l.isNotEmpty()&&r.isNotEmpty()?"("+l+", "+r+")":juce::String());
+        };
+        const auto text=conflict?(pairTopologyConflict?juce::String::fromUTF8("편집 중 장치 채널이 바뀌었습니다. ")+applied()+juce::String::fromUTF8("로 초안을 되돌린 뒤 실제 채널을 다시 지정하세요."):juce::String::fromUTF8("다른 화면에서 헤드폰 출력을 변경했습니다. ")+applied()+juce::String::fromUTF8("과 충돌한 채널을 맞춰 주세요."))
+            :missing.isNotEmpty()?missing
             :!valid?juce::String::fromUTF8("서로 다른 실제 왼쪽·오른쪽 출력을 지정하세요.")
+            :optional.overlaps?juce::String::fromUTF8("헤드폰 채널이 사용 중인 SUB·TR 출력과 겹칩니다. 다른 헤드폰 채널을 고르거나 SUB·TR 배정을 고쳐 적용하세요.")
+            :!optional.off.empty()?juce::String::fromUTF8("적용하면 헤드폰에서 끄는 출력: ")+controller.outputNames(optional.off)+"."
+                +(!optional.blocked?juce::String():juce::String::fromUTF8(optional.ahead.empty()?" 지금 채널에서는 함께 쓸 수 없습니다.":" 일부는 지금 채널에서 함께 쓸 수 없습니다."))
+                +(optional.ahead.empty()?juce::String():juce::String::fromUTF8(" 쓰지 않던 출력이 앞 순서로 연결됨: ")+controller.outputNames(optional.ahead)
+                    +juce::String::fromUTF8(". SUB·TR을 쓰려면 출력 배정에서 개수를 다시 적용하세요."))
+            :optional.changes?juce::String::fromUTF8("헤드폰에 쓰는 SUB·TR 수보다 배정된 출력이 적습니다. 적용하면 배정된 만큼만 씁니다.")
             :pairDirty?juce::String::fromUTF8("헤드폰 L/R 초안입니다. 한 번 적용하면 출력을 준비합니다.")
-            :controller.status().isNotEmpty()?controller.status():juce::String::fromUTF8("현재 적용된 헤드폰 물리 출력입니다."),juce::dontSendNotification);
+            :controller.status().isNotEmpty()?controller.status():juce::String::fromUTF8("현재 적용된 헤드폰 물리 출력입니다.");
+        pairStatus.setText((draftDropped?juce::String::fromUTF8("장치 채널이 바뀌어 적용하지 않은 초안을 지웠습니다. "):juce::String())+text,juce::dontSendNotification);
+        pairStatus.setTooltip(pairStatus.getText());
     }
     void paint(juce::Graphics& g) override{ui::paintCard(g,getLocalBounds(),18.f);}
     void resized() override
@@ -312,7 +335,7 @@ public:
         {left.setBounds(row);a.removeFromTop(12);right.setBounds(a.removeFromTop(38));}
         else
         {left.setBounds(row.removeFromLeft((row.getWidth()-12)/2));row.removeFromLeft(12);right.setBounds(row);}
-        pairStatus.setBounds(a.removeFromTop(34));
+        pairStatus.setBounds(a.removeFromTop(getWidth()<720?70:34));
     }
 private:
     friend struct PlaybackOutputPreferencesTestAccess;
@@ -330,6 +353,6 @@ private:
     void handleAsyncUpdate() override{if(isShowing())refresh();}
     PlaybackOutputController& controller;bool syncing=false,lastObservedHeadphoneSelection=false;juce::String labelsKey;
     juce::Label title,pairStatus;juce::ComboBox left,right;juce::TextButton apply;
-    bool pairDirty=false,pairTopologyConflict=false;int baselineLeft=-1,baselineRight=-1;
+    bool pairDirty=false,pairTopologyConflict=false,draftDropped=false;int baselineLeft=-1,baselineRight=-1;
 };
 }

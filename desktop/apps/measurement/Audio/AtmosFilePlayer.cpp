@@ -66,14 +66,14 @@ struct Protocol
         }
         else if (name == "audio-device-list")
         {
-            if (! data.isArray()) { fail ("mpv returned an invalid audio-device list."); return; }
+            if (! data.isArray()) { fail (juce::String::fromUTF8 ("mpv에서 오디오 장치 목록을 읽지 못했습니다.")); return; }
             value.devices.clear();
             for (const auto& device : *data.getArray())
             {
                 const auto id = device["name"].toString();
                 if (explicitWasapiDevice (id))
                 {
-                    if (value.devices.size() >= 256) { fail ("Too many playback endpoints."); return; }
+                    if (value.devices.size() >= 256) { fail (juce::String::fromUTF8 ("재생 장치가 너무 많습니다.")); return; }
                     const auto duplicate = std::find_if (value.devices.begin(), value.devices.end(),
                         [&] (const auto& item) { return item.id == id; });
                     if (duplicate == value.devices.end())
@@ -91,14 +91,14 @@ struct Protocol
             {
                 if (track["type"].toString() != "audio" || ! static_cast<bool> (track["selected"])) continue;
                 if (static_cast<int> (track["id"]) != expectedTrack)
-                { fail ("mpv selected a different audio track."); return; }
+                { fail (juce::String::fromUTF8 ("mpv가 다른 오디오 트랙을 골랐습니다.")); return; }
                 found = true;
                 selectedTrackPresent = true;
                 value.codec = track["codec"].toString();
                 value.codecProfile = track["codec-profile"].toString();
                 value.atmosSignalled = AtmosFilePlayer::isAtmosProfile (value.codecProfile);
                 if (value.codec != "eac3" && value.codec != "truehd")
-                { fail ("Select an E-AC-3 or TrueHD audio track; PCM and other codecs are not Atmos bitstream playback."); return; }
+                { fail (juce::String::fromUTF8 ("E-AC-3 또는 TrueHD 오디오 트랙을 선택하세요. PCM과 다른 코덱은 Atmos 비트스트림으로 재생되지 않습니다.")); return; }
                 break;
             }
             // Retain the last verified identity for provenance when mpv clears
@@ -108,14 +108,14 @@ struct Protocol
         else if (name == "current-ao")
         {
             ao = data.toString();
-            if (ao.isNotEmpty() && ao != "wasapi") fail ("Playback did not open the Windows WASAPI output.");
+            if (ao.isNotEmpty() && ao != "wasapi") fail (juce::String::fromUTF8 ("Windows WASAPI 출력을 열지 못했습니다."));
         }
         else if (name == "audio-out-params")
         {
             activeFormat = data["format"].toString();
             if (activeFormat.isNotEmpty()) value.outputFormat = activeFormat;
             if (activeFormat.isNotEmpty() && ! AtmosFilePlayer::isBitstreamFormat (activeFormat))
-                fail ("mpv fell back to PCM or an unsupported transport. Receiver measurement was stopped.");
+                fail (juce::String::fromUTF8 ("mpv가 비트스트림이 아닌 PCM으로 재생해 리시버 측정을 중지했습니다."));
         }
         else if (name == "pause")
         {
@@ -123,7 +123,7 @@ struct Protocol
             {
                 pauseKnown = true; paused = static_cast<bool> (data);
                 if (! paused && ! playArmed && ! discovering)
-                    fail ("Playback started before recording was armed.");
+                    fail (juce::String::fromUTF8 ("녹음 준비 전에 재생이 시작됐습니다."));
             }
         }
         else if (name == "duration" || name == "time-pos")
@@ -139,21 +139,21 @@ struct Protocol
 
     void message (const juce::var& json)
     {
-        if (! json.isObject()) { fail ("mpv returned malformed IPC data."); return; }
+        if (! json.isObject()) { fail (juce::String::fromUTF8 ("mpv의 응답을 읽지 못했습니다.")); return; }
         const auto event = json["event"].toString();
         if (event == "property-change") property (json["name"].toString(), json["data"]);
         else if (event == "end-file")
         {
             ended = true;
             if (json["reason"].toString() != "eof" || ! hadVerifiedPlayback)
-                fail ("Encoded playback ended before a verified complete playback: " + json["reason"].toString());
+                fail (juce::String::fromUTF8 ("파일이 끝까지 재생되지 않았습니다: ") + json["reason"].toString());
         }
         else if (event == "shutdown")
         {
-            if (! ended) fail ("The playback process stopped unexpectedly.");
+            if (! ended) fail (juce::String::fromUTF8 ("재생 프로그램이 예기치 않게 종료됐습니다."));
         }
         else if (event == "seek" && hadVerifiedPlayback)
-            fail ("Playback position changed during measurement.");
+            fail (juce::String::fromUTF8 ("측정 중 재생 위치가 바뀌었습니다."));
         else if (json.hasProperty ("request_id"))
         {
             const int id = static_cast<int> (json["request_id"]);
@@ -163,7 +163,7 @@ struct Protocol
                 // Missing properties while the file is loading are normal. All
                 // required properties still have to pass the readiness deadline.
                 if (id == 1 || id == 2 || id == 50)
-                    fail ("mpv command failed: " + error);
+                    fail (juce::String::fromUTF8 ("mpv 명령 실패: ") + error);
                 return;
             }
             if (id == 1) property ("audio-device-list", json["data"]);
@@ -186,15 +186,15 @@ struct Protocol
             if (devicesReceived && versionReceived)
             {
                 value.state = State::finished;
-                value.message = value.devices.empty() ? "No explicit WASAPI playback endpoints were found."
-                    : "Choose the HDMI endpoint connected to your receiver.";
+                value.message = value.devices.empty() ? juce::String::fromUTF8 ("사용할 WASAPI 재생 장치가 없습니다.")
+                    : juce::String::fromUTF8 ("리시버에 연결된 HDMI 출력을 선택하세요.");
             }
             return;
         }
         if (ended)
         {
             value.state = State::finished; value.bitstreamVerified = hadVerifiedPlayback;
-            value.message = "Encoded playback finished. AVR reception and speaker mapping still require hardware verification.";
+            value.message = juce::String::fromUTF8 ("파일 재생이 끝났습니다. 리시버의 수신 상태와 스피커 연결은 직접 확인하세요.");
             return;
         }
         value.bitstreamVerified = verified();
@@ -203,14 +203,14 @@ struct Protocol
             if (paused && ! playArmed)
             {
                 value.state = State::ready;
-                value.message = value.atmosSignalled ? "Atmos profile detected; bitstream output ready. Playback is paused."
-                    : "Bitstream output ready; Atmos metadata is unconfirmed. Playback is paused.";
+                value.message = value.atmosSignalled ? juce::String::fromUTF8 ("Atmos 정보를 확인했습니다. 비트스트림 출력이 준비됐고 재생은 일시 정지 상태입니다.")
+                    : juce::String::fromUTF8 ("비트스트림 출력이 준비됐고 재생은 일시 정지 상태입니다. Atmos 정보는 확인하지 못했습니다.");
             }
             else if (! paused && playArmed)
             {
                 hadVerifiedPlayback = true; value.state = State::playing;
-                value.message = value.atmosSignalled ? "Playing Atmos-signalled bitstream; AVR reception is not confirmed."
-                    : "Playing encoded bitstream; Atmos metadata and AVR reception are unconfirmed.";
+                value.message = value.atmosSignalled ? juce::String::fromUTF8 ("Atmos 비트스트림 재생 중입니다. 리시버의 수신 상태는 확인하지 못했습니다.")
+                    : juce::String::fromUTF8 ("비트스트림 재생 중입니다. Atmos 정보와 리시버의 수신 상태는 확인하지 못했습니다.");
             }
         }
     }
@@ -219,7 +219,7 @@ struct Protocol
 bool consumeLines (std::string& buffer, Protocol& protocol)
 {
     if (buffer.size() > maximumMessageBytes)
-    { protocol.fail ("mpv IPC message exceeded its size limit."); return false; }
+    { protocol.fail (juce::String::fromUTF8 ("mpv의 응답이 너무 깁니다.")); return false; }
     for (;;)
     {
         const auto end = buffer.find ('\n');
@@ -229,7 +229,7 @@ bool consumeLines (std::string& buffer, Protocol& protocol)
         if (line.isEmpty()) continue;
         juce::var parsed;
         if (juce::JSON::parse (line, parsed).failed())
-        { protocol.fail ("mpv IPC contained invalid JSON."); return false; }
+        { protocol.fail (juce::String::fromUTF8 ("mpv의 응답을 읽지 못했습니다.")); return false; }
         protocol.message (parsed);
     }
     protocol.update();
@@ -380,11 +380,11 @@ bool AtmosFilePlayer::discover (const juce::File& executable)
     {
         std::lock_guard<std::mutex> lock (mutex);
         config = {}; config.executable = executable; discovery = true;
-        current = {}; current.state = State::preparing; current.message = "Looking for receiver playback endpoints...";
+        current = {}; current.state = State::preparing; current.message = juce::String::fromUTF8 ("리시버 재생 장치를 찾는 중입니다...");
     }
     stopRequested.store (false); playRequested.store (false);
     if (startThread()) return true;
-    auto failed = snapshot(); failed.state = State::failed; failed.message = "Could not start playback worker."; publish (failed);
+    auto failed = snapshot(); failed.state = State::failed; failed.message = juce::String::fromUTF8 ("재생 작업을 시작하지 못했습니다."); publish (failed);
     return false;
 }
 
@@ -394,11 +394,11 @@ bool AtmosFilePlayer::prepare (Configuration settings)
     {
         std::lock_guard<std::mutex> lock (mutex);
         config = std::move (settings); discovery = false;
-        current = {}; current.state = State::preparing; current.message = "Checking encoded file and receiver output...";
+        current = {}; current.state = State::preparing; current.message = juce::String::fromUTF8 ("파일과 리시버 출력을 확인하는 중입니다...");
     }
     stopRequested.store (false); playRequested.store (false);
     if (startThread()) return true;
-    auto failed = snapshot(); failed.state = State::failed; failed.message = "Could not start playback worker."; publish (failed);
+    auto failed = snapshot(); failed.state = State::failed; failed.message = juce::String::fromUTF8 ("재생 작업을 시작하지 못했습니다."); publish (failed);
     return false;
 }
 
@@ -420,31 +420,31 @@ void AtmosFilePlayer::run()
     Protocol protocol (scanning, settings.audioTrack);
     const auto fail = [&] (const juce::String& message) { protocol.fail (message); publish (protocol.value); };
     const auto stopped = [&]
-    { protocol.value.state = State::stopped; protocol.value.message = "Playback stopped."; protocol.value.bitstreamVerified = false; publish (protocol.value); };
+    { protocol.value.state = State::stopped; protocol.value.message = juce::String::fromUTF8 ("재생을 중지했습니다."); protocol.value.bitstreamVerified = false; publish (protocol.value); };
     try
     {
         juce::int64 mediaSize = 0;
         juce::Time mediaModified;
         if (cancelled()) { stopped(); return; }
         if (! settings.executable.existsAsFile() || ! settings.executable.hasFileExtension ("exe"))
-        { fail ("Choose the locally installed mpv.exe playback backend."); return; }
+        { fail (juce::String::fromUTF8 ("설치된 mpv.exe를 선택하세요.")); return; }
         if (! scanning)
         {
             if (! explicitWasapiDevice (settings.deviceId))
-            { fail ("Choose an explicit WASAPI receiver endpoint; automatic/default output is not supported."); return; }
+            { fail (juce::String::fromUTF8 ("리시버가 연결된 WASAPI 출력을 직접 선택하세요. 기본 출력은 쓸 수 없습니다.")); return; }
             if (settings.audioTrack < 1 || settings.audioTrack > 1024)
-            { fail ("Choose a valid mpv audio track ID (1-1024)."); return; }
+            { fail (juce::String::fromUTF8 ("오디오 트랙 번호를 1~1024에서 고르세요.")); return; }
             if (! settings.media.existsAsFile() || settings.media.getSize() <= 0 || settings.media.getSize() > 8LL * 1024 * 1024 * 1024)
-            { fail ("Choose a non-empty local encoded file no larger than 8 GiB."); return; }
+            { fail (juce::String::fromUTF8 ("8 GiB 이하의 파일을 선택하세요. 빈 파일은 쓸 수 없습니다.")); return; }
             mediaSize = settings.media.getSize();
             mediaModified = settings.media.getLastModificationTime();
             CancellableInput stream (settings.media, cancelled);
-            if (! stream.opened()) { fail ("Could not read the encoded playback file."); return; }
+            if (! stream.opened()) { fail (juce::String::fromUTF8 ("재생할 파일을 읽지 못했습니다.")); return; }
             protocol.value.mediaSha256 = juce::SHA256 (stream, mediaSize).toHexString();
             if (cancelled()) { stopped(); return; }
             if (stream.getPosition() != mediaSize || settings.media.getSize() != mediaSize
                 || settings.media.getLastModificationTime() != mediaModified)
-            { fail ("Encoded file changed or could not be completely read during validation."); return; }
+            { fail (juce::String::fromUTF8 ("확인하는 동안 파일이 바뀌었거나 끝까지 읽지 못했습니다.")); return; }
         }
 #if JUCE_WINDOWS
         const auto pipeName = "\\\\.\\pipe\\sparc-atmos-" + juce::Uuid().toString();
@@ -461,7 +461,7 @@ void AtmosFilePlayer::run()
                 "--", settings.media.getFullPathName() });
         }
         Child child;
-        if (! child.launch (arguments)) { fail ("Could not start the selected mpv executable."); return; }
+        if (! child.launch (arguments)) { fail (juce::String::fromUTF8 ("선택한 mpv.exe를 실행하지 못했습니다.")); return; }
         Handle pipe;
         const auto connectDeadline = juce::Time::getMillisecondCounterHiRes() + 8000;
         while (! cancelled() && child.running() && juce::Time::getMillisecondCounterHiRes() < connectDeadline)
@@ -472,17 +472,17 @@ void AtmosFilePlayer::run()
             wait (20);
         }
         if (cancelled()) { stopped(); return; }
-        if (! pipe.valid()) { fail ("mpv did not open its control pipe. Check that the selected executable supports JSON IPC."); return; }
+        if (! pipe.valid()) { fail (juce::String::fromUTF8 ("mpv와 연결하지 못했습니다. 선택한 실행 파일이 JSON IPC를 지원하는지 확인하세요.")); return; }
         if (! sendCommand (pipe.value, { "get_property", "mpv-version" }, 2, cancelled)
             || (scanning && ! sendCommand (pipe.value, { "get_property", "audio-device-list" }, 1, cancelled)))
-        { if (cancelled()) stopped(); else fail ("Could not request playback information."); return; }
+        { if (cancelled()) stopped(); else fail (juce::String::fromUTF8 ("재생 정보를 요청하지 못했습니다.")); return; }
         if (! scanning)
         {
             int observer = 10;
             for (const auto* property : { "track-list", "current-ao", "audio-out-params", "pause", "duration", "time-pos" })
             {
                 if (! sendCommand (pipe.value, { "observe_property", observer, property }, observer, cancelled))
-                { if (cancelled()) stopped(); else fail ("Could not observe encoded playback state."); return; }
+                { if (cancelled()) stopped(); else fail (juce::String::fromUTF8 ("재생 상태를 확인하지 못했습니다.")); return; }
                 ++observer;
             }
         }
@@ -498,13 +498,13 @@ void AtmosFilePlayer::run()
         {
             DWORD available = 0;
             if (! PeekNamedPipe (pipe.value, nullptr, 0, nullptr, &available, nullptr))
-            { fail ("Playback control connection was lost."); return; }
+            { fail (juce::String::fromUTF8 ("mpv와의 연결이 끊겼습니다.")); return; }
             int drained = 0;
             while (available > 0 && drained < 32)
             {
                 DWORD got = 0;
                 if (! pipeTransfer (pipe.value, false, bytes.data(), std::min<DWORD> (available, static_cast<DWORD> (bytes.size())), got, cancelled))
-                { if (cancelled()) stopped(); else fail ("Could not read playback state."); return; }
+                { if (cancelled()) stopped(); else fail (juce::String::fromUTF8 ("재생 상태를 읽지 못했습니다.")); return; }
                 input.append (bytes.data(), got);
                 if (! consumeLines (input, protocol)) { publish (protocol.value); return; }
                 lastData = juce::Time::getMillisecondCounterHiRes();
@@ -515,48 +515,48 @@ void AtmosFilePlayer::run()
             if (protocol.failed) { publish (protocol.value); return; }
             if (protocol.value.state == State::finished)
             {
-                if (! unchangedFile()) { fail ("Encoded file changed during playback; response provenance is invalid."); return; }
+                if (! unchangedFile()) { fail (juce::String::fromUTF8 ("재생 중 파일이 바뀌어 이 측정은 쓸 수 없습니다.")); return; }
                 publish (protocol.value); return;
             }
             const auto now = juce::Time::getMillisecondCounterHiRes();
-            if (! child.running()) { fail ("mpv exited before confirmed normal end of playback."); return; }
+            if (! child.running()) { fail (juce::String::fromUTF8 ("재생이 끝나기 전에 mpv가 종료됐습니다.")); return; }
             if (protocol.value.state == State::preparing && now > prepareDeadline)
-            { fail ("Paused bitstream preflight timed out. Confirm the HDMI receiver endpoint and supported encoded track."); return; }
+            { fail (juce::String::fromUTF8 ("비트스트림 확인 시간이 지났습니다. 리시버의 HDMI 출력과 오디오 트랙을 확인하세요.")); return; }
             if (protocol.value.state == State::ready && protocol.verified() && protocol.pauseKnown && protocol.paused
                 && playRequested.exchange (false))
             {
                 protocol.playArmed = true; playDeadline = now + 5000;
                 if (! sendCommand (pipe.value, { "set_property", "pause", false }, 50, cancelled))
-                { if (cancelled()) stopped(); else fail ("Could not start encoded playback."); return; }
+                { if (cancelled()) stopped(); else fail (juce::String::fromUTF8 ("파일 재생을 시작하지 못했습니다.")); return; }
             }
             if (protocol.playArmed && ! protocol.hadVerifiedPlayback && now > playDeadline)
-            { fail ("Encoded playback did not start after recording was armed."); return; }
+            { fail (juce::String::fromUTF8 ("녹음을 준비했지만 재생이 시작되지 않았습니다.")); return; }
             if ((protocol.value.state == State::ready || protocol.hadVerifiedPlayback) && ! protocol.verified())
             {
                 if (lostTransportSince == 0) lostTransportSince = now;
                 if (now - lostTransportSince > 250)
-                { fail ("Verified bitstream output disappeared during playback."); return; }
+                { fail (juce::String::fromUTF8 ("재생 중 비트스트림 출력이 끊겼습니다.")); return; }
             }
             else lostTransportSince = 0;
             if (protocol.hadVerifiedPlayback && protocol.pauseKnown && protocol.paused)
-            { fail ("Playback paused during receiver measurement."); return; }
+            { fail (juce::String::fromUTF8 ("리시버 측정 중 재생이 일시 정지됐습니다.")); return; }
             if (protocol.hadVerifiedPlayback)
             {
                 if (lastProgress == 0 || protocol.value.positionSeconds > lastPosition + 0.01)
                 { lastProgress = now; lastPosition = protocol.value.positionSeconds; }
                 if (now - lastProgress > 5000)
-                { fail ("Playback position stopped advancing, although the control connection is still open."); return; }
+                { fail (juce::String::fromUTF8 ("재생이 진행되지 않습니다. mpv와 리시버 연결을 확인하세요.")); return; }
             }
             // A bounded heartbeat detects a stuck/disconnected player even when
             // position notifications cease. The version command touches no device.
             if (now >= nextPoll)
             {
-                if (! unchangedFile()) { fail ("Encoded file changed after validation; playback was stopped."); return; }
+                if (! unchangedFile()) { fail (juce::String::fromUTF8 ("확인한 뒤 파일이 바뀌어 재생을 중지했습니다.")); return; }
                 if (! sendCommand (pipe.value, { "get_property", "mpv-version" }, 2, cancelled))
-                { if (cancelled()) stopped(); else fail ("Playback control heartbeat failed."); return; }
+                { if (cancelled()) stopped(); else fail (juce::String::fromUTF8 ("mpv와의 연결을 확인하지 못했습니다.")); return; }
                 nextPoll = now + 1000;
             }
-            if (now - lastData > 5000) { fail ("Playback status stopped responding."); return; }
+            if (now - lastData > 5000) { fail (juce::String::fromUTF8 ("mpv가 응답하지 않습니다.")); return; }
             if (now - lastPublished > 100)
             { publish (protocol.value); lastPublished = now; }
             wait (10);
@@ -564,11 +564,11 @@ void AtmosFilePlayer::run()
         // Closing the scoped process terminates only the player launched here.
         stopped();
 #else
-        fail ("Encoded receiver playback currently requires Windows WASAPI.");
+        fail (juce::String::fromUTF8 ("리시버로 파일을 재생하는 기능은 Windows에서만 쓸 수 있습니다."));
 #endif
     }
-    catch (const std::exception& error) { fail ("Playback error: " + juce::String (error.what())); }
-    catch (...) { fail ("Unexpected encoded playback error."); }
+    catch (const std::exception& error) { fail (juce::String::fromUTF8 ("재생 오류: ") + juce::String (error.what())); }
+    catch (...) { fail (juce::String::fromUTF8 ("예기치 않은 재생 오류입니다.")); }
 }
 
 // Non-public test seam: exercises the same protocol policy used by the worker,

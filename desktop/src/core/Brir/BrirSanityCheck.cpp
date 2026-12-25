@@ -162,6 +162,18 @@ bool shouldMirrorMeasurementToProcessorCache (const BrirSanityReport& report) no
     return report.severity == BrirSanitySeverity::ok;
 }
 
+juce::String measurementHandoffIssue (const BrirSanityReport& report, const juce::StringArray& leftWarnings,
+                                      const juce::StringArray& rightWarnings)
+{
+    if (! leftWarnings.isEmpty())
+        return juce::String::fromUTF8 ("왼쪽 스피커 측정 경고 • ") + leftWarnings[0];
+    if (! rightWarnings.isEmpty())
+        return juce::String::fromUTF8 ("오른쪽 스피커 측정 경고 • ") + rightWarnings[0];
+    if (! shouldMirrorMeasurementToProcessorCache (report))
+        return juce::String::fromUTF8 ("BRIR 신뢰도 검사에서 문제가 발견됐습니다. 측정 결과를 확인하세요.");
+    return {};
+}
+
 BrirSanityReport analyseBrirSanity (const std::array<std::vector<float>, 4>& channels,
                                     double sampleRate,
                                     const BrirSanityOptions& options)
@@ -205,10 +217,6 @@ BrirSanityReport analyseBrirSanity (const std::array<std::vector<float>, 4>& cha
             addMessage (report, BrirSanitySeverity::failure,
                         juce::String (channelName (channel)) + " is near zero");
 
-        if (metrics.peakAbs >= options.nearFullScalePeakAbs)
-            addMessage (report, BrirSanitySeverity::warning,
-                        juce::String (channelName (channel)) + " reached near full scale during capture");
-
         if (metrics.crestDb > options.excessiveCrestDb)
             addMessage (report, BrirSanitySeverity::warning,
                         juce::String (channelName (channel)) + " has unusually high crest factor");
@@ -220,17 +228,25 @@ BrirSanityReport analyseBrirSanity (const std::array<std::vector<float>, 4>& cha
 
     if (expectedSize > 0 && std::isfinite (sampleRate) && sampleRate > 0.0)
     {
-        if (options.expectedDirectPeakSample >= 0)
+        BrirItdAnalysisOptions itdOptions;
+        itdOptions.expectedDirectPeakSample = options.expectedDirectPeakSample;
+        itdOptions.speakerDirectSamples = options.speakerDirectSamples;
+        itdOptions.directPeakSearchRadiusSamples = options.directPeakToleranceSamples;
+        for (const auto channel : { 0, 3 })
         {
-            for (const auto channel : { 0, 3 })
-            {
-                const auto delta = std::abs (report.channels[(size_t) channel].peakSample - options.expectedDirectPeakSample);
-                if (delta > options.directPeakToleranceSamples)
-                    addMessage (report, BrirSanitySeverity::warning,
-                                juce::String (channelName (channel)) + " direct peak is "
-                                + juce::String (delta) + " samples away from the expected crop anchor");
-            }
+            const auto expected = itdOptions.expectedForSpeaker (channel == 0 ? 0 : 1);
+            if (expected < 0)
+                continue;
+            const auto delta = std::abs (report.channels[(size_t) channel].peakSample - expected);
+            if (delta > options.directPeakToleranceSamples)
+                addMessage (report, BrirSanitySeverity::warning,
+                            juce::String (channelName (channel)) + " direct peak is "
+                            + juce::String (delta) + " samples away from the expected crop anchor");
         }
+
+        if (channels[0] == channels[1] && channels[2] == channels[3])
+            addMessage (report, BrirSanitySeverity::warning,
+                        juce::String::fromUTF8 ("양쪽 마이크 신호가 동일합니다. 좌우 입력 연결을 확인하세요."));
 
         const auto firstPassRms = groupRms (report.channels, 0, 1);
         const auto secondPassRms = groupRms (report.channels, 2, 3);
@@ -244,9 +260,6 @@ BrirSanityReport analyseBrirSanity (const std::array<std::vector<float>, 4>& cha
                         "left-speaker pass and right-speaker pass RMS differ by "
                         + juce::String (groupImbalanceDb, 1) + " dB");
 
-        BrirItdAnalysisOptions itdOptions;
-        itdOptions.expectedDirectPeakSample = options.expectedDirectPeakSample;
-        itdOptions.directPeakSearchRadiusSamples = options.directPeakToleranceSamples;
         report.itd = analyseBrirItd (channels, sampleRate, itdOptions);
         if (report.itd.valid)
         {

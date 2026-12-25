@@ -20,7 +20,8 @@
 namespace xtc
 {
 class AnalysisComponent : public juce::Component,
-                          private juce::AsyncUpdater
+                          private juce::AsyncUpdater,
+                          private juce::Timer
 {
 public:
     AnalysisComponent (AppStateStore&, AudioEngine&);
@@ -47,6 +48,8 @@ private:
     struct JobShutdownState
     {
         std::atomic<bool> requested { false };
+        // The latest wanted results. A job of an older generation stops early.
+        std::atomic<uint64_t> analysisGeneration { 0 }, displayGeneration { 0 };
         // Empty in production; configured before dispatch by deterministic tests.
         // Observers own their synchronization and never access the UI owner.
         std::function<void (const char*)> checkpoint;
@@ -63,6 +66,7 @@ private:
         juce::String name;
         juce::Colour colour;
         WaveformPreviewSeries preview;
+        std::shared_ptr<const std::vector<float>> taps;
         bool defaultVisible = true;
         AnalysisOutputSide outputSide = AnalysisOutputSide::both;
     };
@@ -88,11 +92,20 @@ private:
                                     std::shared_ptr<adaptive::Design> generatedAnalysisDesign,
                                     AnalysisResult rawResult,
                                     bool usedSeparateAnalysisDesign,
+                                    double measurementGain,
                                     std::shared_ptr<const TimePlots> timePlots);
     void startDisplayBuildFromRawCache();
     void handleDisplayBuildResult (uint64_t generation, AnalysisResult displayResult,
                                    std::shared_ptr<const TimePlots> timePlots);
     void installDisplayResultToUi();
+    void installEmptyResult();
+    void setJobInFlight (bool);
+    void refreshBusyState();
+    double comparisonLevelOffsetDb() const;
+    BrirConditioningMode effectiveConditioningMode() const noexcept;
+    juce::String xtcUseText() const;
+    void updateXtcUseTimer();
+    void timerCallback() override;
     void rebuildDisplayPlotsFromRawCache();
     void clearPlotCards();
     void clearDisplayCaches();
@@ -119,8 +132,8 @@ private:
     AudioEngine& audioEngine;
     juce::ThreadPool analysisPool { 1 };
     std::shared_ptr<JobShutdownState> jobShutdown = std::make_shared<JobShutdownState>();
-    std::atomic<uint64_t> latestAnalysisGeneration { 0 };
-    std::atomic<uint64_t> latestDisplayGeneration { 0 };
+    std::atomic<uint64_t>& latestAnalysisGeneration = jobShutdown->analysisGeneration;
+    std::atomic<uint64_t>& latestDisplayGeneration = jobShutdown->displayGeneration;
     std::shared_ptr<BrirData> measurement;
     std::shared_ptr<adaptive::Design> design;
     std::shared_ptr<adaptive::Design> analysisDesign;
@@ -132,9 +145,13 @@ private:
     std::shared_ptr<const TimePlots> rawTimePlots, displayTimePlots, comparisonTimePlots;
     std::shared_ptr<const BrirData> comparisonMeasurement;
     juce::String comparisonProvenance;
+    // Factor that scaled the BRIR to the common design peak, zero when unknown.
+    double rawMeasurementGain = 0.0, comparisonMeasurementGain = 0.0;
     AnalysisResult analysisResult;
 
     juce::TextButton openSourceButton;
+    juce::Label busyLabel;
+    juce::String displayedXtcUse;
     juce::TextEditor summaryEditor;
     juce::TextEditor detailedDiagnosticsEditor;
     juce::TextButton diagnosticsToggleButton { juce::String::fromUTF8("상세 진단 펼치기") };

@@ -5,9 +5,13 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace xtc::spatial
 {
+juce::String matrixFirFileError(const juce::AudioFormatReader*,int channel);
+juce::String matrixFirStageError(const std::string&);
+
 // Immutable effective coefficients (including cell gain), retained for exact
 // archives. Restoring these never rereads the original FIR files.
 struct OutputMatrixFilters

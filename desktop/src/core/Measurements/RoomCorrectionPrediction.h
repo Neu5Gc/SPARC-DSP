@@ -8,6 +8,10 @@ namespace xtc { struct RoutingState; }
 namespace xtc::measurements
 {
 struct RoomCorrectionStageResult;
+inline constexpr int acousticSincRadius = 128;
+// Full linear support, including acousticSincRadius samples of common guard.
+std::vector<float> delayAcousticFraction (const std::vector<float>&, double fraction,
+    const std::function<bool()>& cancel, juce::String& error);
 struct RoomCorrectionPredictedChannel
 {
     int programBusIndex = -1;

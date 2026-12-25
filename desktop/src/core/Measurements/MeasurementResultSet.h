@@ -5,7 +5,9 @@
 #include "Routing/RoutingModel.h"
 #include "JuceIncludes.h"
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace xtc::measurements
@@ -83,6 +85,8 @@ struct MeasurementPath
     ImpulseWindowSettings impulseWindow;
     bool visible = true;
     bool selectedForExport = true;
+    // Resolved excitation limits for in-band normalised captures. Absent on legacy paths.
+    std::optional<std::array<double, 2>> sweepRangeHz;
 };
 
 /** A target-keyed measurement catalog. Logical and physical channel indices are zero-based. */

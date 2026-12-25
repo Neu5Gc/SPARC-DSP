@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "EvaluationPrivate.h"
+#include "Spatialization/MimoConvolver.h"
 #include "FiltersPrivate.h"
 #include <algorithm>
 #include <cmath>
@@ -472,7 +473,14 @@ Var evaluate (const Dataset& d, const Model& m, const Control& control)
     put (report, "positions", acoustic.seats);
     put (report, "warnings", d.warnings);
     put (report, "solver", m.stats);
-    put (report, "additional_reference_delay_ms", s.reference_delay_ms + s.new_runtime_latency_ms);
+    const bool partitioned = s.fir() && !s.source() && m.fir.cols() > 1
+        && !m.fir.rightCols (m.fir.cols() - 1).isZero (0.);
+    const int buffer = partitioned ? spatial::MimoConvolver::partitionSize : 0;
+    put (report, "additional_reference_delay_ms", (m.delay + buffer) * 1000. / sr);
+    put (report, "reserved_delay_ms", s.reference_delay_ms + s.new_runtime_latency_ms);
+    put (report, "processing_latency_samples", buffer);
+    put (report, "iir_decay_limit_active", !s.fir() && s.iir_pole_strategy == "adaptive");
+    put (report, "evaluation_fft_size", nfft);
     put (report, "evaluation_band_hz", list ({ s.correction_low_hz, .65 * s.support_high_hz }));
     put (report, "target_level_db", m.targetDb);
     put (report, "worst_position_magnitude_rms_db", acoustic.magnitude);

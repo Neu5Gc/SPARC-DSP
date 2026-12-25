@@ -371,6 +371,17 @@ RetargetableBrirConvolver::~RetargetableBrirConvolver() = default;
 RetargetableBrirConvolver::RetargetableBrirConvolver(RetargetableBrirConvolver&&) noexcept = default;
 RetargetableBrirConvolver& RetargetableBrirConvolver::operator=(RetargetableBrirConvolver&&) noexcept = default;
 
+RetargetableBrirConvolver::Resources RetargetableBrirConvolver::requirement(int inputs, int sources, int heads, int longest, bool shortPartitions) noexcept
+{
+    const std::size_t block = shortPartitions ? 128 : partitionSize, bins = block + 1;
+    const std::size_t parts = ((std::size_t)longest + block - 1) / block, ring = parts + 1, lanes = (std::size_t)inputs;
+    Resources r;
+    r.allocatedBytes = sizeof(State) + ((std::size_t)sources * heads * 2 * parts * bins + lanes * ring * bins) * sizeof(Complex)
+        + lanes * ring * sizeof(int) + lanes * block * sizeof(float);
+    r.maximumComplexMacsPerPartition = lanes * parts * bins * 2 * 2 * 2;
+    r.partitions = (int)parts; r.longestImpulse = longest;
+    return r;
+}
 bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const Bank& bank, std::string& error,bool shortPartitions,bool optimizeLayout)
 {
     const int block=shortPartitions?128:partitionSize,bins=block+1;
@@ -392,9 +403,8 @@ bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const B
     const int parts = (longest + block - 1) / block, ring = parts + 1;
     const std::size_t coefficientCount = bank.responses.size() * 2 * parts * bins;
     const std::size_t historyCount = (std::size_t)inputs * ring * bins;
-    const std::size_t bytes = sizeof(State) + (coefficientCount + historyCount) * sizeof(Complex)
-        + (std::size_t)inputs * ring * sizeof(int) + (std::size_t)inputs * block * sizeof(float);
-    const std::size_t macs = (std::size_t)inputs * parts * bins * 2 * 2 * 2;
+    const auto needed = requirement(inputs, bank.sourceStates, bank.listenerStates, longest, shortPartitions);
+    const std::size_t bytes = needed.allocatedBytes, macs = needed.maximumComplexMacsPerPartition;
     if (bytes > maximumBytes || macs > maximumComplexMacs)
     {
         error="BRIR bank exceeds memory/work budget: inputs="+std::to_string(inputs)

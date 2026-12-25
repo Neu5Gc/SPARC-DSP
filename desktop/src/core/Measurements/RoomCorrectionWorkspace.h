@@ -63,6 +63,20 @@ public:
     std::uint64_t replacementGeneration() const noexcept { return replacementEpoch; }
 
     void stageApply(juce::String requestId, Snapshot snapshot);
+    /** Stores the output gains the user had set next to the ones this set installs. They are part of
+        the workflow data of the applied snapshot ("outputGains"), so projects keep them. Outputs
+        outside this set keep their earlier entry. */
+    void recordOutputGains(Snapshot& applying, const RoutingState& user) const;
+    /** These outputs with the gains the user had set. A cut made by the applied set is undone while the
+        output still has exactly the installed gain. Any other gain is the user's own. */
+    RoutingState withUserGains(RoutingState) const;
+    /** Call on every routing change. An entry stays with the output that has its installed FIR and gain,
+        whatever its row or name, and is gone for good once that gain or FIR changes. A linked copy gets
+        its own entry. Hidden rows do not show their stored settings now, so their entries wait.
+        Publishes nothing: the routing change itself marks the project as edited. */
+    void followOutputGains(const RoutingState& live, const std::vector<bool>& hidden = {});
+    /** The applied set was saved without "outputGains", and this output still has the cut it installed. */
+    bool hasUnrecordedCut(const RoutingState& live, int output) const;
     void completeApply(const juce::String& requestId);
     const std::optional<Snapshot>& appliedSnapshot() const noexcept { return applied; }
     const std::optional<Snapshot>& verificationSnapshot() const noexcept { return verification; }
@@ -136,5 +150,6 @@ private:
     std::uint64_t measurementContextRevision = 0;
     std::uint64_t workspaceChangeRevision = 0;
     std::uint64_t workspacePlotRevision = 0;
+    std::vector<juce::String> followedFilters; // The FIR of every row at the last followOutputGains().
 };
 } // namespace xtc::measurements

@@ -25,7 +25,7 @@ MeasurementPathPlotBuildResult buildMeasurementPathPlotSeries (
     if (path.validatedDirectPeakSample >= 0
         && path.validatedDirectPeakSample < (int) path.impulseSamples.size())
     {
-        const auto start = measurements::findRewStyleIrStart (path.impulseSamples, path.validatedDirectPeakSample);
+        const auto start = measurements::findRewStyleIrStart (path.impulseSamples, path.validatedDirectPeakSample, path.sampleRate);
         if (start.reliable)
             result.series.rewStyleIrStartSample = start.sample;
     }
@@ -33,16 +33,19 @@ MeasurementPathPlotBuildResult buildMeasurementPathPlotSeries (
     if (path.impulseWindow.type == measurements::ImpulseWindowType::off)
         return result;
 
+    const auto rejectWindow = [&result] (const juce::String& reason)
+    {
+        result.windowWarning = juce::String::fromUTF8 ("시간 창을 적용하지 못했습니다: ") + result.series.name + ". " + reason;
+        result.series.windowWarning = reason;
+        return result;
+    };
     const auto directPeak = path.validatedDirectPeakSample;
     auto irStart = measurements::ImpulseIrStartEstimate {};
     if (path.impulseWindow.referenceMode == measurements::ImpulseReferenceMode::irStart)
     {
-        irStart = measurements::findRewStyleIrStart (path.impulseSamples, directPeak);
+        irStart = measurements::findRewStyleIrStart (path.impulseSamples, directPeak, path.sampleRate);
         if (! irStart.reliable)
-        {
-            result.windowWarning = irStart.warning;
-            return result;
-        }
+            return rejectWindow (irStart.warning);
     }
 
     auto settings = path.impulseWindow;
@@ -51,10 +54,7 @@ MeasurementPathPlotBuildResult buildMeasurementPathPlotSeries (
     auto window = measurements::buildImpulseWindow (
         (int) path.impulseSamples.size(), path.sampleRate, settings);
     if (! window.isEnabled())
-    {
-        result.windowWarning = "Impulse window reference is outside the stored response.";
-        return result;
-    }
+        return rejectWindow (juce::String::fromUTF8 ("기준 시간이 저장된 응답을 벗어났습니다. 다른 기준을 선택하세요."));
 
     result.series.window = std::move (window);
     return result;

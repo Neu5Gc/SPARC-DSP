@@ -13,10 +13,9 @@ struct CoreAudioTapSessionCallbacks
     void* context = nullptr;
     void (*onAudioBlock) (void* context,
                           const float* const* channelData,
+                          const int* strides,
                           int numChannels,
-                          int numFrames,
-                          bool interleaved,
-                          const float* interleavedData) noexcept = nullptr;
+                          int numFrames) noexcept = nullptr;
 };
 
 struct CoreAudioTapStartConfig
@@ -51,7 +50,7 @@ public:
     CoreAudioTapStartResult start (const CoreAudioTapStartConfig& config,
                                    const CoreAudioTapSessionCallbacks& callbacks);
     void stop() noexcept;
-    bool isRunning() const noexcept;
+    bool isRunning() const; // Worker only. Queries HAL state.
 
 private:
     struct Impl;

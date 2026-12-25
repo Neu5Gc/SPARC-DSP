@@ -1,4 +1,5 @@
 #include "SparcProjectSerializer.h"
+#include "BoundedJson.h"
 
 #include "Measurements/MeasurementResultSet.h"
 #include "Measurements/RoomCorrectionStages.h"
@@ -6,6 +7,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -330,6 +332,11 @@ juce::var serialisePath (const MeasurementPath &p, const juce::String &impulse)
     o.setProperty ("capturedOutputRoles", capturedRoles);
     o.setProperty ("analysisRevision", (juce::int64)p.analysisRevision);
     o.setProperty ("directPeak", p.validatedDirectPeakSample);
+    if (p.sweepRangeHz)
+    {
+        o.setProperty ("sweepStartHz", (*p.sweepRangeHz)[0]);
+        o.setProperty ("sweepEndHz", (*p.sweepRangeHz)[1]);
+    }
     o.setProperty ("visible", p.visible);
     o.setProperty ("selectedForExport", p.selectedForExport);
     auto t = object ();
@@ -984,6 +991,12 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
         error = "Project archive is missing required JSON.";
         return false;
     }
+    for (const auto* bytes : { &manifestIt->second, &workspaceIt->second })
+        if (!detail::boundedJson (static_cast<const char*> (bytes->getData()), bytes->getSize()))
+        {
+            error = juce::String::fromUTF8 ("프로젝트의 측정 정보를 읽을 수 없습니다. 원본 파일을 확인하세요.");
+            return false;
+        }
     auto manifest = juce::JSON::parse (juce::String::fromUTF8 ((const char *)manifestIt->second.getData (),
                                                                (int)manifestIt->second.getSize ()));
     juce::DynamicObject *mo;
@@ -1009,7 +1022,7 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
         juce::String path, hash;
         double size = 0.0;
         if (!requiredObject (v, q) || !requiredString (*q, "path", path) || !safeName (path) ||
-            !requiredNumber (*q, "size", size) || size < 0 || std::floor (size) != size ||
+            !requiredNumber (*q, "size", size) || size < 0 || size > maximumEntryBytes || std::floor (size) != size ||
             !requiredString (*q, "sha256", hash) || !isSha256Text (hash) ||
             !checked.insert (path).second)
         {
@@ -1148,6 +1161,17 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
         {
             error = "Invalid project path metadata.";
             return false;
+        }
+        if (p->hasProperty ("sweepStartHz") || p->hasProperty ("sweepEndHz"))
+        {
+            double low = 0, high = 0;
+            if (!requiredNumber (*p, "sweepStartHz", low) || !requiredNumber (*p, "sweepEndHz", high)
+                || !(0.0 < low && low < high && high <= 0.5 * m.sampleRate))
+            {
+                error = juce::String::fromUTF8 ("저장된 측정 주파수 범위를 확인하세요.");
+                return false;
+            }
+            m.sweepRangeHz = std::array { low, high };
         }
         m.outputRole = *outputRoleFromPersistentString (role);
         m.capturedTopologyIdentifier = p->getProperty ("capturedTopologyIdentifier").toString();

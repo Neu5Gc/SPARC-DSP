@@ -17,9 +17,11 @@ class MacBundleTests(unittest.TestCase):
         self.app = Path(temp.name) / mac.APP
         self.info = {"CFBundleIdentifier": "com.sparcdsp.app", "CFBundleExecutable": "SPARC DSP",
                      "CFBundlePackageType": "APPL", "NSMicrophoneUsageDescription": "Measure audio",
-                     "NSAudioCaptureUsageDescription": "Capture system audio"}
+                     "NSAudioCaptureUsageDescription": "Capture system audio", "CFBundleIconFile": "Icon.icns",
+                     "CFBundleShortVersionString": mac.source_version(), "LSMinimumSystemVersion": "14.2"}
         self.expected = {}
-        for name in (mac.BINARY, "Contents/_CodeSignature/CodeResources", "Contents/PkgInfo"):
+        for name in (mac.BINARY, "Contents/_CodeSignature/CodeResources", "Contents/PkgInfo",
+                     "Contents/Resources/Icon.icns"):
             self.put(name, b"fixture")
         for name in (mac.common.sofa, "mimo/app_schema.json"):
             path = "Contents/Resources/" + name
@@ -67,6 +69,45 @@ class MacBundleTests(unittest.TestCase):
         (self.app / "Contents/_CodeSignature/CodeResources").unlink()
         with self.assertRaisesRegex(RuntimeError, "Incomplete"):
             self.validate()
+
+    def test_release_tag(self):
+        self.validate()
+        with self.assertRaisesRegex(RuntimeError, "RELEASE-TAG"):
+            mac.check_bundle(self.app, self.expected, "desktop-preview-20261225")
+        self.put(mac.TAG, b"desktop-preview-20261225")
+        mac.check_bundle(self.app, self.expected, "desktop-preview-20261225")
+        for tag in (None, "desktop-preview-20261226"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "RELEASE-TAG"):
+                mac.check_bundle(self.app, self.expected, tag)
+
+    def test_missing_icon(self):
+        (self.app / "Contents/Resources/Icon.icns").unlink()
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            self.validate()
+
+    def test_stale_version(self):
+        self.info["CFBundleShortVersionString"] = "0.0.1"
+        with self.assertRaisesRegex(RuntimeError, "version"):
+            self.validate()
+
+    def test_hardened_runtime(self):
+        both = dict.fromkeys(mac.ENTITLEMENTS, True)
+        signed = "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7 location=embedded\n"
+        build = "Load command 9\n      cmd LC_BUILD_VERSION\n platform MACOS\n    minos 14.2\n      sdk 27.2\n"
+        mac.check_runtime(plistlib.dumps(both), signed, build, "14.2")
+        mac.check_runtime(plistlib.dumps(both), signed.replace("(runtime)", "(adhoc,runtime)"), build, "15.0")
+        bad = [(b"", signed, build, "14.2"),
+               (plistlib.dumps(both), signed.replace("(runtime)", "(none)"), build, "14.2"),
+               (plistlib.dumps(both), "", build, "14.2"),
+               (plistlib.dumps(both), signed, build.replace("14.2", "27.2"), "14.2"),
+               (plistlib.dumps(both), signed, build, None),
+               (plistlib.dumps(both), signed, "", "14.2")]
+        for key in both:
+            bad += [(plistlib.dumps({k: v for k, v in both.items() if k != key}), signed, build, "14.2"),
+                    (plistlib.dumps({**both, key: False}), signed, build, "14.2")]
+        for index, values in enumerate(bad):
+            with self.subTest(case=index), self.assertRaises(RuntimeError):
+                mac.check_runtime(*values)
 
     def test_native_rejection_stops_packaging(self):
         for index in range(4):

@@ -55,7 +55,7 @@ def notices(juce):
 
 def run(program, args):
     result = subprocess.run([program, *args], cwd=program.parent, capture_output=True,
-                            timeout=205, creationflags=subprocess.CREATE_NO_WINDOW)
+                            timeout=205, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     require(not result.returncode, (args, result.returncode, result.stderr[-800:], result.stdout[-800:]))
     # The processor reports a construction-unwind check before its JSON line.
     return json.loads(result.stdout.splitlines()[-1])
@@ -150,6 +150,7 @@ def trial_driver(signtool, inf2cat):
 def distribution_files(juce, revision):
     files = {name: (root / name).read_bytes() for name in ("NOTICE", "LICENSE", "THIRD_PARTY_NOTICES.md")}
     for name in ("CC-BY-4.0.txt", "Anechoic/NOTICE.md", "Anechoic/PROVENANCE.json",
+                 "Anechoic/SOURCE_METADATA.json",
                  "Bass/PROVENANCE.json", "Bass/UPSTREAM_README.md", "Bass/UPSTREAM_LICENCE.txt"):
         key = "assets/ResponseDefaults/" + name
         files[key] = (root / key).read_bytes()
@@ -165,6 +166,14 @@ def distribution_files(juce, revision):
         "See desktop/README.md in the source tree and the included THIRD_PARTY_NOTICES.md.\n"
     ).encode()
     return files
+
+
+def build_guide(revision):
+    """Links beside desktop/README.md do not exist in the archive. Point them to the same revision."""
+    text = (desktop / "README.md").read_text(encoding="utf-8")
+    return re.sub(r"\]\((?!https?:|#)([^)]+)\)",
+                  lambda m: f"]({url}/blob/{revision}/" + os.path.normpath("desktop/" + m[1]).replace(os.sep, "/") + ")",
+                  text).encode()
 
 
 def mimo_assets():
@@ -196,7 +205,7 @@ def package(program, juce, revision, output, driver=None, signtool=None,
     files[sofa] = (desktop / sofa).read_bytes()
     require(files[sofa] == (program.parent / sofa).read_bytes(), "Check SOFA beside executable")
     files["START.ko.txt"] = (desktop / "START.ko.txt").read_bytes()
-    files["BUILD.md"] = (desktop / "README.md").read_bytes()
+    files["BUILD.md"] = build_guide(revision)
     files["SHA256SUMS"] = "".join(f"{sha(data)}  {key}\n" for key, data in sorted(files.items())).encode()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         archive = Path(temp) / output.name

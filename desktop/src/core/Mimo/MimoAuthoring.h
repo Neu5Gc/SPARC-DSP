@@ -18,6 +18,8 @@ juce::var emptyRecipe(bool source);
 // The callback also visits retained review/candidate assets for portable Projects.
 bool visitRecipeFiles(juce::var&, const std::function<bool(juce::String&)>&);
 bool validRecipe(const juce::var&);
+// A generated design that is gone can be generated again from the captures.
+void forgetMissingDesign(juce::var& recipe);
 // Cheap source-only binding check, not a physical capture-clock declaration.
 bool hasAutomaticSourceReference(const juce::var& recipe);
 

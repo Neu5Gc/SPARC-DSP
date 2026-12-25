@@ -3,20 +3,20 @@
 #include <cmath>
 namespace xtc
 {
-TrOutputProcessor::TrOutputProcessor()
-{
-    lowShelf.state=Coefficients::makeLowShelf(48000,80.f,.70710678f,1.f);
-    highShelf.state=Coefficients::makeHighShelf(48000,80.f,.70710678f,1.f);
-}
+TrOutputProcessor::TrOutputProcessor() = default;
 void TrOutputProcessor::prepare(double rate,int block)
 {
     currentSampleRate=std::isfinite(rate)&&rate>0?rate:48000;
-    const juce::dsp::ProcessSpec spec{currentSampleRate,(juce::uint32)std::max(64,block),1};
-    lowShelf.prepare(spec);highShelf.prepare(spec);deviceGain.reset(currentSampleRate,.02);
+    juce::ignoreUnused(block);
+    deviceGain.reset(currentSampleRate,.02);
     prepared=true;setConfig(enabledForOutput,config);reset();
 }
 void TrOutputProcessor::reset()
-{lowShelf.reset();highShelf.reset();gainReductionDb=0;deviceGain.setCurrentAndTargetValue(deviceGain.getTargetValue());}
+{
+    std::fill(history.begin(),history.end(),History{});
+    gainReductionDb=0;
+    deviceGain.setCurrentAndTargetValue(deviceGain.getTargetValue());
+}
 void TrOutputProcessor::setConfig(bool tr,const ChannelDspConfig& next)
 {
     enabledForOutput=tr;config=next;
@@ -33,11 +33,8 @@ bool TrOutputProcessor::isIdentity(bool bypass) const noexcept
 {return !enabledForOutput||(!slopeActive&&(bypass||(!config.trCompressor.enabled&&config.trDeviceGainDb==0&&!deviceGain.isSmoothing())));}
 void TrOutputProcessor::rebuildSlopeFilters()
 {
-    const float pivot=(float)std::clamp(config.trSlope.pivotFrequencyHz,10.0,currentSampleRate*.45);
-    const double lo=slopeActive?evaluateTrSlopeGainDbAtFrequency(config.trSlope,10,currentSampleRate):0;
-    const double hi=slopeActive?evaluateTrSlopeGainDbAtFrequency(config.trSlope,currentSampleRate*.45,currentSampleRate):0;
-    *lowShelf.state=*Coefficients::makeLowShelf(currentSampleRate,pivot,.70710678f,juce::Decibels::decibelsToGain((float)lo));
-    *highShelf.state=*Coefficients::makeHighShelf(currentSampleRate,pivot,.70710678f,juce::Decibels::decibelsToGain((float)hi));
+    slope=slopeActive?makeTrSlopeResponse(config.trSlope,currentSampleRate):TrSlopeResponse{};
+    history.assign(slope.sections.size(),{});
 }
 void TrOutputProcessor::process(juce::AudioBuffer<float>& mono,bool bypass)
 {
@@ -45,7 +42,20 @@ void TrOutputProcessor::process(juce::AudioBuffer<float>& mono,bool bypass)
     juce::ScopedNoDenormals noDenormals;
     auto* samples=mono.getWritePointer(0);
     for(int n=0;n<mono.getNumSamples();++n)if(!std::isfinite(samples[n]))samples[n]=0;
-    if(slopeActive){juce::dsp::AudioBlock<float> block(mono);juce::dsp::ProcessContextReplacing<float> context(block);lowShelf.process(context);highShelf.process(context);}
+    if(slopeActive) for(int n=0;n<mono.getNumSamples();++n)
+    {
+        double x=samples[n]*slope.gain;
+        for(size_t i=0;i<history.size();++i)
+        {
+            const auto& c=slope.sections[i];
+            auto& state=history[i];
+            const double y=c.b0*x+state.z1;
+            state.z1=c.b1*x-c.a1*y+state.z2;
+            state.z2=c.b2*x-c.a2*y;
+            x=y;
+        }
+        samples[n]=(float)x;
+    }
     if(bypass)return; // Measurement/reference level does not traverse dynamics or preference gain.
     for(int n=0;n<mono.getNumSamples();++n)
     {

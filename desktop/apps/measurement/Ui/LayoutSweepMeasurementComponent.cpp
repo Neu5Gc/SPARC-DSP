@@ -298,8 +298,9 @@ struct LayoutSweepMeasurementComponent::JobResult
     MeasurementCapturePlan plan;
     juce::String message, error;
     bool cancelled = false;
+    bool liveRecording = false;
     int inputCount = 2;
-    juce::File headphoneFile;
+    juce::File headphoneFile, exportedFile;
 };
 
 class LayoutSweepMeasurementComponent::Job final : public juce::ThreadPoolJob
@@ -354,14 +355,18 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
         guideEnabled.setButtonText(juce::String::fromUTF8("머리 추적으로 자세 맞추기"));
         guideEnabled.setComponentID("measurement.pose.guide");
         guideVoice.setButtonText(juce::String::fromUTF8("한국어 음성 안내"));
-        guideVoice.setTooltip(juce::String::fromUTF8("Windows 기본 음성 출력 사용 · 녹음 전 안내 종료 후 1.5초 대기"));
+        guideVoice.setTooltip(juce::String::fromUTF8("기본 음성 출력 사용 · 녹음 전 안내 종료 후 1.5초 대기"));
         guideEnabled.onClick=[this]{updateGuideControls(); layoutContent();};
         labelStyle(goalYawLabel,juce::String::fromUTF8("회전 (+왼쪽)"));
         labelStyle(goalXLabel,juce::String::fromUTF8("좌우 (+오른쪽)"));
         labelStyle(goalZLabel,juce::String::fromUTF8("앞뒤 (+앞)"));
         numberStyle(goalYaw,-180,180,1,0,juce::String::fromUTF8("°"));
         numberStyle(goalX,-15,15,1,0," cm"); numberStyle(goalZ,-15,15,1,0," cm");
-        labelStyle(guideStatus,juce::String::fromUTF8("정면에서 기준점을 설정하세요. 측정 시작을 누르면 자세를 안내하고 1.5초간 안정된 뒤 직접 측정합니다."));
+        labelStyle(guideStatus,juce::String::fromUTF8("정면에서 기준점을 설정하세요. 측정 시작을 누르면 자세를 안내하고 1.5초간 안정된 뒤 직접 측정합니다.")
+           #if ! JUCE_WINDOWS
+            + juce::String::fromUTF8 (" 한국어 음성 안내는 Windows에서만 지원합니다.")
+           #endif
+            );
     }
     swapInputs.setComponentID ("measurement.microphones.swap");
     earSetup.setVisible (headphones);
@@ -400,11 +405,7 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     swapInputs.onClick = [this]
     {
         if (! swapInputs.isEnabled()) return;
-        const auto previousLeft = leftInput.getSelectedId();
-        leftInput.setSelectedId (rightInput.getSelectedId(), juce::dontSendNotification);
-        rightInput.setSelectedId (previousLeft, juce::dontSendNotification);
-        pendingHeadphoneLeft = {};
-        updateControls();
+        chooseInputs ({ shownInputs[1], shownInputs[0] });
     };
     useHeadphone.setVisible(headphones);
     ui::stylePrimaryButton(useHeadphone);
@@ -449,7 +450,7 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     playOnly.onClick = [this] { playAtmos(); };
     receiverTools.setComponentID("measurement.receiverTools");
     receiverTools.onClick = [this] { layoutContent(); };
-    playAndRecord.onClick = [this] { atmosCapture = true; atmosFailure.clear(); startCapture (true); };
+    playAndRecord.onClick = [this] { startCapture (true, true); };
     stopPlayer.onClick = [this] { if (atmosCapture && busy) cancel(); else atmosPlayer.stop(); };
     stop.setWantsKeyboardFocus (true);
     ui::styleComboBox (leftInput); ui::styleComboBox (rightInput);
@@ -460,7 +461,10 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     rightInput.setComponentID ("measurement.microphone.right");
     leftInput.setTooltip (juce::String::fromUTF8("물리 마이크 입력 번호는 1부터 셉니다. 왼쪽 귀의 마이크를 확인하세요."));
     rightInput.setTooltip (juce::String::fromUTF8("물리 마이크 입력 번호는 1부터 셉니다. 오른쪽 귀의 마이크를 확인하세요."));
-    leftInput.onChange = rightInput.onChange = [this] { pendingHeadphoneLeft = {}; updateControls(); };
+    leftInput.onChange = rightInput.onChange = [this]
+    {
+        chooseInputs ({ leftInput.getSelectedId() - 1, rightInput.getSelectedId() - 1 });
+    };
     numberStyle (duration, 0.1, 10, 0.1, 5, " s");
     numberStyle (level, -60, -3, 0.5, -18, " dBFS");
     duration.onValueChange = [this] { invalidateSequence(); };
@@ -556,6 +560,9 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     measureDirect.setDescription(captureNote.getText());
     measureDirect.setTooltip(captureNote.getText());
     for(auto* guide : { &note, &mappingNote, &captureNote })guide->setVisible(false);
+    captureNote.setComponentID ("measurement.playedLevel");
+    captureNote.setVisible (true);
+    captureNote.setMinimumHorizontalScale (1.0f);
     updateControls();
     activatePage();
 }
@@ -727,12 +734,26 @@ bool LayoutSweepMeasurementComponent::canExportImpulseResponses() const
     return std::all_of(headphonePair.begin(),headphonePair.end(),[](const auto& ear)
         {return ear.sequence&&bool(*ear.sequence)&&ear.recovery&&bool(*ear.recovery);});
 }
-bool LayoutSweepMeasurementComponent::exportImpulseResponses()
+bool LayoutSweepMeasurementComponent::exportImpulseResponses (ExportReport report)
 {
     updateControls();
-    if(!canExportImpulseResponses())return false;
-    chooseDirectory(Action::exportResponse);return true;
+    if (busy || chooser || ! canExportImpulseResponses())
+    {
+        if (report)
+            report (false, juce::String::fromUTF8 ("지금은 측정 결과를 내보낼 수 없습니다. 측정이나 열려 있는 파일 창을 끝낸 뒤 다시 시도하세요."), {});
+        return false;
+    }
+    exportReport = std::move (report);
+    chooseDirectory (Action::exportResponse);
+    return true;
 }
+
+void LayoutSweepMeasurementComponent::reportExport (bool succeeded, const juce::String& message, const juce::File& folder)
+{
+    if (const auto report = std::exchange (exportReport, {}))
+        report (succeeded, message, folder);
+}
+
 bool LayoutSweepMeasurementComponent::setMicrophoneFamily (bool binaural)
 {
     if (headphones) return false;
@@ -742,7 +763,7 @@ bool LayoutSweepMeasurementComponent::setMicrophoneFamily (bool binaural)
         || playback==AtmosFilePlayer::State::preparing || (engine.isMeasurementWorkflowBusy()&&!engine.isMeasurementWorkflowOwnedBy(this)))) return false;
     fixedMicrophoneFamily=true;
     mode.setSelectedId(selected,juce::dontSendNotification);mode.setVisible(false);modeLabel.setVisible(false);
-    title.setText(binaural?juce::String::fromUTF8("양이 측정 · 스피커별 응답"):juce::String::fromUTF8("무지향 측정 · 배치 스윕"),juce::dontSendNotification);
+    title.setText(binaural?juce::String::fromUTF8("양 귀 측정 · 스피커별 응답"):juce::String::fromUTF8("무지향 측정 · 배치 스윕"),juce::dontSendNotification);
     updateControls();layoutContent();return true;
 }
 
@@ -750,19 +771,47 @@ void LayoutSweepMeasurementComponent::refreshMicrophoneChoices()
 {
     const auto revision=engine.getAudioDeviceLifecycleGeneration();
     const auto active = engine.measurementInputMask();
-    const auto deviceId = engine.measurementMicrophoneId();
+    const auto device = active.isZero() ? displayedMicrophoneDevice : measurement_ui::measurementInputDevice (engine);
     if (revision == microphoneChoiceGeneration && active == displayedMicrophoneInputs
-        && deviceId == displayedMicrophoneDevice) return;
+        && device == displayedMicrophoneDevice) return;
+    if (pendingHeadphoneLeft.recovery && (pendingHeadphoneLeft.deviceGeneration != revision
+        || pendingHeadphoneLeft.outputTopology != engine.getProcessorOutputTopologyIdentifier()))
+        clearPendingEar();
     microphoneChoiceGeneration=revision;
     displayedMicrophoneInputs = active;
-    displayedMicrophoneDevice = deviceId;
+    if (! active.isZero())
+    {
+        // An order chosen before any device was connected belongs to the first one.
+        if (displayedMicrophoneDevice.isEmpty() && shownInputs != std::array<int, 2> { 0, 1 })
+            inputMemory.choose (device, shownInputs);
+        shownInputs = inputMemory.inputsFor (device, active);
+        if (shownInputs[1] < 0) shownInputs[1] = shownInputs[0] == 0 ? 1 : 0; // Shown as unavailable.
+    }
+    displayedMicrophoneDevice = device;
+    rebuildMicrophoneChoices();
+}
+
+void LayoutSweepMeasurementComponent::chooseInputs (std::array<int, 2> inputs)
+{
+    // The device can have changed since the page was drawn. The choice belongs to the present one.
+    refreshMicrophoneChoices();
+    shownInputs = inputs;
+    inputMemory.choose (displayedMicrophoneDevice, shownInputs);
+    rebuildMicrophoneChoices();
+    clearPendingEar();
+    updateControls();
+}
+
+void LayoutSweepMeasurementComponent::rebuildMicrophoneChoices()
+{
+    const auto& active = displayedMicrophoneInputs;
     const auto names = engine.measurementInputNames();
     auto channelCount=names.size();
     for(auto physical=active.findNextSetBit(0);physical>=0;physical=active.findNextSetBit(physical+1))
         channelCount=juce::jmax(channelCount,physical+1);
     for(auto* box:{&leftInput,&rightInput})
     {
-        const int selected=juce::jmax(1,box->getSelectedId());
+        const int selected=shownInputs[box==&leftInput?0u:1u]+1;
         box->clear(juce::dontSendNotification);
         bool retained=false;
         for(int i=0;i<channelCount&&i<256;++i)if(active[i])
@@ -855,8 +904,16 @@ void LayoutSweepMeasurementComponent::chooseDirectory (Action action)
         {
             if (safe == nullptr) return;
             const auto file = dialog.getResult(); safe->chooser.reset();
-            if(action==Action::exportResponse&&!safe->canExportImpulseResponses())return;
+            const bool exporting = action == Action::exportResponse;
+            if (exporting && file.isDirectory() && (safe->busy || ! safe->canExportImpulseResponses()))
+            {
+                const auto message = juce::String::fromUTF8 ("폴더를 고르는 동안 측정 상태가 바뀌어 내보내지 않았습니다. 다시 시도하세요.");
+                if (! safe->busy) safe->status.setText (message, juce::dontSendNotification);
+                safe->reportExport (false, message);
+                return;
+            }
             if (file.isDirectory() && ! safe->busy) safe->launch (action, file);
+            else if (exporting) safe->reportExport (false, {});
         });
 }
 
@@ -946,7 +1003,7 @@ void LayoutSweepMeasurementComponent::pollAtmos()
     }
     auto message = snapshot.message;
     if (snapshot.bitstreamVerified)
-        message += " | " + snapshot.outputFormat + (snapshot.atmosSignalled ? " | Atmos profile detected" : " | Atmos profile not confirmed");
+        message += " | " + snapshot.outputFormat + (snapshot.atmosSignalled ? juce::String::fromUTF8 (" | Atmos 정보 확인됨") : juce::String::fromUTF8 (" | Atmos 정보 확인 안 됨"));
     if (snapshot.state == AtmosFilePlayer::State::playing)
         message += " | " + juce::String (snapshot.positionSeconds, 1) + " / " + juce::String (snapshot.durationSeconds, 1) + " s";
     if (message.isNotEmpty() && message != displayedPlayerMessage)
@@ -954,14 +1011,19 @@ void LayoutSweepMeasurementComponent::pollAtmos()
     if (atmosCapture && busy && (snapshot.state == AtmosFilePlayer::State::failed
         || snapshot.state == AtmosFilePlayer::State::stopped))
     {
-        atmosFailure = "Receiver playback failed: " + snapshot.message;
+        atmosFailure = juce::String::fromUTF8 ("리시버 재생 실패: ") + snapshot.message;
         if (cancelToken) cancelToken->store (true);
         if (capturing && engine.cancelMeasurementCapture (this)) finish (atmosFailure + juce::String::fromUTF8 (" 이전 응답은 유지됩니다."));
     }
     updateControls();
 }
 
-void LayoutSweepMeasurementComponent::startCapture (bool external)
+bool LayoutSweepMeasurementComponent::duplicateHeadphoneOutputs() const
+{
+    return headphones && outputChannels.size() == 2 && outputChannels[0]->getValue() == outputChannels[1]->getValue();
+}
+
+void LayoutSweepMeasurementComponent::startCapture (bool external, bool withPlayer)
 {
     if (busy || (external && ! sequence)) return;
     if (external && mode.getSelectedId()==1 && guideEnabled.getToggleState())
@@ -970,7 +1032,25 @@ void LayoutSweepMeasurementComponent::startCapture (bool external)
         status.setText(juce::String::fromUTF8("자세 안내는 인터페이스 직접 출력에서만 지원합니다. 외부 녹음은 안내를 끈 뒤 시작하세요."),juce::dontSendNotification);
         return;
     }
+    const auto previousInputs = shownInputs;
+    const auto previousDevice = displayedMicrophoneDevice;
     refreshMicrophoneChoices();
+    const bool twoInputs = mode.getSelectedId() == 1;
+    if (shownInputs[0] != previousInputs[0] || (twoInputs && shownInputs[1] != previousInputs[1])
+        || (previousDevice.isNotEmpty() && previousDevice != displayedMicrophoneDevice))
+    {
+        // Never measure with a microphone that was not on the screen when the user pressed start.
+        updateControls();
+        const auto changed = juce::String::fromUTF8 ("측정 마이크가 바뀌어 시작하지 않았습니다. 지금 마이크: ") + engine.measurementMicrophoneName()
+            + (twoInputs ? juce::String::fromUTF8 (" · 왼쪽 귀: 입력 ") + juce::String (shownInputs[0] + 1)
+                               + juce::String::fromUTF8 ("; 오른쪽 귀: 입력 ") + juce::String (shownInputs[1] + 1)
+                         : juce::String::fromUTF8 (" · 입력 ") + juce::String (shownInputs[0] + 1))
+            + juce::String::fromUTF8 (". 확인한 뒤 다시 시작하세요.");
+        status.setText (changed, juce::dontSendNotification);
+        if (headphones) connectionStatus.setText (changed, juce::dontSendNotification);
+        layoutContent();
+        return;
+    }
     if (headphones)
     {
         if (external) return;
@@ -982,7 +1062,7 @@ void LayoutSweepMeasurementComponent::startCapture (bool external)
         // Replace a staged ear only after a successful recovery. A refused
         // connection check or cancelled retake must keep the existing ear.
     }
-    if (atmosCapture)
+    if (withPlayer)
     {
         const auto playback = atmosPlayer.snapshot();
         if (! external || playback.state != AtmosFilePlayer::State::ready || ! playback.bitstreamVerified)
@@ -1025,10 +1105,13 @@ void LayoutSweepMeasurementComponent::startCapture (bool external)
         updateControls(); startTimerHz(16);
         return;
     }
+    atmosCapture = withPlayer;
+    atmosFailure.clear();
     externalCapture = external;
     captureDeviceGeneration = engine.getAudioDeviceLifecycleGeneration();
     if(headphones)captureOutputTopology=engine.getProcessorOutputTopologyIdentifier();
     launch (external ? Action::prepareExternal : Action::prepareDirect);
+    if (! busy) atmosCapture = false;
 }
 
 void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& file, MeasurementCaptureResult capture)
@@ -1042,11 +1125,19 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
     if (! workflowHeld)
     {
         if (! engine.beginMeasurementWorkflow (this))
-        { status.setText (juce::String::fromUTF8("다른 측정이 진행 중입니다. 완료하거나 취소한 뒤 시작하세요."), juce::dontSendNotification); return; }
+        {
+            status.setText (juce::String::fromUTF8("다른 측정이 진행 중입니다. 완료하거나 취소한 뒤 시작하세요."), juce::dontSendNotification);
+            if (action == Action::exportResponse) reportExport (false, status.getText());
+            return;
+        }
         workflowHeld = true;
     }
     if (! engine.beginMeasurementPostProcessing (this))
-    { finish (juce::String::fromUTF8 ("녹음 중에는 측정을 준비할 수 없습니다.")); return; }
+    {
+        finish (juce::String::fromUTF8 ("녹음 중에는 측정을 준비할 수 없습니다."));
+        if (action == Action::exportResponse) reportExport (false, status.getText());
+        return;
+    }
     postProcessingHeld = true; busy = true; capturing = false; activeAction = action;
     cancelToken = std::make_shared<std::atomic<bool>> (false);
     const int revision = ++generation;
@@ -1118,6 +1209,7 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
                 }
                 if (!exportResponses(exported,diagonal,file,microphones,provenance,result.message,cancelled,true,&result.headphoneFile))
                     result.error=result.message.isNotEmpty()?result.message:juce::String::fromUTF8 ("헤드폰 내보내기를 취소했습니다.");
+                result.exportedFile = result.headphoneFile;
                 return;
             }
             if (action == Action::loadPackage)
@@ -1140,6 +1232,7 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
                     for (int ear = 0; ear < capture.inputChannelCount; ++ear)
                         recording.push_back (std::move (capture.recordedInputs[(size_t) ear]));
                 }
+                result.liveRecording = file == juce::File();
                 result.inputCount = (int) recording.size();
                 auto recovered = std::make_shared<Recovery> (measurements::recoverLayoutSweepRecording (*oldSequence, recording, {}, cancelled));
                 if (*recovered) { result.recovery = recovered; result.sequence = oldSequence; result.message = recovered->report; }
@@ -1149,7 +1242,7 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
             if (action == Action::exportResponse)
             {
                 if (! oldSequence || ! oldRecovery) { result.error = juce::String::fromUTF8 ("복원된 응답이 없습니다."); return; }
-                if (! exportResponses (*oldSequence, *oldRecovery, file, inputs, transport, result.message, cancelled,false,nullptr,exportPose))
+                if (! exportResponses (*oldSequence, *oldRecovery, file, inputs, transport, result.message, cancelled,false,&result.exportedFile,exportPose))
                     result.error = result.message.isNotEmpty() ? result.message : juce::String::fromUTF8 ("응답 내보내기를 취소했습니다.");
                 return;
             }
@@ -1200,8 +1293,17 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
     if (postProcessingHeld) { engine.endMeasurementPostProcessing (this); postProcessingHeld = false; }
     const bool measuring = result->action==Action::prepareDirect || result->action==Action::prepareExternal || result->action==Action::recover;
     if (result->cancelled || (measuring && cancelToken && cancelToken->load()))
-    { finish (juce::String::fromUTF8 ("취소했습니다. 이전 응답은 유지됩니다.")); return; }
-    if (result->error.isNotEmpty()) { finish (result->error + juce::String::fromUTF8 (" 이전 응답은 유지됩니다.")); return; }
+    {
+        finish (juce::String::fromUTF8 ("취소했습니다. 이전 응답은 유지됩니다."));
+        if (result->action == Action::exportResponse) reportExport (false, status.getText());
+        return;
+    }
+    if (result->error.isNotEmpty())
+    {
+        finish (result->error + juce::String::fromUTF8 (" 이전 응답은 유지됩니다."));
+        if (result->action == Action::exportResponse) reportExport (false, status.getText());
+        return;
+    }
     if (result->action == Action::prepareDirect || result->action == Action::prepareExternal)
     {
         if (guidedSweep && (poseFailed || !isShowing() || !takePoseSample(true)))
@@ -1254,6 +1356,11 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
     }
     if (result->action == Action::recover)
     {
+        if (! canInstallRecording (result->liveRecording))
+        {
+            finish (juce::String::fromUTF8 ("분석 중 장치나 출력 배정이 바뀌었습니다. 이전 응답을 유지합니다. 다시 측정하세요."));
+            return;
+        }
         recovery = result->recovery; capturedSequence = result->sequence;
         resultTransport = pendingTransport;
         resultPose = pendingPose;
@@ -1273,6 +1380,11 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
         layoutContent();
     }
     finish (result->message.isNotEmpty() ? result->message : juce::String::fromUTF8 ("완료했습니다."));
+    if (result->action == Action::exportResponse)
+    {
+        reportExport (true, status.getText(), result->exportedFile.getParentDirectory());
+        return;
+    }
     if(result->action==Action::useHeadphone && result->headphoneFile!=juce::File{})
     {
         const juce::Component::SafePointer<LayoutSweepMeasurementComponent> safe(this);
@@ -1335,6 +1447,14 @@ void LayoutSweepMeasurementComponent::captureFinished (MeasurementCaptureResult 
     launch (Action::recover, {}, std::move (captured));
 }
 
+// A saved WAV carries its own package; a live recording belongs to this device state.
+bool LayoutSweepMeasurementComponent::canInstallRecording (bool live) const
+{
+    return ! live || (engine.getAudioDeviceLifecycleGeneration() == captureDeviceGeneration
+        && (! headphones || captureOutputTopology == engine.getProcessorOutputTopologyIdentifier())
+        && (externalCapture || playbackLayoutMatches()));
+}
+
 void LayoutSweepMeasurementComponent::cancel()
 {
     if (! busy) return;
@@ -1347,10 +1467,20 @@ void LayoutSweepMeasurementComponent::cancel()
     stop.setEnabled (false);
 }
 
+void LayoutSweepMeasurementComponent::clearPendingEar()
+{
+    if (! pendingHeadphoneLeft.recovery) return;
+    pendingHeadphoneLeft = {};
+    const auto message = juce::String::fromUTF8 ("설정이 바뀌었습니다. 왼쪽부터 다시 측정하세요.");
+    resultStatus.setText (message + (headphonePair[0].recovery
+        ? juce::String::fromUTF8 (" 이전 완료 쌍은 유지됩니다.") : juce::String()), juce::dontSendNotification);
+    status.setText (message, juce::dontSendNotification);
+}
+
 void LayoutSweepMeasurementComponent::invalidateSequence()
 {
     sequence.reset();
-    pendingHeadphoneLeft={};
+    clearPendingEar();
     packageStatus.setText (juce::String::fromUTF8("외부 녹음·가져오기 전에 대응하는 패키지를 내보내거나 불러오세요."), juce::dontSendNotification);
     updateControls();
 }
@@ -1376,6 +1506,8 @@ void LayoutSweepMeasurementComponent::finish (const juce::String& message)
 juce::String LayoutSweepMeasurementComponent::connectionReadiness (bool external) const
 {
     // Explicit user action only. Engine validates again when the prepared plan starts.
+    if (duplicateHeadphoneOutputs())
+        return juce::String::fromUTF8 ("헤드폰 좌우에 서로 다른 출력을 지정하세요.");
     if(!external&&!playbackLayoutMatches())
         return juce::String::fromUTF8("출력 배정이 변경됐습니다. 재생 구성을 다시 가져온 뒤 출력 번호를 확인하세요.");
     auto* device = engine.getDeviceManager().getCurrentAudioDevice();
@@ -1448,7 +1580,7 @@ void LayoutSweepMeasurementComponent::updateControls()
     const bool duplicateInputs = twoMicrophones && leftInput.getSelectedId() == rightInput.getSelectedId();
     const bool waitingForLeft = headphones && mode.getSelectedId() == 3 && ! pendingHeadphoneLeft.recovery;
     const bool missingPlayback=followPlayback&&!playbackValid;
-    measureDirect.setEnabled (editable && ! duplicateInputs && ! waitingForLeft && !missingPlayback);
+    measureDirect.setEnabled (editable && ! duplicateInputs && ! waitingForLeft && ! missingPlayback && ! duplicateHeadphoneOutputs());
     exportPackage.setEnabled(editable&&!missingPlayback);
     subwoofers.setEnabled(editable&&!followPlayback);
     swapInputs.setEnabled (editable && twoMicrophones);
@@ -1476,7 +1608,8 @@ void LayoutSweepMeasurementComponent::updateControls()
     const auto blocked = otherWorkflow ? juce::String (juce::String::fromUTF8 ("다른 측정이 진행 중입니다. 해당 측정 페이지에서 완료하거나 취소하세요."))
         : busy ? juce::String (juce::String::fromUTF8 ("이 측정을 기다리거나 취소하세요. 이전 완료 결과는 유지됩니다."))
         : activePlayer ? juce::String (juce::String::fromUTF8 ("측정 설정을 바꾸기 전에 리시버 재생을 중지하세요.")) : juce::String();
-    measureDirect.setTooltip (blocked.isNotEmpty() ? blocked : missingPlayback
+    measureDirect.setTooltip (blocked.isNotEmpty() ? blocked : duplicateHeadphoneOutputs()
+        ? juce::String::fromUTF8 ("헤드폰 좌우에 서로 다른 출력을 지정하세요.") : missingPlayback
         ? juce::String::fromUTF8("재생 구성의 스피커 배정을 확인하거나 수동 배치를 선택하세요.") : duplicateInputs
         ? juce::String::fromUTF8 ("좌우 귀 마이크에 서로 다른 입력을 선택하세요.")
         : waitingForLeft ? juce::String::fromUTF8 ("먼저 왼쪽을 측정한 뒤 설정을 유지한 채 오른쪽 측정을 선택하세요.")
@@ -1507,6 +1640,23 @@ void LayoutSweepMeasurementComponent::updateControls()
         earSetup.setSetup ({ (int) leftInput.getSelectedId() - 1, (int) rightInput.getSelectedId() - 1 }, true, mode.getSelectedId());
         measureDirect.setButtonText (mode.getSelectedId() == 2 ? juce::String::fromUTF8 ("측정 시작 · 왼쪽 이어피스")
             : mode.getSelectedId() == 3 ? juce::String::fromUTF8 ("측정 시작 · 오른쪽 이어피스") : juce::String::fromUTF8 ("측정 시작 · 헤드폰 좌·우"));
+    }
+    double lowest = 0, highest = 0;
+    for (size_t i = 0; i < outputTrims.size(); ++i)
+    {
+        const auto trim = outputTrims[i]->getValue();
+        lowest = i == 0 ? trim : std::min (lowest, trim);
+        highest = i == 0 ? trim : std::max (highest, trim);
+    }
+    const auto levels = juce::String (level.getValue() + lowest, 1)
+        + (lowest == highest ? juce::String() : " ~ " + juce::String (level.getValue() + highest, 1));
+    const auto clock = engine.separateClockNotice();
+    const auto played = juce::String::fromUTF8 ("측정음은 청취 볼륨과 출력 보류를 무시합니다.\n출력별 트림 포함 ")
+        + levels + " dBFS" + (clock.isEmpty() ? juce::String() : "\n" + clock);
+    if (captureNote.getText() != played)
+    {
+        captureNote.setText (played, juce::dontSendNotification);
+        if (! headphones && viewport.getWidth() > 0) layoutContent();
     }
     updateWorkflowSummary();
     if (headphones) layoutContent();
@@ -1568,6 +1718,9 @@ void LayoutSweepMeasurementComponent::updateGuideControls()
     for (auto* item : std::initializer_list<juce::Component*>{&guideVoice,&goalYaw,&goalX,&goalZ,
                                                               &goalYawLabel,&goalXLabel,&goalZLabel,&guideStatus})
         item->setVisible(show);
+   #if ! JUCE_WINDOWS
+    guideVoice.setVisible (false);
+   #endif
 }
 
 bool LayoutSweepMeasurementComponent::takePoseSample(bool recording)
@@ -1706,6 +1859,13 @@ void LayoutSweepMeasurementComponent::timerCallback()
     if (! isShowing() && ! busy && !workflowHeld && !ownsPlayer) stopTimer();
 }
 
+int LayoutSweepMeasurementComponent::captureNoteHeight (int width) const
+{
+    const auto border = captureNote.getBorderSize();
+    return juce::jmax (56, border.getTopAndBottom() + (int) std::ceil (ui::calculateTextHeight (captureNote.getText(),
+        (float) juce::jmax (100, width - border.getLeftAndRight()), captureNote.getFont(), ui::textColour())));
+}
+
 void LayoutSweepMeasurementComponent::layoutContent()
 {
     if(headphones){layoutHeadphoneContent();return;}
@@ -1719,7 +1879,13 @@ void LayoutSweepMeasurementComponent::layoutContent()
     const bool external=receiverTools.getToggleState();
     const bool hasGuide = bool(poseProvider) && mode.getSelectedId()==1;
     const bool expanded = hasGuide && guideEnabled.getToggleState();
-    const int captureHeight = (external?1080:500) + (expanded?202:hasGuide?44:0);
+   #if JUCE_WINDOWS
+    constexpr int externalHeight = 1084;
+   #else
+    constexpr int externalHeight = 832; // without the Windows only file player
+   #endif
+    const int noteHeight = captureNoteHeight (cardWidth - 40);
+    const int captureHeight = (external ? externalHeight : 504) + noteHeight + (expanded?202:hasGuide?44:0);
     const int resultHeight = juce::jmax (258, 128 + (int) std::ceil (ui::calculateTextHeight (
         resultStatus.getText(), (float) juce::jmax (100, contentWidth - 48), resultStatus.getFont(), ui::textColour())));
     const int workflowHeight = workflowHeader.preferredHeight (contentWidth);
@@ -1768,6 +1934,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     b.removeFromTop (8); row = b.removeFromTop (62); left = row.removeFromLeft ((row.getWidth() - 16) / 2); row.removeFromLeft (16);
     durationLabel.setBounds (left.removeFromTop (24)); duration.setBounds (left); levelLabel.setBounds (row.removeFromTop (24)); level.setBounds (row);
     b.removeFromTop (14);
+    captureNote.setBounds (b.removeFromTop (noteHeight)); b.removeFromTop (4);
     {const auto action=measurement_ui::MeasurementActionPairLayout::calculate(b.removeFromTop(measurement_ui::MeasurementActionPairLayout::preferredHeight(b.getWidth())));measureDirect.setBounds(action.primary);stop.setBounds(action.secondary);}
     b.removeFromTop(12);status.setBounds(b.removeFromTop(80));b.removeFromTop(10);
     receiverTools.setBounds(b.removeFromTop(30));b.removeFromTop(10);
@@ -1779,6 +1946,12 @@ void LayoutSweepMeasurementComponent::layoutContent()
     buttonPair (exportPackage, loadPackage); buttonPair (recordExternal, importWav);
     packageStatus.setBounds (b.removeFromTop (50)); b.removeFromTop (6);
     atmosNote.setBounds (b.removeFromTop (78)); b.removeFromTop (8);
+   #if ! JUCE_WINDOWS
+    atmosNote.setText (juce::String::fromUTF8 ("리시버 파일 직접 재생은 Windows에서 지원합니다. 외부에서 재생한 녹음 WAV를 가져올 수 있습니다."), juce::dontSendNotification);
+    for (auto* control : std::initializer_list<juce::Component*> { &choosePlayer, &chooseMedia, &refreshHdmi,
+             &atmosDevice, &atmosTrackLabel, &atmosTrack, &preparePlayer, &playOnly, &playAndRecord, &stopPlayer, &atmosStatus })
+        control->setVisible (false);
+   #endif
     buttonPair (choosePlayer, chooseMedia);
     row = b.removeFromTop (36); refreshHdmi.setBounds (row.removeFromRight (190)); row.removeFromRight (10); atmosDevice.setBounds (row);
     b.removeFromTop (10); row = b.removeFromTop (36);
@@ -1792,7 +1965,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
 
 bool LayoutSweepMeasurementComponent::acceptHeadphoneResult()
 {
-    if(!capturedSequence||!recovery)return false;
+    if (! capturedSequence || ! recovery || duplicateHeadphoneOutputs()) return false;
     const auto ear=[this](const char* identity,int receiver) -> HeadphoneEar
     {
         for(size_t i=0;i<recovery->responses.size();++i)
@@ -1849,7 +2022,8 @@ void LayoutSweepMeasurementComponent::layoutHeadphoneContent()
     const int connectionHeight=connectionStatus.getBorderSize().getTopAndBottom()+(int)std::ceil(ui::calculateTextHeight(
         connectionStatus.getText(),(float)juce::jmax(100,contentWidth-40-connectionStatus.getBorderSize().getLeftAndRight()),connectionStatus.getFont(),ui::textColour()));
     const int guideHeight=earSetup.preferredHeight(contentWidth-40);
-    const int captureHeight=212+juce::jmax(42,statusHeight);
+    const int noteHeight=captureNoteHeight(contentWidth-40);
+    const int captureHeight=216+noteHeight+juce::jmax(42,statusHeight);
     const int resultHeight=juce::jmax(250,128+resultStatus.getBorderSize().getTopAndBottom()+(int)std::ceil(ui::calculateTextHeight(
         resultStatus.getText(),(float)juce::jmax(100,contentWidth-40-resultStatus.getBorderSize().getLeftAndRight()),resultStatus.getFont(),ui::textColour())));
     int mappingHeight=326+guideHeight+connectionHeight;
@@ -1877,6 +2051,7 @@ void LayoutSweepMeasurementComponent::layoutHeadphoneContent()
     row=b.removeFromTop(62);left=row.removeFromLeft((row.getWidth()-16)/2);row.removeFromLeft(16);
     durationLabel.setBounds(left.removeFromTop(24));duration.setBounds(left);levelLabel.setBounds(row.removeFromTop(24));level.setBounds(row);
     b.removeFromTop(12);
+    captureNote.setBounds (b.removeFromTop (noteHeight)); b.removeFromTop (4);
     {const auto action=measurement_ui::MeasurementActionPairLayout::calculate(b.removeFromTop(measurement_ui::MeasurementActionPairLayout::preferredHeight(b.getWidth())));measureDirect.setBounds(action.primary);stop.setBounds(action.secondary);}
     b.removeFromTop(12);status.setBounds(b);
     auto c=page->cards[2].reduced(20);resultTitle.setBounds(c.removeFromTop(32));c.removeFromTop(10);

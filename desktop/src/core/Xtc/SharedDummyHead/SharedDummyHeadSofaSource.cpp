@@ -13,6 +13,7 @@ namespace xtc::shared_dummy_head
 namespace
 {
 constexpr double expectedSampleRateHz = 48000.0;
+constexpr juce::int64 maximumSofaBytes = 16 * 1024 * 1024;
 constexpr double angleToleranceDegrees = 0.25;
 constexpr double elevationToleranceDegrees = 0.25;
 constexpr int minimumSupportedAngleDeg = 5;
@@ -92,7 +93,7 @@ bool floatArrayContainsOnlyFiniteValues (const float* values, size_t count) noex
     return true;
 }
 
-std::vector<juce::File> builtInSourceCandidates()
+std::vector<juce::File> builtInSourceCandidates (const juce::File& exeDir, const juce::File& workingDirectory)
 {
     std::vector<juce::File> candidates;
     const auto fileName = juce::String ("AizuEleWOF@48000.sofa");
@@ -103,22 +104,20 @@ std::vector<juce::File> builtInSourceCandidates()
         for (int depth = 0; depth < 8 && current.isDirectory(); ++depth)
         {
             const auto candidate = current.getChildFile (fileName);
-            if (candidate.existsAsFile())
+            if (std::find (candidates.begin(), candidates.end(), candidate) == candidates.end() && candidate.existsAsFile())
                 candidates.push_back (candidate);
             current = current.getParentDirectory();
         }
     };
 
-    addSearchRoots (juce::File::getCurrentWorkingDirectory());
-    const auto exeDir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+   #if JUCE_MAC
     addSearchRoots (exeDir.getSiblingFile ("Resources"));
     addSearchRoots (exeDir);
-
-    std::sort (candidates.begin(), candidates.end(),
-               [] (const juce::File& a, const juce::File& b) { return a.getFullPathName() < b.getFullPathName(); });
-    candidates.erase (std::unique (candidates.begin(), candidates.end(),
-                                   [] (const juce::File& a, const juce::File& b) { return a == b; }),
-                      candidates.end());
+   #else
+    addSearchRoots (exeDir);
+    addSearchRoots (exeDir.getSiblingFile ("Resources"));
+   #endif
+    addSearchRoots (workingDirectory);
     return candidates;
 }
 
@@ -216,11 +215,23 @@ LoadResult parseBuiltInSofa (const juce::File& file)
 {
     LoadResult result;
 
+    juce::FileInputStream input (file);
+    const auto length = input.openedOk() ? input.getTotalLength() : 0;
+    if (length > maximumSofaBytes)
+        return { {}, juce::String::fromUTF8 ("내장 SOFA 파일이 16 MiB를 넘습니다. 원본 파일로 교체하세요.") };
+
+    juce::MemoryBlock bytes;
+    if (length <= 0 || input.readIntoMemoryBlock (bytes, (int) length) != (size_t) length
+        || input.getStatus().failed() || ! input.isExhausted())
+        return { {}, juce::String::fromUTF8 ("내장 SOFA 파일을 읽을 수 없습니다. 파일과 읽기 권한을 확인하세요.") };
+
     int loadError = MYSOFA_OK;
-    std::unique_ptr<MYSOFA_HRTF, decltype (&mysofa_free)> hrtf (mysofa_load (file.getFullPathName().toRawUTF8(), &loadError), &mysofa_free);
+    std::unique_ptr<MYSOFA_HRTF, decltype (&mysofa_free)> hrtf (
+        mysofa_load_data (static_cast<const char*> (bytes.getData()), bytes.getSize(), &loadError), &mysofa_free);
     if (hrtf == nullptr)
     {
-        result.error = "Shared Dummy Head SOFA load failed: " + mysofaErrorToString (loadError) + ".";
+        result.error = juce::String::fromUTF8 ("내장 SOFA 파일을 해석할 수 없습니다. 원본 파일로 교체하세요. (오류 ")
+                     + juce::String (loadError) + ")";
         return result;
     }
 
@@ -266,7 +277,7 @@ LoadResult parseBuiltInSofa (const juce::File& file)
     source->sampleRate = (double) hrtf->DataSamplingRate.values[0];
     source->irLength = (int) hrtf->N;
 
-    source->auditedPeakAligned = juce::SHA256 (file).toHexString()
+    source->auditedPeakAligned = juce::SHA256 (bytes).toHexString()
         == "de95c3838097a9e07e477bba14bcc200fa130e807798f6dbd94ea2e5c006b85e";
     source->qualitySummary = source->auditedPeakAligned
         ? "Reviewed original 5128: -30/0/+30 rings retained; +60 excluded (duplicate directions). No spectral denoising. All direction minimum peaks at sample 25; absolute timing unknown."
@@ -403,14 +414,21 @@ void Settings::sanitise() noexcept
 
 LoadResult loadBuiltInSofaSource()
 {
+    return loadBuiltInSofaSource (juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory(),
+                                  juce::File::getCurrentWorkingDirectory());
+}
+
+LoadResult loadBuiltInSofaSource (const juce::File& executableDirectory, const juce::File& workingDirectory)
+{
     static std::mutex cacheMutex;
     static std::weak_ptr<const SofaSource> cachedSource;
     static juce::String cachedPath;
 
-    const auto candidates = builtInSourceCandidates();
+    const auto candidates = builtInSourceCandidates (executableDirectory, workingDirectory);
     if (candidates.empty())
         return { {}, "Shared Dummy Head SOFA not found. Expected built-in file AizuEleWOF@48000.sofa near the project root or next to the executable." };
 
+    juce::String firstError;
     for (const auto& candidate : candidates)
     {
         const auto candidatePath = candidate.getFullPathName();
@@ -432,8 +450,10 @@ LoadResult loadBuiltInSofaSource()
             cachedSource = parsed.source;
             return parsed;
         }
+        if (firstError.isEmpty())
+            firstError = parsed.error;
     }
 
-    return parseBuiltInSofa (candidates.front());
+    return { {}, firstError };
 }
 } // namespace xtc::shared_dummy_head

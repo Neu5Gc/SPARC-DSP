@@ -116,7 +116,8 @@ const juce::AudioDeviceManager& AuxOutputDeviceSink::getDeviceManager() const no
 
 juce::String AuxOutputDeviceSink::serialiseDeviceState() const
 {
-    if (auto state = deviceRecovery.createStateXml())
+    // The user added this output, so its slot keeps the device it plays on.
+    if (auto state = deviceRecovery.createSnapshotXml())
         return state->toString();
 
     return {};
@@ -129,7 +130,9 @@ void AuxOutputDeviceSink::setEnabled (bool shouldEnable) noexcept
     if (! shouldEnable)
     {
         deviceRecovery.stop();
-        deviceManager.closeAudioDevice();
+        // A reentrant removal must not destroy the driver from inside its open().
+        if (! changingTiming.load())
+            deviceManager.closeAudioDevice();
     }
 }
 
@@ -151,6 +154,7 @@ int AuxOutputDeviceSink::getAssignedOutputChannelCount() const noexcept
 bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, juce::String& error)
 {
     error.clear();
+    if (changingTiming.load()) return false;
 
     if (! enabled.load (std::memory_order_acquire)
         || ! std::isfinite (sampleRate)
@@ -175,7 +179,15 @@ bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, j
 
     setup.sampleRate = sampleRate;
     setup.bufferSize = safeBufferSize;
+    changingTiming.store(true);
     error = deviceManager.setAudioDeviceSetup (setup, true);
+    if (! isEnabled())
+    {
+        deviceManager.closeAudioDevice();
+        changingTiming.store(false);
+        return false;
+    }
+    changingTiming.store(false);
     if (error.isEmpty() && asio)
     {
         auto* openedDevice = deviceManager.getCurrentAudioDevice();
@@ -218,7 +230,7 @@ void AuxOutputDeviceSink::pushFromOutputSlice (const juce::AudioBuffer<float>& s
                                                int numOutputChannels,
                                                int numSamples, double primaryCallbackMs, bool newSourceEpoch) noexcept
 {
-    if (! deviceRecovery.isAudioAllowed()
+    if (changingTiming.load() || ! deviceRecovery.isAudioAllowed()
         || virtualAvrEndpoint.load(std::memory_order_acquire)
         || ! enabled.load (std::memory_order_acquire)
         || ! running.load (std::memory_order_acquire)
@@ -232,7 +244,8 @@ void AuxOutputDeviceSink::pushFromOutputSlice (const juce::AudioBuffer<float>& s
     }
 
     const ScopedRealtimeRingAccess ringAccess (*this);
-    if (! ringAccess.isAcquired() || ringCapacityFrames <= 0 || ! ratesMatch())
+    if (! ringAccess.isAcquired() || changingTiming.load() || appliedTimingRevision.load()!=timingRevision.load()
+        || ringCapacityFrames <= 0 || ! ratesMatch())
         return;
 
     latestSourceChannelOffset.store (sourceChannelOffset, std::memory_order_release);
@@ -330,7 +343,7 @@ void AuxOutputDeviceSink::audioDeviceIOCallbackWithContext (const float* const*,
                 juce::FloatVectorOperations::clear (outputChannelData[channel], numSamples);
     }
 
-    if (! deviceRecovery.isAudioAllowed()
+    if (changingTiming.load() || ! deviceRecovery.isAudioAllowed()
         || ! enabled.load (std::memory_order_acquire)
         || ! running.load (std::memory_order_acquire)
         || outputChannelData == nullptr
@@ -440,8 +453,13 @@ AuxOutputDeviceSink::TimingSnapshot AuxOutputDeviceSink::getTimingSnapshot()
     return { deviceBlockSize.load(), deviceLatencySamples.load(), timingRevision.load() };
 }
 
-void AuxOutputDeviceSink::setCommonPresentationFrames (int frames, std::uint64_t expectedTimingRevision)
+void AuxOutputDeviceSink::setCommonPresentationFrames (int frames, std::uint64_t expectedTimingRevision,
+                                                        bool resetPrimaryHistory)
 {
+    // A different sink restarted. Keep our queued frames on the same timeline.
+    if (! resetPrimaryHistory && commonPresentationFrames.load() == frames
+        && appliedTimingRevision.load() == expectedTimingRevision)
+        return;
     const juce::ScopedLock callbackLock (deviceManager.getAudioCallbackLock());
     const juce::SpinLock::ScopedLockType ringLock (ringAccessLock);
     const ScopedRingMutation mutation (*this);

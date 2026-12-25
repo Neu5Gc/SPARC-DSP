@@ -1,6 +1,7 @@
 #include "StagedRoomCorrectionComponent.h"
 #include "Persistence/AppStateStore.h"
 #include "Ui/Routing/RoutingComponent.h"
+#include "Ui/Routing/PlaybackOutputController.h"
 #include "Audio/Engine/AudioEngine.h"
 #include "Measurements/CorrectionFilterExporter.h"
 #include "Ui/Common/MeasurementResultPlotModel.h"
@@ -8,6 +9,7 @@
 #include "UiTheme.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace xtc {
 namespace {
@@ -27,15 +29,27 @@ void attachPrediction(RoomCorrectionStageResult& result,const RoutingState& rout
 {
     auto prediction=std::make_shared<RoomCorrectionPrediction>(predictRoomCorrectionMeasurement(result,route,cancelled));
     if(prediction->valid) {
+        const auto feeds=resolveRoomCorrectionFeeds(route,result.feedSettings);
+        result.frequenciesHz=prediction->frequenciesHz;
+        const auto count=result.frequenciesHz.size();
+        result.mainAverage.assign(count,{});
+        result.integratedLfe.assign(count,{});
+        result.combined.resize(count);
         for(auto& output:result.outputs) {
             const auto found=std::find_if(prediction->outputs.begin(),prediction->outputs.end(),[&](const auto& p){return p.programBusIndex==output.outputIndex;});
             if(found!=prediction->outputs.end()) {
                 output.predicted.frequenciesHz=prediction->frequenciesHz;
                 output.predicted.correctedComplex=found->complexResponse;
-                for(size_t i=0;i<output.predicted.correctedComplex.size();++i)
-                    output.predicted.correctedComplex[i]*=std::pow(10.0,result.microphoneCalibration.effectiveFrequencyCorrectionDbAt(prediction->frequenciesHz[i])/20.0);
+                const auto weight=feeds.outputs[(size_t)output.outputIndex].frontAverage();
+                for(size_t i=0;i<count;++i) {
+                    auto& value=output.predicted.correctedComplex[i];
+                    value*=std::pow(10.0,result.microphoneCalibration.effectiveFrequencyCorrectionDbAt(prediction->frequenciesHz[i])/20.0);
+                    if(output.measurement.outputRole==OutputRole::lfe)result.integratedLfe[i]+=weight*value;
+                    else if(output.speakerPosition=="FL" || output.speakerPosition=="FR")result.mainAverage[i]+=.5*value;
+                }
             }
         }
+        for(size_t i=0;i<count;++i)result.combined[i]=result.mainAverage[i]+result.integratedLfe[i];
     }
     result.prediction=std::move(prediction);
 }
@@ -44,6 +58,31 @@ juce::String plantSignature(RoutingState state)
 {
     for(auto& output:state.outputChannels) { output.convolution={}; output.dsp.delayMs=0; }
     return roomCorrectionPlantSignature(state);
+}
+juce::String stageStamp(RoutingState route,AudioEngine& engine,bool withGain=true)
+{
+    if(!withGain)for(auto& output:route.outputChannels)output.dsp.gainDb=0;
+    const auto f=room_ui::playbackFeeds(engine);
+    return plantSignature(route)+"|"+engine.getOutputTopologyIdentifier()+"|"+juce::String((int)f.mode)
+        +juce::String((int)f.redirectBass)+juce::String((int)f.sideFirst);
+}
+// Assets are extracted to a new folder on every open, so a saved stamp names the
+// speaker response by content and never by path.
+constexpr const char* contentStampPrefix="content-v1|";
+juce::String savedStamp(RoutingState route,AudioEngine& engine)
+{
+    for(auto& output:route.outputChannels) {
+        output.speakerCalibration.convolution.filePath.clear();
+        output.trCalibration.convolution.filePath.clear();
+    }
+    return contentStampPrefix+stageStamp(route,engine)+"|"+engine.getPhysicalResponseCalibrationIdentity();
+}
+std::vector<double> mixDelays(const RoutingState& route)
+{
+    std::vector<double> result;
+    // An installed request carries delays as JSON text, so the last digits can differ.
+    for(const auto& output:route.outputChannels)result.push_back(std::round(output.dsp.delayMs*1.e6)/1.e6);
+    return result;
 }
 juce::String stageName(RoomCorrectionStage stage)
 {
@@ -68,7 +107,7 @@ public:
         RoomCorrectionWorkspace::Snapshot input,RoutingState routingToUse)
         :juce::ThreadPoolJob("Room correction stage"),owner(&s),latest(s.generation),id(s.generation->load()),
          stage(mode),snapshot(std::move(input)),route(std::move(routingToUse)),settings(s.settings),
-         previous(s.crossover),integrated(s.subs),signature(plantSignature(route)+"|"+s.engine.getOutputTopologyIdentifier()) {}
+         previous(s.crossover),integrated(s.subs),signature(stageStamp(route,s.engine)) {}
     JobStatus runJob() override {
         const auto cancelled=[this]{return shouldExit() || latest->load()!=id;};
         RoomCorrectionStageResult result;auto cross=previous;
@@ -121,12 +160,10 @@ private:
 RoomCorrectionStageSession::RoomCorrectionStageSession(AppStateStore& stateStore,std::shared_ptr<RoomCorrectionWorkspace> w,RoutingComponent& r,AudioEngine& e)
     :workspace(std::move(w)),routing(r),engine(e),store(stateStore)
 {
-    settings.useCommonDirectSoundHighFrequency=true;
-    settings.alignment.searchRangeMs=100;settings.crossover.maximumBoostDb=3;settings.correction.maximumBoostDb=3;
-    settings.fullRangeTarget=TargetCurveModel::makeFlat();
     contextRevision=workspace->snapshot().measurementContextRevision;
     replacementGeneration=workspace->replacementGeneration();loadRecipe();
-    lastRoutingSignature=(plantSignature(engine.getRoutingState())+"|"+engine.getOutputTopologyIdentifier());
+    lastRoutingSignature=stageStamp(plannedRouting(),engine);
+    lastSignatureWithoutGain=stageStamp(plannedRouting(),engine,false);
     calibration=workspace->microphoneCalibration();observedChangeRevision=workspace->changeRevision();
     workspace->addChangeListener(this);routing.addChangeListener(this);engine.addChangeListener(this);
 }
@@ -136,62 +173,174 @@ RoomCorrectionStageSession::~RoomCorrectionStageSession()
     ++*generation;pool.removeAllJobs(true,5000);
 }
 void RoomCorrectionStageSession::publish(){++displayRevision;sendChangeMessage();}
-void RoomCorrectionStageSession::saveRecipe(){workspace->setStagedWorkflow(settingsJson(settings,subRecipeReady,crossoverRecipeReady));}
+void RoomCorrectionStageSession::saveRecipe()
+{
+    // Readiness belongs to the last observed outputs. An edit that is not observed yet must not inherit it.
+    const auto route=plannedRouting();
+    const bool observed=stageStamp(route,engine)==lastRoutingSignature;
+    auto recipe=settingsJson(settings,observed && subRecipeReady,observed && crossoverRecipeReady);
+    recipe.getDynamicObject()->setProperty("plant",savedStamp(route,engine));
+    workspace->setStagedWorkflow(recipe);
+}
+bool RoomCorrectionStageSession::stampMatches(const juce::String& saved) const
+{
+    const auto route=plannedRouting();
+    if(saved.startsWith(contentStampPrefix))return saved==savedStamp(route,engine);
+    const auto live=stageStamp(route,engine);
+    if(saved==live)return true;
+    // Recipes were first saved without a stamp. Later stamps hashed the asset paths, so a moved speaker response
+    // FIR hides whether anything else changed. Accept both only while the measurements still fit these outputs.
+    if(saved.isNotEmpty() && (saved.fromFirstOccurrenceOf("|",false,false)!=live.fromFirstOccurrenceOf("|",false,false)
+        || std::none_of(route.outputChannels.begin(),route.outputChannels.end(),[](const auto& output){
+            return output.speakerCalibration.convolution.filePath.isNotEmpty() || output.trCalibration.convolution.filePath.isNotEmpty();})))
+        return false;
+    std::vector<OutputRole> roles;
+    for(const auto& output:route.outputChannels)roles.push_back(output.role);
+    const auto topology=engine.getOutputTopologyIdentifier();
+    bool measured=false;
+    for(size_t i=0;i<roles.size();++i)if(roles[i]==OutputRole::speaker || roles[i]==OutputRole::lfe){
+        const auto* p=workspace->measurementResults().findPath({{MeasurementTargetDomain::hardwareOutput,(int)i},MeasurementReceiverRole::omnidirectionalMicrophone});
+        if(!p || p->capturedOutputRoles!=roles || p->measurementPositionId!=workspace->measurementPositionId()
+            || (p->capturedTopologyIdentifier.isNotEmpty() && p->capturedTopologyIdentifier!=topology)
+            || !responseCalibrationMatches(p->responseCalibrationIdentity,engine.getPhysicalResponseCalibrationIdentity()))return false;
+        measured=true;
+    }
+    return measured;
+}
+void RoomCorrectionStageSession::restoreReadiness()
+{
+    const auto recipe=workspace->getStagedWorkflow();
+    const auto* p=recipe.getDynamicObject();
+    const bool same=p && p->getProperty("designPolicy").toString()=="direct-common-hf-v3"
+        && stampMatches(p->getProperty("plant").toString());
+    subRecipeReady=same && (bool)p->getProperty("subReady");
+    crossoverRecipeReady=same && (bool)p->getProperty("crossoverReady");
+}
 void RoomCorrectionStageSession::loadRecipe()
 {
+    settings=RoomCorrectionStageSettings{};
+    settings.useCommonDirectSoundHighFrequency=true;
+    settings.alignment.searchRangeMs=100;
+    settings.crossover.maximumBoostDb=settings.correction.maximumBoostDb=3;
+    settings.fullRangeTarget=TargetCurveModel::makeFlat();
+    settings.feeds=room_ui::playbackFeeds(engine);
+    awaitingTarget=false;
+    subRecipeReady=crossoverRecipeReady=false;
+    status.clear();
     if(auto* p=workspace->getStagedWorkflow().getDynamicObject()){
         auto read=[&](const char* key,double fallback,double lo,double hi){auto v=p->hasProperty(key)?(double)p->getProperty(key):fallback;return std::isfinite(v)?juce::jlimit(lo,hi,v):fallback;};
         settings.targetLevelDb=read("target",-30,-120,30);settings.fullRangeTarget.targetLevelDb=read("correctionTarget",settings.targetLevelDb,-120,30);
+        // Without a stamp, generating the crossover used to copy its level, so an unfinished recipe holds an outdated one.
+        if(!p->hasProperty("plant") && !(bool)p->getProperty("crossoverReady"))settings.fullRangeTarget.targetLevelDb=settings.targetLevelDb;
         settings.crossover.crossoverFrequencyHz=read("frequency",80,20,1000);settings.crossover.linkwitzRileyOrder=(int)read("order",4,2,8);
         if(settings.crossover.linkwitzRileyOrder%2)settings.crossover.linkwitzRileyOrder=4;
         settings.alignment.searchRangeMs=read("search",100,5,250);
         settings.crossover.correctionLowHz=read("low",40,10,20000);settings.crossover.correctionHighHz=read("high",160,20,21600);settings.crossover.maximumBoostDb=read("boost",3,0,12);
         settings.correction.correctionLowHz=read("fullLow",20,10,20000);settings.correction.correctionHighHz=read("fullHigh",20000,20,21600);settings.correction.maximumBoostDb=read("fullBoost",3,0,12);
-        subRecipeReady=(bool)p->getProperty("subReady");crossoverRecipeReady=(bool)p->getProperty("crossoverReady");
+        restoreReadiness();
     }else{
+        awaitingTarget=!workspace->hasInitialisedTargetCurve();
         settings.targetLevelDb=workspace->hasInitialisedTargetCurve()?workspace->sharedTargetCurve().targetLevelDb:-30;
         settings.fullRangeTarget.targetLevelDb=settings.targetLevelDb;
     }
+    lastCrossoverLevelDb=(float)settings.targetLevelDb;
 }
 void RoomCorrectionStageSession::changeListenerCallback(juce::ChangeBroadcaster*)
 {
+    feedback.refresh();
+    releaseCutsOfRemovedFilters();
+    followOutputGains();
     const auto replacement=workspace->replacementGeneration();
     const bool replaced=replacement!=replacementGeneration;
     const auto context=workspace->measurementRevision();
     const auto change=workspace->changeRevision();
-    const auto liveRoute=engine.getRoutingState();
-    const auto signature=plantSignature(liveRoute)+"|"+engine.getOutputTopologyIdentifier();
-    std::vector<double> delays;for(const auto& output:liveRoute.outputChannels)delays.push_back(output.dsp.delayMs);
+    const auto liveRoute=plannedRouting();
+    const auto signature=stageStamp(liveRoute,engine);
+    auto delays=mixDelays(liveRoute);
     const bool delayChanged=delays!=displayedDelays;displayedDelays=std::move(delays);
     if(!delayChanged && replacement==replacementGeneration && context==contextRevision && signature==lastRoutingSignature && change==observedChangeRevision)return;
     observedChangeRevision=change;
     const bool calibrationChanged=calibration!=workspace->microphoneCalibration();
     calibration=workspace->microphoneCalibration();
-    if(replacement!=replacementGeneration || context!=contextRevision || calibrationChanged){
+    const bool hadRecipe=subRecipeReady || crossoverRecipeReady;
+    const bool measurementsChanged=context!=contextRevision || calibrationChanged;
+    bool gainOnly=false;
+    if(replaced || measurementsChanged){
         ++*generation;busy=false;subs.reset();crossover.reset();correction.reset();
         subSignature.clear();crossoverSignature.clear();correctionSignature.clear();
         subRecipeReady=false;crossoverRecipeReady=false;
-        if(replacement!=replacementGeneration)loadRecipe();
+        if(replaced || (!workspace->hasInitialisedTargetCurve() && workspace->getStagedWorkflow().isVoid()))loadRecipe();
+        else status.clear();
         replacementGeneration=replacement;contextRevision=context;
     }
     if(signature!=lastRoutingSignature){
-        ++*generation;busy=false;lastRoutingSignature=signature;
-        if(!replaced){subRecipeReady=false;crossoverRecipeReady=false;}
-        status="Output gain, EQ, layout or transport timing changed. Preview reflects current gain; generate the stage again before continuing.";
+        const auto withoutGain=stageStamp(liveRoute,engine,false);
+        gainOnly=!replaced && withoutGain==lastSignatureWithoutGain;
+        ++*generation;busy=false;lastRoutingSignature=signature;lastSignatureWithoutGain=withoutGain;
+        settings.feeds=room_ui::playbackFeeds(engine);
+        if(!replaced) {
+            subRecipeReady=crossoverRecipeReady=false;
+            if(hadRecipe)status=juce::String::fromUTF8("출력 설정이 바뀌었습니다. 보정 단계를 다시 생성하세요.");
+            // A gain edit keeps the outdated curves as a preview at the new gain. They cannot be applied.
+            if(!gainOnly){subs.reset();crossover.reset();correction.reset();}
+            // While a project opens, its scene can become the accepted one after the workspace is replaced.
+            if(!hadRecipe && !measurementsChanged)restoreReadiness();
+        }
     }
-    if(delayChanged && correction && isCurrent(RoomCorrectionStage::correction)) {
+    if(!replaced && (hadRecipe || measurementsChanged) && !subRecipeReady && !crossoverRecipeReady){
+        const auto recipe=workspace->getStagedWorkflow();
+        if(recipe.isObject() && ((bool)recipe["subReady"] || (bool)recipe["crossoverReady"]))saveRecipe();
+    }
+    if(awaitingTarget && workspace->hasInitialisedTargetCurve()) {
+        settings.targetLevelDb=settings.fullRangeTarget.targetLevelDb=workspace->sharedTargetCurve().targetLevelDb;
+        lastCrossoverLevelDb=(float)settings.targetLevelDb;
+        awaitingTarget=false;
+    }
+    if((delayChanged || gainOnly) && (subs || crossover || correction)) {
         if(busy) { ++*generation; busy=false; status="Output delay changed during calculation. Generate again."; }
         refreshPrediction();
     }
     publish();
 }
-int RoomCorrectionStageSession::subCount()const{auto r=engine.getRoutingState();return(int)std::count_if(r.outputChannels.begin(),r.outputChannels.end(),[](const auto& o){return o.role==OutputRole::lfe;});}
+RoutingState RoomCorrectionStageSession::plannedRouting()const{return workspace->withUserGains(engine.getRoutingState());}
+void RoomCorrectionStageSession::releaseCutsOfRemovedFilters()
+{
+    // Includes edits that still wait for a crossfade, so a gain the user just set is not replaced.
+    const auto route=routing.editedRoutingState();
+    std::vector<bool> filtered;
+    for(const auto& output:route.outputChannels)filtered.push_back(output.convolution.mode!=InputConvolutionMode::off);
+    const auto before=std::exchange(filteredOutputs,filtered);
+    if(before.size()!=filtered.size() || workspace->replacementGeneration()!=replacementGeneration)return;
+    const auto user=workspace->withUserGains(route);
+    for(size_t i=0;i<filtered.size();++i) {
+        const auto gain=user.outputChannels[i].dsp.gainDb;
+        if(!before[i] || filtered[i] || gain==route.outputChannels[i].dsp.gainDb || routing.isHardwareOutputMatrixOwned((int)i))continue;
+        // The cut made room for the FIR that is gone now. One try per removal: a refused edit must not repeat.
+        routing.editOutputLive((int)i,false,gain);
+        status=juce::String::fromUTF8("보정을 제거한 출력 ")+juce::String((int)i+1)+juce::String::fromUTF8(" 게인을 보정 전 값 ")
+            +juce::String(gain,2)+juce::String::fromUTF8(" dB로 되돌렸습니다.");
+        publish();
+    }
+}
+void RoomCorrectionStageSession::followOutputGains()
+{
+    // Only installed gains count here: an edit that is refused later has not changed the output.
+    const auto* outputs=routing.playbackOutputs;
+    const bool stored=outputs && outputs->showsStoredRouting();
+    // While a project or another output type is being installed, the engine does not hold the outputs of this workspace.
+    if(outputs && !stored && !outputs->selectedRoutingInstalled())return;
+    const auto route=stored?routing.editedRoutingState():engine.getRoutingState();
+    std::vector<bool> hidden;
+    for(int i=0;i<(int)route.outputChannels.size();++i)hidden.push_back(routing.isHardwareOutputMatrixOwned(i));
+    workspace->followOutputGains(route,hidden);
+}
+int RoomCorrectionStageSession::subCount()const{auto r=plannedRouting();return(int)std::count_if(r.outputChannels.begin(),r.outputChannels.end(),[](const auto& o){return o.role==OutputRole::lfe;});}
 std::shared_ptr<const RoomCorrectionStageResult> RoomCorrectionStageSession::result(RoomCorrectionStage stage)const{
     return stage==RoomCorrectionStage::crossover?crossover:stage==RoomCorrectionStage::correction?correction:subs;
 }
 bool RoomCorrectionStageSession::isCurrent(RoomCorrectionStage stage)const{
-    auto r=result(stage);if(!r || !r->valid || r->microphoneCalibration!=workspace->microphoneCalibration() || contextRevision!=workspace->measurementRevision())return false;
-    return(stage==RoomCorrectionStage::crossover?crossoverSignature:stage==RoomCorrectionStage::correction?correctionSignature:subSignature)==(plantSignature(engine.getRoutingState())+"|"+engine.getOutputTopologyIdentifier());
+    auto r=result(stage);if(!r || !r->valid || !r->matchesIntegration(settings) || r->microphoneCalibration!=workspace->microphoneCalibration() || contextRevision!=workspace->measurementRevision())return false;
+    return(stage==RoomCorrectionStage::crossover?crossoverSignature:stage==RoomCorrectionStage::correction?correctionSignature:subSignature)==(stageStamp(plannedRouting(),engine));
 }
 FractionalOctaveSmoothingMode RoomCorrectionStageSession::displaySmoothing() const
 {
@@ -208,42 +357,51 @@ void RoomCorrectionStageSession::setDisplaySmoothing(FractionalOctaveSmoothingMo
 bool RoomCorrectionStageSession::isPredictionCurrent()const
 {
     if(!isCurrent(RoomCorrectionStage::correction) || !correction->prediction || !correction->prediction->valid)return false;
-    const auto route=engine.getRoutingState();
-    for(const auto& output:correction->outputs)
-        if(!juce::isPositiveAndBelow(output.outputIndex,(int)route.outputChannels.size())
-            || route.outputChannels[(size_t)output.outputIndex].dsp.delayMs!=output.mixDelayMs)return false;
-    return true;
+    return predictedDelays==mixDelays(plannedRouting());
 }
 void RoomCorrectionStageSession::refreshPrediction()
 {
-    if(!correction || !isCurrent(RoomCorrectionStage::correction))return;
-    auto source=correction;auto sourceCross=crossover;auto route=engine.getRoutingState();
-    const auto stamp=predictionStamp(route); const auto revision=workspace->measurementRevision();
-    const auto id=++*generation; auto latest=generation;juce::WeakReference<RoomCorrectionStageSession> weak(this);
-    busy=true;status="Updating full Channel + LFE prediction for current Output delays...";
-    pool.addJob(new RcFunctionJob([source,sourceCross,route=std::move(route),stamp,revision,id,latest,weak]()mutable{
-        std::shared_ptr<RoomCorrectionStageResult> result, crossResult;
+    auto route=plannedRouting();
+    const auto stamp=predictionStamp(route);
+    const auto revision=workspace->measurementRevision();
+    const auto id=++*generation;
+    auto latest=generation;
+    juce::WeakReference<RoomCorrectionStageSession> weak(this);
+    busy=true;
+    status="Updating full Channel + LFE prediction for current Output delays...";
+    pool.addJob(new RcFunctionJob([source=correction,sourceCross=crossover,sourceSubs=subs,route=std::move(route),
+                                   stamp,revision,id,latest,weak]()mutable{
         const auto cancelled=[&]{return latest->load()!=id;};
-        try {
-            result=std::make_shared<RoomCorrectionStageResult>(*source);
-            for(auto& output:result->outputs) output.mixDelayMs=route.outputChannels[(size_t)output.outputIndex].dsp.delayMs;
+        bool valid=true;
+        auto render=[&](auto& ptr){
+            if(!ptr || cancelled())return;
+            auto result=std::make_shared<RoomCorrectionStageResult>(*ptr);
+            // Keep the calculated delays for Restore. Rendering reads absolute live delays and gains.
             attachPrediction(*result,route,cancelled);
-            if(sourceCross && !cancelled()) {
-                crossResult=std::make_shared<RoomCorrectionStageResult>(*sourceCross);
-                for(auto& output:crossResult->outputs)output.mixDelayMs=route.outputChannels[(size_t)output.outputIndex].dsp.delayMs;
-                attachPrediction(*crossResult,route,cancelled);
-            }
-        }catch(...){if(result)result->prediction.reset();}
+            valid=valid && result->prediction->valid;
+            for(auto& output:result->outputs)output.userGainDb=route.outputChannels[(size_t)output.outputIndex].dsp.gainDb;
+            ptr=std::move(result);
+        };
+        try { render(source); render(sourceCross); render(sourceSubs); }
+        catch(...) { valid=false; }
         if(cancelled())return;
-        juce::MessageManager::callAsync([weak,id,stamp,revision,result=std::move(result),crossResult=std::move(crossResult)]{
+        juce::MessageManager::callAsync([weak,id,stamp,revision,valid,delays=mixDelays(route),
+            source=std::move(source),sourceCross=std::move(sourceCross),sourceSubs=std::move(sourceSubs)]{
             if(!weak || weak->generation->load()!=id)return;
             weak->busy=false;
-            if(revision!=weak->workspace->measurementRevision() || stamp!=predictionStamp(weak->engine.getRoutingState())) {
+            if(revision!=weak->workspace->measurementRevision() || stamp!=predictionStamp(weak->plannedRouting())
+               || weak->lastRoutingSignature!=stageStamp(weak->plannedRouting(),weak->engine)) {
                 weak->status="Output settings changed during prediction. Generate again.";weak->publish();return;
             }
-            if(result)weak->correction=result;
-            if(crossResult && crossResult->prediction && crossResult->prediction->valid)weak->crossover=crossResult;
-            weak->status=result && result->prediction && result->prediction->valid ? "Full prediction updated for current Output delays." : "Prediction failed. Generate again before exporting.";
+            if(valid){
+                weak->correction=source;weak->crossover=sourceCross;weak->subs=sourceSubs;
+                weak->predictedDelays=delays;
+            }
+            if(weak->status=="Updating full Channel + LFE prediction for current Output delays...")
+                weak->status=!valid ? "Prediction failed. Generate again before exporting."
+                    : weak->isCurrent(RoomCorrectionStage::subIntegration) || weak->isCurrent(RoomCorrectionStage::crossover) || weak->isCurrent(RoomCorrectionStage::correction)
+                        ? "Full prediction updated for current Output delays."
+                        : "Output gain, EQ, layout or transport timing changed. Preview reflects current gain; generate the stage again before continuing.";
             weak->publish();
         });
     }),true);
@@ -251,7 +409,7 @@ void RoomCorrectionStageSession::refreshPrediction()
 void RoomCorrectionStageSession::choosePredictionExport()
 {
     if(busy || !isPredictionCurrent()){status="Generate a current correction and prediction before exporting.";publish();return;}
-    predictionChooser=std::make_unique<juce::FileChooser>("Export predicted Channel + LFE responses",juce::File{},"*.wav");
+    predictionChooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("버스별 예측 응답 내보내기"),juce::File{},"*.wav");
     juce::WeakReference<RoomCorrectionStageSession> weak(this);
     predictionChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
         [weak](const juce::FileChooser& chooser){
@@ -274,6 +432,12 @@ void RoomCorrectionStageSession::choosePredictionExport()
 
 void RoomCorrectionStageSession::settingsChanged(RoomCorrectionStage stage)
 {
+    awaitingTarget=false;
+    // An untouched correction target follows the crossover level. An edited one stays.
+    if(stage!=RoomCorrectionStage::correction){
+        if(std::abs(settings.fullRangeTarget.targetLevelDb-lastCrossoverLevelDb)<1.e-4)settings.fullRangeTarget.targetLevelDb=settings.targetLevelDb;
+        lastCrossoverLevelDb=(float)settings.targetLevelDb;
+    }
     ++*generation;busy=false;
     if(stage==RoomCorrectionStage::correction){correction.reset();correctionSignature.clear();}
     else{crossover.reset();correction.reset();crossoverSignature.clear();correctionSignature.clear();crossoverRecipeReady=false;
@@ -283,21 +447,41 @@ void RoomCorrectionStageSession::settingsChanged(RoomCorrectionStage stage)
 void RoomCorrectionStageSession::cancel(){++*generation;pool.removeAllJobs(true,0);busy=false;status="Calculation cancelled. Settings and measurements are preserved.";publish();}
 void RoomCorrectionStageSession::generate(RoomCorrectionStage stage)
 {
+    if(feedback.pending())return;
+    changeListenerCallback(nullptr);
+    // The speaker response is read after the outputs are known, so an opened project can become valid late.
+    if(!subRecipeReady && !crossoverRecipeReady)restoreReadiness();
+    const auto route=plannedRouting();
+    settings.feeds=room_ui::playbackFeeds(engine);
+    const auto feeds=resolveRoomCorrectionFeeds(route,settings.feeds);
+    if(feeds.error.isNotEmpty()){status=feeds.error;publish();return;}
     if(stage==RoomCorrectionStage::subIntegration && subCount()<2){status="A single SUB needs no integration. Continue to Crossover.";publish();return;}
     if(stage==RoomCorrectionStage::crossover && subCount()>1 && !isCurrent(RoomCorrectionStage::subIntegration) && !subRecipeReady){status="Integrate the SUB outputs first, then return to Crossover.";publish();return;}
     if(stage==RoomCorrectionStage::correction && !isCurrent(RoomCorrectionStage::crossover) && !crossoverRecipeReady){status="Generate the acoustic crossover first, then continue to Correction.";publish();return;}
-    const auto snapshot=workspace->snapshot();const auto route=engine.getRoutingState();
+    const auto snapshot=workspace->snapshot();
+    std::vector<OutputRole> roles;
+    for(const auto& output:route.outputChannels)roles.push_back(output.role);
     for(size_t i=0;i<route.outputChannels.size();++i)if(route.outputChannels[i].role==OutputRole::speaker || route.outputChannels[i].role==OutputRole::lfe){
         const auto* p=snapshot.measurements.findPath({{MeasurementTargetDomain::hardwareOutput,(int)i},MeasurementReceiverRole::omnidirectionalMicrophone});
         if(!p || p->measurementPositionId!=snapshot.measurementPositionId || p->capturedOutputChannelCount!=(int)route.outputChannels.size()){
             status="Measure every Speaker/SUB at this microphone position first (missing Output "+juce::String((int)i+1)+").";publish();return;
         }
-        if(!measurements::responseCalibrationMatches(p->responseCalibrationIdentity,engine.getPhysicalResponseCalibrationIdentity())){
-            status=juce::String::fromUTF8("스피커 보정이 달라졌습니다. 현재 보정으로 룸 응답을 다시 측정하세요.");publish();return;
+        const auto label=juce::String::fromUTF8("출력 ")+juce::String((int)i+1)+" "+route.outputChannels[i].speakerPosition+" · ";
+        if(p->capturedOutputRoles!=roles || p->outputRole!=roles[i] || p->routingOutputIndex!=(int)i){
+            // Any role change outdates the capture, so name the output that changed.
+            size_t changed=i;
+            for(size_t n=0;n<std::min(roles.size(),p->capturedOutputRoles.size());++n)
+                if(p->capturedOutputRoles[n]!=roles[n]){changed=n;break;}
+            status=juce::String::fromUTF8("출력 ")+juce::String((int)changed+1)+" "+route.outputChannels[changed].speakerPosition
+                +juce::String::fromUTF8(" · 출력 역할이 바뀌었습니다. 현재 배치에서 다시 측정하세요.");publish();return;
         }
-        if(!OutputTransportTiming::measurementMatches(p->capturedTopologyIdentifier.toStdString(),
+        if(!measurements::responseCalibrationMatches(p->responseCalibrationIdentity,engine.getPhysicalResponseCalibrationIdentity())){
+            status=label+juce::String::fromUTF8("스피커 보정이 달라졌습니다. 현재 보정으로 룸 응답을 다시 측정하세요.");publish();return;
+        }
+        if((p->capturedTopologyIdentifier.isNotEmpty() && p->capturedTopologyIdentifier!=engine.getOutputTopologyIdentifier())
+           || !OutputTransportTiming::measurementMatches(p->capturedTopologyIdentifier.toStdString(),
                                                        engine.getOutputTopologyIdentifier().toStdString())){
-            status="Output timing changed. Re-measure Speaker/SUB responses before generating correction; old alignment delays are preserved.";publish();return;
+            status=label+juce::String::fromUTF8("출력 장치나 타이밍이 바뀌었습니다. 다시 측정하세요.");publish();return;
         }
     }
     if(!isCurrent(RoomCorrectionStage::subIntegration))subs.reset();
@@ -311,7 +495,7 @@ void RoomCorrectionStageSession::finish(std::uint64_t id,std::uint64_t context,j
 {
     if(id!=generation->load())return;
     busy=false;
-    if(delayStamp!=predictionStamp(engine.getRoutingState()) || context!=workspace->measurementRevision() || stamp!=(plantSignature(engine.getRoutingState())+"|"+engine.getOutputTopologyIdentifier()) || value.microphoneCalibration!=workspace->microphoneCalibration()){
+    if(delayStamp!=predictionStamp(plannedRouting()) || context!=workspace->measurementRevision() || stamp!=(stageStamp(plannedRouting(),engine)) || value.microphoneCalibration!=workspace->microphoneCalibration()){
         status="The measurement or output settings changed during calculation. Generate again.";publish();return;
     }
     if(!value.valid){status=value.error.isNotEmpty()?value.error:"Could not generate this stage.";publish();return;}
@@ -325,10 +509,12 @@ void RoomCorrectionStageSession::finish(std::uint64_t id,std::uint64_t context,j
             status="Filters calculated, but Output delays could not be set: "+delayError;publish();return;
         }
     }
+    displayedDelays=mixDelays(plannedRouting());
+    predictedDelays=displayedDelays;
     auto ptr=std::make_shared<const RoomCorrectionStageResult>(std::move(value));
     if(stage==RoomCorrectionStage::subIntegration){subs=ptr;subSignature=stamp;subRecipeReady=true;crossoverRecipeReady=false;crossover.reset();correction.reset();}
-    else if(stage==RoomCorrectionStage::crossover){crossover=ptr;crossoverSignature=stamp;crossoverRecipeReady=true;correction.reset();settings.fullRangeTarget.targetLevelDb=settings.targetLevelDb;}
-    else{correction=ptr;correctionSignature=stamp;if(cross){crossover=cross;crossoverSignature=stamp;}}
+    else if(stage==RoomCorrectionStage::crossover){crossover=ptr;crossoverSignature=stamp;crossoverRecipeReady=true;correction.reset();}
+    else{correction=ptr;correctionSignature=stamp;if(cross && !crossover){crossover=cross;crossoverSignature=stamp;}}
     status=stageName(stage)+" ready. Alignment is stored in Output Delay. "+ptr->warning;
     if(stage==RoomCorrectionStage::crossover)status+=" Continue to Correction for full-band correction.";
     if(stage==RoomCorrectionStage::subIntegration)status+=" Continue to Crossover. User gains are unchanged.";
@@ -346,13 +532,14 @@ void RoomCorrectionStageSession::useDelays(RoomCorrectionStage stage)
 }
 void RoomCorrectionStageSession::apply()
 {
-    if(!isCurrent(RoomCorrectionStage::correction)){status="Generate the full Correction stage before applying the combined filters.";publish();return;}
+    if(feedback.pending() || busy)return;
+    if(!isPredictionCurrent()){status="Generate the full Correction stage before applying the combined filters.";publish();return;}
     const auto topology=routing.getCurrentRoomCorrectionTargetSnapshot();if(!topology){status="Output topology is unavailable.";publish();return;}
     auto snapshot=workspace->snapshot();juce::String error;
-    const auto liveRoute=engine.getRoutingState();
+    const auto route=plannedRouting();
     std::vector<RoomCorrectionApplyCandidate> candidates;
     for(const auto& o:correction->outputs){const auto& p=o.measurement;
-        candidates.push_back({o.outputIndex,p.outputRole,p.capturedOutputChannelCount,p.capturedOutputRoles,p.sampleRate,o.composed.sampleRate,p.acousticTiming,p.analysisRevision,p.analysisRevision,liveRoute.outputChannels[(size_t)o.outputIndex].dsp.delayMs,o.composed.valid,false});}
+        candidates.push_back({o.outputIndex,p.outputRole,p.capturedOutputChannelCount,p.capturedOutputRoles,p.sampleRate,o.composed.sampleRate,p.acousticTiming,p.analysisRevision,p.analysisRevision,route.outputChannels[(size_t)o.outputIndex].dsp.delayMs,o.composed.valid,false});}
     auto validation=validateRoomCorrectionApplyCandidates(candidates,*topology);
     if(!validation.valid){status=validation.error;publish();return;}
     const auto directory=store.getSharedFilterDirectory();
@@ -364,7 +551,7 @@ void RoomCorrectionStageSession::apply()
     request.expectedOutputPlantIdentifier=roomCorrectionPlantSignature(engine.getRoutingState());request.createdUtc=juce::Time::getCurrentTime().toISO8601(true);
     std::vector<juce::File> files;
     for(const auto& o:correction->outputs){
-        const auto mixDelay=liveRoute.outputChannels[(size_t)o.outputIndex].dsp.delayMs;
+        const auto mixDelay=route.outputChannels[(size_t)o.outputIndex].dsp.delayMs;
         auto filter=o.composed.impulseResponse;if(o.inverted)for(auto& x:filter)x=-x;
         auto file=directory.getNonexistentChildFile("rc-combined-"+o.speakerPosition,".wav",false);files.push_back(file);
         if(!exportCorrectionFilter({filter,o.composed.sampleRate,mixDelay,o.speakerPosition},file,error))break;
@@ -385,7 +572,9 @@ void RoomCorrectionStageSession::apply()
     snapshot.targetCurve=settings.fullRangeTarget;snapshot.targetCurveInitialised=true;
     workspace->setTargetCurve(snapshot.targetCurve,error);
     for(const auto& e:snapshot.designs)if(e.preview){workspace->setDesignSettings(e.stableId,e.settings);workspace->setDesignPreview(e.stableId,*e.preview);}
+    workspace->recordOutputGains(snapshot,route);
     workspace->stageApply(request.requestId,snapshot);routing.noteRoomCorrectionApplyPending(request);
+    feedback.watch(request,routing,*workspace,[this](juce::String message){status=std::move(message);publish();});
     status="Combined Crossover x Correction filters pending. Output Gain stays user-owned; alignment uses Output Delay.";publish();
 }
 }
