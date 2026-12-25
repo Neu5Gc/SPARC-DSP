@@ -24,12 +24,12 @@ struct BrirSanityOptions
     int directPeakToleranceSamples = 256;
     float nearZeroPeakAbs = 1.0e-7f;
     double nearZeroRms = 1.0e-10;
-    float nearFullScalePeakAbs = 0.99995f;
     double suspiciousGroupImbalanceDb = 12.0;
     double failingGroupImbalanceDb = 24.0;
     double suspiciousItdDeltaUs = 300.0;
     double strongPreEnergyRelativeDb = -3.0;
     double excessiveCrestDb = 55.0;
+    std::array<int, 2> speakerDirectSamples { -1, -1 };
 };
 
 struct BrirSanityChannelMetrics
@@ -60,6 +60,9 @@ struct BrirSanityReport
 };
 
 bool shouldMirrorMeasurementToProcessorCache (const BrirSanityReport& report) noexcept;
+
+juce::String measurementHandoffIssue (const BrirSanityReport&, const juce::StringArray& leftWarnings,
+                                      const juce::StringArray& rightWarnings);
 
 BrirSanityReport analyseBrirSanity (const std::array<std::vector<float>, 4>& channels,
                                     double sampleRate,

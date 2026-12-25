@@ -577,9 +577,24 @@ PersonalHrirProfileResult PersonalHrirProfile::loadSimpleFreeFieldSofa (
         return result;
     }
 
+    juce::FileInputStream input (source);
+    const auto length = input.getTotalLength();
+    if (! input.openedOk() || length <= 0 || length > 256 * 1024 * 1024)
+    {
+        result.error = juce::String::fromUTF8 ("SOFA 파일을 확인하세요. 0 byte 또는 256 MiB 초과 파일은 읽을 수 없습니다.");
+        return result;
+    }
+    juce::MemoryBlock bytes;
+    if (input.readIntoMemoryBlock (bytes, (int) length) != (size_t) length
+        || input.getStatus().failed() || ! input.isExhausted())
+    {
+        result.error = juce::String::fromUTF8 ("SOFA 파일을 끝까지 읽지 못했습니다. 원본을 다시 복사하세요.");
+        return result;
+    }
+
     int loadError = MYSOFA_OK;
     std::unique_ptr<MYSOFA_HRTF, decltype (&mysofa_free)> hrtf (
-        mysofa_load (source.getFullPathName().toRawUTF8(), &loadError),
+        mysofa_load_data (static_cast<const char*> (bytes.getData()), bytes.getSize(), &loadError),
         &mysofa_free);
     if (hrtf == nullptr)
     {

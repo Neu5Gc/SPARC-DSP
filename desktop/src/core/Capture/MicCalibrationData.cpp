@@ -1,16 +1,31 @@
 #include "MicCalibrationData.h"
 
 #include <cmath>
-#include <limits>
 
 namespace xtc
 {
 namespace
 {
-constexpr float minGainDb = -12.0f;
 constexpr float maxGainDb = 12.0f;
 constexpr int calibrationWindowRadiusSamples = 128;
-constexpr double epsilon = 1.0e-9;
+constexpr double maximumCorrectionSeconds = 5.0;
+
+bool hasIsolatedPeak (const std::vector<float>& samples, int peak)
+{
+    // The calibration signal is an impulse. Estimate the floor outside the direct burst.
+    const auto radius = juce::jmin (calibrationWindowRadiusSamples, (int) samples.size() / 8);
+    double energy = 0.0;
+    int count = 0;
+    for (int i = 0; i < (int) samples.size(); ++i)
+        if (std::abs (i - peak) > radius)
+        {
+            const auto x = (double) samples[(size_t) i];
+            energy += x * x;
+            ++count;
+        }
+    const auto value = (double) samples[(size_t) peak];
+    return value != 0.0 && count > 0 && value * value >= 100.0 * energy / count;
+}
 
 float computeWindowRms (const std::vector<float>& samples, int centerSample, int radiusSamples)
 {
@@ -131,52 +146,58 @@ MicCalibrationLoadResult MicCalibrationData::loadFromFile (const juce::File& fil
 
     if (! file.existsAsFile())
     {
-        result.error = "Mic calibration file does not exist.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일을 찾을 수 없습니다.");
         return result;
     }
 
+    if (! hasCompleteMeasurementPayload (file))
+    {
+        result.error = juce::String::fromUTF8 ("보정 파일이 불완전합니다. 원본을 다시 복사하세요.");
+        return result;
+    }
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
 
     if (reader == nullptr)
     {
-        result.error = "JUCE could not open the mic calibration file.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일을 열 수 없습니다. 지원하는 오디오 파일인지 확인하세요.");
         return result;
     }
 
     if (! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0.0)
     {
-        result.error = "The mic calibration file has an invalid sample rate.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일의 샘플레이트가 올바르지 않습니다.");
         return result;
     }
 
-    if (reader->lengthInSamples <= 0 || reader->lengthInSamples > (juce::int64) std::numeric_limits<int>::max())
+    if (reader->lengthInSamples <= 0 || reader->lengthInSamples > 1920000
+        || reader->lengthInSamples > maximumCorrectionSeconds * reader->sampleRate)
     {
-        result.error = "The mic calibration file has an invalid or unsupported sample count.";
+        result.error = juce::String::fromUTF8 ("5초 이내의 마이크 L/R 보정 응답 파일을 선택하세요.");
         return result;
     }
 
-    if (reader->numChannels < 2)
+    if (reader->numChannels != 2)
     {
-        result.error = "The mic calibration file must contain at least 2 channels.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정용 2채널 WAV를 선택하세요.");
         return result;
     }
 
     juce::AudioBuffer<float> buffer ((int) reader->numChannels, (int) reader->lengthInSamples);
     if (! reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, true))
     {
-        result.error = "JUCE could not read the mic calibration samples.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일을 끝까지 읽지 못했습니다. 원본을 다시 복사하세요.");
         return result;
     }
 
     if (! bufferFirstChannelsContainOnlyFiniteSamples (buffer, 2))
     {
-        result.error = "The mic calibration file contains non-finite samples.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일에 잘못된 샘플 값이 있습니다.");
         return result;
     }
 
     if (bufferFirstChannelsPeakAbs (buffer, 2) <= 1.0e-12f)
     {
-        result.error = "The mic calibration file contains no usable impulse energy.";
+        result.error = juce::String::fromUTF8 ("마이크 L/R 보정 파일에 소리가 없습니다.");
         return result;
     }
 
@@ -192,6 +213,12 @@ MicCalibrationLoadResult MicCalibrationData::loadFromFile (const juce::File& fil
         std::copy_n (buffer.getReadPointer (channel), buffer.getNumSamples(), destination.begin());
     }
 
+    const auto correction = deriveMicCalibrationCompensation (*calibration);
+    if (! correction.valid)
+    {
+        result.error = correction.error;
+        return result;
+    }
     result.data = calibration;
     return result;
 }
@@ -245,79 +272,14 @@ bool MicCalibrationData::saveToWavFile (const juce::File& file,
 {
     juce::ignoreUnused (formatManager);
 
-    const auto sampleCount = getNumSamples();
-    if (! std::isfinite (sampleRate) || sampleRate <= 0.0 || sampleCount <= 0)
-    {
-        error = "There is no mic calibration data to export.";
-        return false;
-    }
-
-    if (! channelsHaveConsistentSampleCount (channels, sampleCount))
-    {
-        error = "Mic calibration channel lengths do not match; export was stopped to avoid writing a corrupt calibration.";
-        return false;
-    }
-
-    if (! channelsContainOnlyFiniteSamples (channels))
-    {
-        error = "Mic calibration contains non-finite samples; export was stopped to avoid writing a corrupt calibration.";
-        return false;
-    }
-
-    auto targetFile = file;
-    if (! targetFile.hasFileExtension (".wav"))
-        targetFile = targetFile.getSiblingFile (targetFile.getFileNameWithoutExtension() + ".wav");
-
-    if (! targetFile.getParentDirectory().exists() && ! targetFile.getParentDirectory().createDirectory())
-    {
-        error = "The mic calibration output directory could not be created.";
-        return false;
-    }
-
-    if (targetFile.existsAsFile() && ! targetFile.deleteFile())
-    {
-        error = "The existing mic calibration output file could not be replaced.";
-        return false;
-    }
-
-    std::unique_ptr<juce::OutputStream> outputStream (targetFile.createOutputStream().release());
-    if (outputStream != nullptr)
-    {
-        juce::WavAudioFormat wavFormat;
-        auto writer = wavFormat.createWriterFor (outputStream,
-                                                 juce::AudioFormatWriterOptions{}
-                                                     .withSampleRate (sampleRate)
-                                                     .withNumChannels (2)
-                                                     .withBitsPerSample (24));
-
-        if (writer == nullptr)
-        {
-            error = "JUCE could not create the WAV writer.";
-            return false;
-        }
-
-        juce::AudioBuffer<float> buffer (2, sampleCount);
-
-        for (int channel = 0; channel < 2; ++channel)
-            buffer.copyFrom (channel, 0, channels[(size_t) channel].data(), sampleCount);
-
-        if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
-        {
-            error = "Writing the mic calibration WAV file failed.";
-            return false;
-        }
-
-        return true;
-    }
-
-    error = "The mic calibration output file could not be created.";
-    return false;
+    return saveMeasurementWav (file, sampleRate, channels, error);
 }
 
 MicCalibrationCompensation deriveMicCalibrationCompensation (const MicCalibrationData& calibration)
 {
     MicCalibrationCompensation compensation;
     compensation.sampleRate = calibration.getSampleRate();
+    compensation.error = juce::String::fromUTF8 ("마이크 보정 응답을 확인하고 다시 측정하세요.");
 
     if (! std::isfinite (calibration.getSampleRate()) || calibration.getSampleRate() <= 0.0 || calibration.getNumSamples() <= 0)
         return compensation;
@@ -337,17 +299,33 @@ MicCalibrationCompensation deriveMicCalibrationCompensation (const MicCalibratio
     const auto rmsLeft = computeWindowRms (left, peakLeft, calibrationWindowRadiusSamples);
     const auto rmsRight = computeWindowRms (right, peakRight, calibrationWindowRadiusSamples);
 
+    for (const auto ear : { 0, 1 })
+    {
+        if (! hasIsolatedPeak (calibration.getChannel (ear), ear == 0 ? peakLeft : peakRight))
+        {
+            compensation.error = juce::String::fromUTF8 (ear == 0
+                ? "왼쪽 마이크의 직접음이 약합니다. 연결과 입력 레벨을 확인하세요."
+                : "오른쪽 마이크의 직접음이 약합니다. 연결과 입력 레벨을 확인하세요.");
+            return compensation;
+        }
+    }
     if (rmsLeft <= 0.0f || rmsRight <= 0.0f)
         return compensation;
-
-    const auto targetRms = std::sqrt ((double) rmsLeft * (double) rmsRight);
-    const auto leftGainDb = juce::jlimit ((double) minGainDb,
-                                          (double) maxGainDb,
-                                          (double) juce::Decibels::gainToDecibels ((float) (targetRms / juce::jmax ((double) rmsLeft, epsilon))));
-    const auto rightGainDb = juce::jlimit ((double) minGainDb,
-                                           (double) maxGainDb,
-                                           (double) juce::Decibels::gainToDecibels ((float) (targetRms / juce::jmax ((double) rmsRight, epsilon))));
-
+    const auto leftGainDb = 10.0 * std::log10 ((double) rmsRight / rmsLeft);
+    if (std::abs (leftGainDb) >= maxGainDb)
+    {
+        compensation.error = juce::String::fromUTF8 (leftGainDb > 0.0
+            ? "왼쪽 마이크 레벨이 너무 낮습니다. 양쪽 게인을 맞추고 다시 측정하세요."
+            : "오른쪽 마이크 레벨이 너무 낮습니다. 양쪽 게인을 맞추고 다시 측정하세요.");
+        return compensation;
+    }
+    if (std::abs (peakLeft - peakRight) > 0.001 * compensation.sampleRate)
+    {
+        compensation.error = juce::String::fromUTF8 ("마이크 간 도착 시간 차이가 큽니다. 두 마이크를 나란히 두고 다시 측정하세요.");
+        return compensation;
+    }
+    const auto rightGainDb = -leftGainDb;
+    compensation.error.clear();
     compensation.valid = true;
     compensation.gainLinear[0] = juce::Decibels::decibelsToGain ((float) leftGainDb);
     compensation.gainLinear[1] = juce::Decibels::decibelsToGain ((float) rightGainDb);

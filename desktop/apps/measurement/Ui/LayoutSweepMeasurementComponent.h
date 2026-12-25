@@ -5,6 +5,7 @@
 #include "Measurements/LayoutSweepSequence.h"
 #include "Common/MeasurementWorkflowHeader.h"
 #include "Common/EarMeasurementSetup.h"
+#include "Common/MeasurementInputMemory.h"
 #include "JuceIncludes.h"
 #include "BrirPoseGuide.h"
 
@@ -35,7 +36,10 @@ public:
     void setPlaybackSource (std::function<const PlaybackOutputState*()>);
     bool usesBinauralMicrophones() const { return mode.getSelectedId() == 1; }
     bool canExportImpulseResponses() const;
-    bool exportImpulseResponses();
+    // Told once on the message thread how an export ended. A closed folder
+    // dialog gives an empty message and no folder.
+    using ExportReport = std::function<void (bool succeeded, juce::String message, juce::File folder)>;
+    bool exportImpulseResponses (ExportReport report = {});
     void resized() override;
     void visibilityChanged() override;
 
@@ -55,10 +59,13 @@ private:
     void prepareAtmos();
     void playAtmos();
     void pollAtmos();
-    void startCapture (bool external);
+    void startCapture (bool external, bool withPlayer = false);
+    bool duplicateHeadphoneOutputs() const;
+    void clearPendingEar();
     void guideTick();
     bool takePoseSample(bool recording);
     void stopGuide(const juce::String&);
+    int captureNoteHeight (int width) const;
     void speakGuide(const juce::String&);
     void updateGuideControls();
     void captureFinished (MeasurementCaptureResult, int generation);
@@ -66,12 +73,16 @@ private:
     void install (std::shared_ptr<JobResult>, int generation);
     void cancel();
     void finish (const juce::String&);
+    void reportExport (bool succeeded, const juce::String& message, const juce::File& folder = {});
+    ExportReport exportReport;
     void invalidateSequence();
     void updateControls();
     juce::String connectionReadiness (bool external) const;
     juce::String connectionSignature() const;
     void checkConnections();
     void refreshMicrophoneChoices();
+    void chooseInputs (std::array<int, 2> inputs);
+    void rebuildMicrophoneChoices();
     void updateWorkflowSummary();
     void layoutContent();
     void layoutHeadphoneContent();
@@ -89,6 +100,7 @@ private:
     std::function<const PlaybackOutputState*()> playbackSource;
     void refreshPlaybackLayout();
     bool playbackLayoutMatches() const;
+    bool canInstallRecording (bool live) const;
     bool followPlayback = false, playbackValid = false, playbackEntryPending = false;
     juce::String playbackTopology;
     juce::ThreadPool worker { 1 };
@@ -120,6 +132,8 @@ private:
     std::uint64_t microphoneChoiceGeneration = std::numeric_limits<std::uint64_t>::max();
     juce::BigInteger displayedMicrophoneInputs;
     juce::String displayedMicrophoneDevice;
+    measurement_ui::MeasurementInputMemory inputMemory;
+    std::array<int, 2> shownInputs { 0, 1 };
     int headphoneCaptureMode = 1;
     struct HeadphoneEar
     {

@@ -17,6 +17,7 @@
 #include "Common/MeasurementExportJob.h"
 #include "Common/MeasurementResultHandoff.h"
 #include "Common/MeasurementMicrophoneSelector.h"
+#include "Common/MeasurementInputMemory.h"
 
 #include <memory>
 #include <cstdint>
@@ -51,7 +52,10 @@ public:
     juce::String getInputDiagnosticStatus() const { return summaryLabel.getText(); }
     int getSelectedDiagnosticInputChannel() const;
     bool canExportSelectedPaths() const;
-    void exportSelectedPaths();
+    // Told once on the message thread how an export ended. A closed save dialog
+    // gives an empty message and no folder.
+    using ExportReport = std::function<void (bool succeeded, juce::String message, juce::File folder)>;
+    void exportSelectedPaths (ExportReport report = {});
     juce::String getInputDiagnosticAnalysisFailure() const { return lastInputAnalysisFailure; }
     void syncAudioState();
     void setOutputRoutingProvider (std::function<RoutingState()>);
@@ -153,9 +157,15 @@ private:
     void updateMeasurementTargetButton();
     bool outputNeedsMeasurement (int output) const;
     bool captureTopologyIsStale (const CaptureRecord&) const;
+    void refreshStoredResultState();
     std::vector<int> eligibleMeasurementOutputs() const;
     void rebuildCapturesFromWorkspace();
     void beginLevelCheck();
+    // Shown under the start button until the next attempt.
+    void showRefusal (const juce::String& message);
+    void updatePlayedLevel();
+    int playedLevelHeight (int cardWidth) const;
+    int fullCaptureCardHeight (int cardWidth) const;
     bool acquireMeasurementWorkflow();
     void releaseMeasurementWorkflow() noexcept;
     void startBatchCapture();
@@ -176,6 +186,8 @@ private:
     void updatePreview();
     bool updateResultTarget (const CaptureRecord&);
     void exportSelectedCaptureSet();
+    void finishExport (bool succeeded, const juce::String& message, const juce::File& folder = {});
+    ExportReport exportReport;
     bool startSelectedCaptureExport (std::shared_ptr<const measurements::MeasurementResultSet>,
                                      const juce::File&, measurements::MeasurementSetExportMetadata);
     void setCaptureConfigurationEnabled (bool);
@@ -202,6 +214,7 @@ private:
     bool currentMicrophoneInput (juce::String& deviceName, int& physicalChannel) const;
     juce::String currentMicrophoneIdentity() const;
     bool updateMeasurementInputIdentity (const juce::String&, bool verification);
+    void setMissingInput (const juce::String& message);
     measurements::ResolvedMeasurementSweep resolveCurrentSweep (double sampleRate) const;
     void saveMeasurementPreferences() const;
     void loadTimingReferenceDistance();
@@ -237,10 +250,15 @@ private:
     juce::String pendingTopologyIdentifier;
     juce::String pendingMeasurementPositionId;
     juce::String pendingMeasurementInputIdentity;
+    mutable juce::String legacyIdentityInput;
+    mutable std::uint64_t legacyIdentityGeneration = 0;
+    juce::String displayedMeasurementPositionId;
     std::uint64_t observedWorkspaceReplacementGeneration = 0;
     std::vector<int> activeInputPhysicalChannels;
     juce::StringArray inputChannelDisplayNames;
     int selectedMicrophoneMenuId = 0;
+    measurement_ui::MeasurementInputMemory inputMemory;
+    juce::String inputDevice, missingInput;
     int processorTargetOutputCount = 0;
     std::vector<OutputRole> processorTargetRoles;
     int pendingMeasurementInputChannel = -1;
@@ -308,12 +326,13 @@ private:
     juce::Label durationLabel;
     juce::Label gainLabel;
     juce::Label levelBandLabel;
+    juce::Label playedLevelLabel;
     juce::Label verificationInputLabel, verificationLevelNote;
     juce::Label capturedChannelLabel;
     juce::Label arrivalMethodLabel;
     juce::Label previewModeLabel;
     juce::Label smoothingLabel;
-    juce::Label summaryLabel;
+    juce::TextEditor summaryLabel;
     juce::String lastInputAnalysisFailure;
     juce::Label microphoneCalibrationTitle;
     juce::Label microphoneCalibrationStatusLabel;

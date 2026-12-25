@@ -63,6 +63,9 @@ struct ImpulseWindowMetadata
     authoritative: this function never substitutes a different, later peak. */
 ImpulseIrStartEstimate findRewStyleIrStart (const std::vector<float>& samples,
                                             int validatedDirectPeakSample);
+ImpulseIrStartEstimate findRewStyleIrStart (const std::vector<float>& samples,
+                                            int validatedDirectPeakSample,
+                                            double sampleRate);
 
 /** Resolves the configured window reference from independently supplied analysis. */
 int resolveImpulseWindowReference (const ImpulseWindowSettings& settings,

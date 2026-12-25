@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <limits>
 #include <string>
 
@@ -111,7 +112,7 @@ bool hasSafeBrirImportLayout (juce::int64 frames, unsigned int sourceChannels) n
         && frames > 0 && frames <= maximumBrirImportFrames;
 }
 
-bool channelsHaveConsistentSampleCount (const std::array<std::vector<float>, 4>& channels, int expectedSampleCount)
+bool channelsHaveConsistentSampleCount (std::span<const std::vector<float>> channels, int expectedSampleCount)
 {
     if (expectedSampleCount <= 0)
         return false;
@@ -123,7 +124,7 @@ bool channelsHaveConsistentSampleCount (const std::array<std::vector<float>, 4>&
     return true;
 }
 
-bool channelsContainOnlyFiniteSamples (const std::array<std::vector<float>, 4>& channels)
+bool channelsContainOnlyFiniteSamples (std::span<const std::vector<float>> channels)
 {
     for (const auto& channel : channels)
         for (const auto sample : channel)
@@ -135,13 +136,45 @@ bool channelsContainOnlyFiniteSamples (const std::array<std::vector<float>, 4>& 
 
 } // namespace
 
+bool hasCompleteMeasurementPayload (const juce::File& file)
+{
+    juce::FileInputStream input (file);
+    char id[4];
+    if (! input.openedOk() || input.read (id, 4) != 4)
+        return false;
+    if (std::memcmp (id, "RIFF", 4) != 0)
+        return true; // Other containers are validated by their own readers.
+    const auto length = input.getTotalLength();
+    // Judge the samples by the real file length. Some recorders leave the outer size wrong.
+    input.readInt();
+    if (input.read (id, 4) != 4 || std::memcmp (id, "WAVE", 4) != 0)
+        return false;
+    while (input.getPosition() + 8 <= length && input.read (id, 4) == 4)
+    {
+        const auto bytes = (juce::int64) (std::uint32_t) input.readInt();
+        if (bytes > length - input.getPosition())
+            return false;
+        if (std::memcmp (id, "data", 4) == 0)
+            return bytes > 0;
+        if (! input.setPosition (input.getPosition() + bytes + (bytes & 1)))
+            return false;
+    }
+    return false;
+}
+
 BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormatManager& formatManager)
 {
     BrirLoadResult result;
 
     if (! file.existsAsFile())
     {
-        result.error = "Measurement file does not exist.";
+        result.error = juce::String::fromUTF8 ("측정 파일을 찾을 수 없습니다.");
+        return result;
+    }
+
+    if (! hasCompleteMeasurementPayload (file))
+    {
+        result.error = juce::String::fromUTF8 ("WAV 데이터가 불완전합니다. 원본 파일을 다시 복사하세요.");
         return result;
     }
 
@@ -149,39 +182,45 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
 
     if (reader == nullptr)
     {
-        result.error = "JUCE could not open the measurement file.";
+        result.error = juce::String::fromUTF8 ("측정 파일을 열 수 없습니다. 지원하는 오디오 파일인지 확인하세요.");
         return result;
     }
 
     if (! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0.0)
     {
-        result.error = "The measurement file has an invalid sample rate.";
+        result.error = juce::String::fromUTF8 ("측정 파일의 샘플레이트가 올바르지 않습니다.");
         return result;
     }
 
     if (reader->numChannels < 4)
     {
-        result.error = "The measurement file must contain at least 4 channels.";
+        result.error = juce::String::fromUTF8 ("채널이 4개 이상인 측정 파일이 필요합니다.");
         return result;
     }
 
     if (! hasSafeBrirImportLayout (reader->lengthInSamples,
                                    reader->numChannels))
     {
-        result.error = "The measurement file has an invalid or unsupported layout.";
+        result.error = juce::String::fromUTF8 ("측정 파일의 길이나 채널 수를 지원하지 않습니다.");
         return result;
     }
     std::array<int, 4> sourceChannels { 0, 1, 2, 3 };
     spatial::SweepResponseMap mapping;
     const auto sidecarFile = file.getSiblingFile ("layout-response.json");
     if (sidecarFile.existsAsFile() && sidecarFile.getSize() > 1024 * 1024)
-    { result.error = "The neighboring layout-response.json is too large to verify safely."; return result; }
+    { result.error = juce::String::fromUTF8 ("같은 폴더의 layout-response.json이 너무 커서 확인할 수 없습니다."); return result; }
     const auto manifest = sidecarFile.existsAsFile() && sidecarFile.getSize() <= 1024 * 1024
         ? juce::JSON::parse (sidecarFile) : juce::var();
     if (sidecarFile.existsAsFile() && ! manifest.isObject())
-    { result.error = "The neighboring layout-response.json cannot be verified."; return result; }
+    { result.error = juce::String::fromUTF8 ("같은 폴더의 layout-response.json을 읽을 수 없습니다. 측정 WAV와 함께 다시 복사하세요."); return result; }
     // A neighboring manifest for a different WAV is not this recording's map.
     const bool declaredMap = manifest["wavFile"].toString() == file.getFileName();
+    if (! declaredMap && reader->metadataValues.getValue (juce::WavAudioFormat::riffInfoComment, {})
+                              .startsWith ("SPARC DSP layout responses;"))
+    {
+        result.error = juce::String::fromUTF8 ("채널 순서를 확인할 수 없습니다. 원래 이름의 WAV와 layout-response.json을 같은 폴더에 두세요.");
+        return result;
+    }
     if (declaredMap)
     {
         if (! spatial::readSweepResponseMap (file, true, mapping, result.error)) return result;
@@ -190,7 +229,7 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
                               [id] (const auto& d) { return d.id == id; }); };
         const auto left = find ("FL"), right = find ("FR");
         if (left == mapping.directions.end() || right == mapping.directions.end())
-        { result.error = "Physical XTC requires declared FL and FR ear pairs."; return result; }
+        { result.error = juce::String::fromUTF8 ("측정 파일에 FL과 FR의 양 귀 응답이 모두 있어야 합니다."); return result; }
         sourceChannels = { left->left, left->right, right->left, right->right };
     }
 
@@ -207,7 +246,7 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
     {
         const auto count = std::min (4096, (int) reader->lengthInSamples - offset);
         if (! reader->read (&block, 0, count, offset, true, true))
-        { result.error = "JUCE could not read the measurement samples."; return result; }
+        { result.error = juce::String::fromUTF8 ("측정 파일을 끝까지 읽지 못했습니다. 원본 파일을 다시 복사하세요."); return result; }
         for (int channel = 0; channel < 4; ++channel)
         {
             const auto* input = block.getReadPointer (sourceChannels[(size_t) channel]);
@@ -216,14 +255,14 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
             {
                 const auto value = input[sample];
                 if (! std::isfinite (value))
-                { result.error = "The measurement file contains non-finite samples."; return result; }
+                { result.error = juce::String::fromUTF8 ("측정 파일에 잘못된 샘플 값이 있습니다. 다시 측정하거나 다른 파일을 고르세요."); return result; }
                 peak = std::max (peak, std::abs (value));
                 destination[(size_t) (offset + sample)] = value;
             }
         }
     }
     if (peak <= 1.0e-12f)
-    { result.error = "The measurement file contains no usable impulse energy."; return result; }
+    { result.error = juce::String::fromUTF8 ("측정 파일에 소리가 없습니다. 다른 파일을 고르세요."); return result; }
 
     if (declaredMap)
     {
@@ -316,24 +355,25 @@ bool BrirData::saveToWavFile (const juce::File& file,
 {
     juce::ignoreUnused (formatManager);
 
-    const auto sampleCount = getNumSamples();
-    if (! std::isfinite (sampleRate) || sampleRate <= 0.0 || sampleCount <= 0)
-    {
-        error = "There is no measurement data to export.";
-        return false;
-    }
+    return saveMeasurementWav (file, sampleRate, channels, error);
+}
 
-    if (! channelsHaveConsistentSampleCount (channels, sampleCount))
+bool saveMeasurementWav (const juce::File& file, double sampleRate,
+                         std::span<const std::vector<float>> channels, juce::String& error)
+{
+    if ((channels.size() != 2 && channels.size() != 4)
+        || ! std::isfinite (sampleRate) || sampleRate <= 0.0
+        || sampleRate > std::numeric_limits<int>::max() / (sizeof (float) * channels.size())
+        || std::floor (sampleRate) != sampleRate
+        || channels.front().size() > (size_t) maximumBrirImportFrames
+        || ! channelsHaveConsistentSampleCount (channels, (int) channels.front().size())
+        || ! channelsContainOnlyFiniteSamples (channels))
     {
-        error = "BRIR channel lengths do not match; export was stopped to avoid writing a corrupt measurement.";
+        error = juce::String::fromUTF8 ("저장할 수 없는 측정값입니다. 채널 길이와 샘플레이트를 확인하세요.");
         return false;
     }
-
-    if (! channelsContainOnlyFiniteSamples (channels))
-    {
-        error = "BRIR contains non-finite samples; export was stopped to avoid writing a corrupt measurement.";
-        return false;
-    }
+    const auto sampleCount = (int) channels.front().size();
+    const auto channelCount = (int) channels.size();
 
     auto targetFile = file;
     if (! targetFile.hasFileExtension (".wav"))
@@ -341,13 +381,13 @@ bool BrirData::saveToWavFile (const juce::File& file,
 
     if (! targetFile.getParentDirectory().exists() && ! targetFile.getParentDirectory().createDirectory())
     {
-        error = "The output directory could not be created.";
+        error = juce::String::fromUTF8 ("저장할 폴더를 만들 수 없습니다. 다른 위치에 저장하세요.");
         return false;
     }
 
     if (targetFile.exists() && ! targetFile.existsAsFile())
     {
-        error = "The output path is not a regular file.";
+        error = juce::String::fromUTF8 ("같은 이름의 폴더가 있습니다. 다른 이름으로 저장하세요.");
         return false;
     }
 
@@ -363,30 +403,31 @@ bool BrirData::saveToWavFile (const juce::File& file,
         auto writer = wavFormat.createWriterFor (outputStream,
                                                  juce::AudioFormatWriterOptions{}
                                                      .withSampleRate (sampleRate)
-                                                     .withNumChannels (4)
-                                                     .withBitsPerSample (24));
+                                                     .withNumChannels (channelCount)
+                                                     .withBitsPerSample (32)
+                                                     .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
 
-        if (writer == nullptr)
+        if (writer == nullptr || ! writer->isFloatingPoint())
         {
-            error = "JUCE could not create the WAV writer.";
+            error = juce::String::fromUTF8 ("이 형식의 WAV를 만들 수 없습니다.");
             return false;
         }
 
-        juce::AudioBuffer<float> buffer (4, sampleCount);
+        juce::AudioBuffer<float> buffer (channelCount, sampleCount);
 
-        for (int channel = 0; channel < 4; ++channel)
+        for (int channel = 0; channel < channelCount; ++channel)
             buffer.copyFrom (channel, 0, channels[(size_t) channel].data(), sampleCount);
 
         if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples())
             || ! writer->flush())
         {
-            error = "Writing the WAV file failed.";
+            error = juce::String::fromUTF8 ("WAV를 쓰지 못했습니다. 디스크의 남은 공간을 확인하세요.");
             return false;
         }
         streamStatus->flush();
         if (streamStatus->getStatus().failed())
         {
-            error = "Flushing the WAV file failed.";
+            error = juce::String::fromUTF8 ("WAV를 쓰지 못했습니다. 디스크의 남은 공간을 확인하세요.");
             return false;
         }
         writer.reset();
@@ -397,35 +438,30 @@ bool BrirData::saveToWavFile (const juce::File& file,
         std::unique_ptr<juce::AudioFormatReader> reader;
         if (inputStream != nullptr)
             reader.reset (wavFormat.createReaderFor (inputStream.release(), true));
-        if (reader == nullptr || reader->numChannels != 4
-            || reader->lengthInSamples != sampleCount || reader->bitsPerSample != 24
+        if (reader == nullptr || reader->numChannels != (unsigned) channelCount || ! reader->usesFloatingPointData
+            || reader->lengthInSamples != sampleCount || reader->bitsPerSample != 32
             || std::abs (reader->sampleRate - sampleRate) >= 0.5)
         {
-            error = "The temporary WAV could not be verified; the existing export was preserved.";
+            error = juce::String::fromUTF8 ("저장한 WAV를 확인하지 못했습니다. 기존 파일은 그대로입니다.");
             return false;
         }
         constexpr int verificationBlockSize = 4096;
-        constexpr float pcm24Tolerance = 2.0f / 8388608.0f;
-        juce::AudioBuffer<float> verification (4, juce::jmin (verificationBlockSize, sampleCount));
+        juce::AudioBuffer<float> verification (channelCount, juce::jmin (verificationBlockSize, sampleCount));
         for (int offset = 0; offset < sampleCount;)
         {
             const auto count = juce::jmin (verification.getNumSamples(), sampleCount - offset);
             if (! reader->read (&verification, 0, count, offset, true, true))
             {
-                error = "The temporary WAV could not be read completely; the existing export was preserved.";
+                error = juce::String::fromUTF8 ("저장한 WAV를 끝까지 읽지 못했습니다. 기존 파일은 그대로입니다.");
                 return false;
             }
-            for (int channel = 0; channel < 4; ++channel)
-                for (int sample = 0; sample < count; ++sample)
+            for (int channel = 0; channel < channelCount; ++channel)
+                if (std::memcmp (verification.getReadPointer (channel),
+                                 channels[(size_t) channel].data() + offset,
+                                 (size_t) count * sizeof (float)) != 0)
                 {
-                    const auto value = verification.getSample (channel, sample);
-                    const auto expected = juce::jlimit (-1.0f, 1.0f,
-                        channels[(size_t) channel][(size_t) (offset + sample)]);
-                    if (! std::isfinite (value) || std::abs (value - expected) > pcm24Tolerance)
-                    {
-                        error = "The temporary WAV samples did not verify; the existing export was preserved.";
-                        return false;
-                    }
+                    error = juce::String::fromUTF8 ("저장한 WAV가 원본과 다릅니다. 다른 위치에 다시 저장하세요.");
+                    return false;
                 }
             offset += count;
         }
@@ -438,13 +474,13 @@ bool BrirData::saveToWavFile (const juce::File& file,
                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         {
             const auto code = ::GetLastError();
-            error = "WAV rename failed (Windows " + juce::String (int (code)) + ").";
+            error = juce::String::fromUTF8 ("WAV 파일 이름을 바꾸지 못했습니다. (Windows ") + juce::String (int (code)) + ").";
             return false;
         }
 #else
         if (! temporary.getFile().replaceFileIn (targetFile))
         {
-            error = "The verified WAV could not replace the output file; the existing export was preserved.";
+            error = juce::String::fromUTF8 ("기존 WAV를 새 파일로 바꾸지 못했습니다. 기존 파일은 그대로입니다.");
             return false;
         }
 #endif
@@ -453,7 +489,7 @@ bool BrirData::saveToWavFile (const juce::File& file,
         return true;
     }
 
-    error = "The output file could not be created.";
+    error = juce::String::fromUTF8 ("파일을 만들 수 없습니다. 저장 위치의 쓰기 권한을 확인하세요.");
     return false;
 }
 } // namespace xtc

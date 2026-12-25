@@ -13,9 +13,11 @@
 #include "Brir/BrirPreviewPlotUtils.h"
 #include "Brir/BrirSanityCheck.h"
 #include "../../processor/HeadTracking/HeadTrackingService.h"
+#include "../../processor/HeadTracking/PoseStabilityWindow.h"
 #include "Common/ImpulseWindowSettingsComponent.h"
 #include "Common/MeasurementResultPlotModel.h"
 #include "Measurements/MeasurementSetExporter.h"
+#include "PlatformText.h"
 #include "UiTheme.h"
 #include "Xtc/Evaluation/FractionalOctaveSmoothing.h"
 
@@ -35,6 +37,7 @@ constexpr float micCalibrationExtraPlaybackAttenuationDb = -18.0f;
 constexpr float meterMinimumDb = -90.0f;
 constexpr double headPoseStabilitySeconds = 0.5;
 constexpr double headPoseStabilityRotationDegrees = 2.0;
+constexpr double headTrackedRetryPauseMilliseconds = 5000.0;
 constexpr double maximumAnchorRotationFromCenterDegrees = 5.0;
 constexpr size_t liveMonitorBlockReserveSamples = 16384;
 const auto cardColour = ui::cardColour();
@@ -381,8 +384,7 @@ public:
                 processingOptions.excitationGainLinear=capture.excitationGainAt(independentTiming.schedule.targetStartSample);
                 processingOptions.directPeakHintSample=recovered.timing.targetDirectPeakSample;
                 result.pass=BrirMeasurementProcessor::processCapturedPass(recovered.targets,capture.sampleRate,ipsilateral,preparedSweep,processingOptions);
-                if(recovered.timing.warning.isNotEmpty())result.pass.warnings.add(recovered.timing.warning);
-                result.pass.warnings.add("Independent microphone clock recovered once for both ears: "+juce::String(recovered.timing.clockDriftPpm,3)+" ppm; physical interaural timing retained.");
+                measurement_ui::addClockRecoveryDiagnostics(result.pass,recovered.timing);
             }
         }
         else
@@ -448,7 +450,7 @@ public:
             cacheError = juce::String::fromUTF8 ("9개 위치 BRIR 중 신뢰도 경고가 있어 공간 처리 자동 전달을 건너뛰었습니다.");
 
         juce::MessageManager::callAsync (
-            [owner = owner, generation = generation, destinationSaved,
+            [owner = owner, generation = generation, folder = destination.getParentDirectory(), destinationSaved,
              cacheSaved, handoffAllowed = handoffAllowed, destinationError, cacheError]()
         {
             if (owner == nullptr)
@@ -458,12 +460,13 @@ public:
             owner->setDeviceConfigurationLocked (false);
             if (owner->measurementCallbackGeneration != generation)
             {
-                owner->updateStatus (
+                owner->finishExport (destinationSaved,
                     destinationSaved
                         ? juce::String (
                               juce::String::fromUTF8 ("머리 추적 BRIR 번들을 내보냈지만 완료 전에 측정 상태가 바뀌었습니다. 자동 전달 상태는 현재 상태를 반영하지 않습니다."))
                         : juce::String (
-                              juce::String::fromUTF8 ("측정 상태가 바뀐 뒤 머리 추적 BRIR 번들 내보내기가 끝났습니다.")));
+                              juce::String::fromUTF8 ("측정 상태가 바뀐 뒤 머리 추적 BRIR 번들 내보내기가 끝났습니다.")),
+                    destinationSaved ? folder : juce::File());
                 owner->appendLog (
                     "Head Tracking BRIR Bundle export completion belonged to an older measurement generation.");
                 owner->updateResultSelectionControls();
@@ -471,17 +474,17 @@ public:
             }
             if (destinationSaved && handoffAllowed && cacheSaved)
             {
-                owner->updateStatus (juce::String::fromUTF8 ("BRIR 번들을 저장했습니다. XTC에서 불러올 수 있습니다.\n") +
-                                     juce::String::fromUTF8 ("공간 처리에서 소스, 설계, 설치 상태를 확인하세요."));
+                owner->finishExport (true, juce::String::fromUTF8 ("BRIR 번들을 저장했습니다. XTC에서 불러올 수 있습니다.\n") +
+                                     juce::String::fromUTF8 ("공간 처리에서 소스, 설계, 설치 상태를 확인하세요."), folder);
                 owner->appendLog ("Head Tracking BRIR Bundle export complete.");
             }
             else if (destinationSaved)
             {
                 const auto detail = cacheError.isNotEmpty()
                     ? cacheError : juce::String (juce::String::fromUTF8 ("전달용 캐시를 갱신하지 못했습니다."));
-                owner->updateStatus (
+                owner->finishExport (true,
                     juce::String::fromUTF8 ("BRIR 번들을 저장했지만 XTC 캐시 갱신을 건너뛰었거나 실패했습니다.\n") +
-                    juce::String::fromUTF8 ("공간 처리에서 저장한 번들을 불러와 품질을 확인하세요."));
+                    juce::String::fromUTF8 ("공간 처리에서 저장한 번들을 불러와 품질을 확인하세요."), folder);
                 owner->statusLabel.setTooltip (owner->statusLabel.getText() + "\n" + detail);
                 owner->appendLog (
                     "Head Tracking BRIR Bundle file exported; automatic handoff failed: "
@@ -492,7 +495,7 @@ public:
                 const auto message = destinationError.isNotEmpty()
                     ? destinationError
                     : juce::String (juce::String::fromUTF8 ("대상 파일을 쓸 수 없습니다."));
-                owner->updateStatus (juce::String::fromUTF8 ("머리 추적 BRIR 번들 내보내기 실패: ") + message);
+                owner->finishExport (false, juce::String::fromUTF8 ("머리 추적 BRIR 번들 내보내기 실패: ") + message);
                 owner->appendLog ("Head Tracking BRIR Bundle export failed: " + message);
             }
             owner->updateResultSelectionControls();
@@ -529,7 +532,7 @@ public:
         statusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
         addAndMakeVisible (microphoneSelector);
         microphoneSelector.isBlocked = [this] { return interactionBlocked(); };
-        microphoneSelector.onChanged = [this] { selectedMicrophones.clear(); earsSwapped = false; refresh(); if (onChanged) onChanged(); };
+        microphoneSelector.onChanged = [this] { refresh(); if (onChanged) onChanged(); };
         leftInputLabel.setText (juce::String::fromUTF8 ("왼쪽 귀 (L)"), juce::dontSendNotification);
         rightInputLabel.setText (juce::String::fromUTF8 ("오른쪽 귀 (R)"), juce::dontSendNotification);
         for (auto* label : { &leftInputLabel, &rightInputLabel })
@@ -557,8 +560,8 @@ public:
         swapEarsButton.onClick = [this]
         {
             if (! swapEarsButton.isEnabled() || interactionBlocked()) return;
-            earsSwapped = ! earsSwapped;
-            updateStatus();
+            inputMemory.choose (inputDevice, { ears[1], ears[0] });
+            refresh();
             if (onChanged != nullptr) onChanged();
         };
         refresh (true);
@@ -566,7 +569,7 @@ public:
 
     bool refresh (bool scanDevices = false)
     {
-        if (ux_lab::isReviewMode()) {statusLabel.setText(ux_lab::disconnectedReason(),juce::dontSendNotification);return false;}
+        if (ux_lab::isReviewMode()) {statusLabel.setText(disconnectedDeviceText(),juce::dontSendNotification);return false;}
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
         auto setup = manager.getAudioDeviceSetup();
         juce::StringArray inputChannelNames;
@@ -576,13 +579,23 @@ public:
 
         juce::ignoreUnused (scanDevices);
         microphoneSelector.refresh();
-        selectedMicrophones = audio_device::measurementSelection (selectedMicrophones, activeInputChannels, requiredChannelCount);
+        ears = { -1, -1 };
+        missingInputs.clear();
+        if (! activeInputChannels.isZero())
+        {
+            inputDevice = measurement_ui::measurementInputDevice (engine);
+            const auto kept = inputMemory.inputsFor (inputDevice, activeInputChannels, requiredChannelCount);
+            for (size_t ear = 0; ear < (size_t) requiredChannelCount; ++ear)
+                if (kept[ear] >= 0 && activeInputChannels[kept[ear]]) ears[ear] = kept[ear];
+            if (requiredChannelCount == 2)
+                missingInputs = measurement_ui::MeasurementInputMemory::missingText (kept, activeInputChannels);
+        }
         channelsLabel.setText (requiredChannelCount == 1
             ? juce::String::fromUTF8("무지향 마이크 입력") : juce::String::fromUTF8("측정 마이크 채널"), juce::dontSendNotification);
 
         juce::String nextUiSignature;
         nextUiSignature << engine.measurementMicrophoneId() << "|" << setup.inputDeviceName << "|" << requiredChannelCount << "|"
-                        << selectedMicrophones.toString (16) << "|"
+                        << ears[0] << "," << ears[1] << "|"
                         << inputChannelNames.joinIntoString ("\n") << "|";
         for (auto channel = activeInputChannels.findNextSetBit (0);
              channel >= 0;
@@ -596,7 +609,7 @@ public:
         }
 
         lastUiSignature = std::move (nextUiSignature);
-        rebuildChannelToggles();
+        rebuildInputChoices();
         resized();
         repaint();
         updateStatus();
@@ -605,19 +618,9 @@ public:
 
     juce::String getLastInputError() const { return lastError; }
     juce::String getLastInputRequest() const { return lastInputRequest; }
-    juce::BigInteger getSelectedMicrophones() const
-    {
-        return selectedMicrophones;
-    }
-
-    std::array<int, 2> selectedEarInputs() const
-    {
-        const auto mask = getSelectedMicrophones();
-        std::array<int, 2> pair { mask.findNextSetBit (0), -1 };
-        if (pair[0] >= 0) pair[1] = mask.findNextSetBit (pair[0] + 1);
-        if (earsSwapped) std::swap (pair[0], pair[1]);
-        return pair;
-    }
+    // The inputs this device had before and does not offer now, with what to do.
+    juce::String getMissingInputs() const { return missingInputs; }
+    std::array<int, 2> selectedEarInputs() const { return ears; }
 
     int getPreferredHeight (int availableWidth) const noexcept
     {
@@ -671,9 +674,8 @@ public:
 private:
     bool interactionBlocked() const { return ! isEnabled() || (isBlocked != nullptr && isBlocked()); }
 
-    void rebuildChannelToggles()
+    void rebuildInputChoices()
     {
-        channelToggles.clear();
         leftInputBox.clear (juce::dontSendNotification);
         rightInputBox.clear (juce::dontSendNotification);
         // Omni capture already has its own physical-channel selector. Showing
@@ -692,26 +694,14 @@ private:
         // those channels selectable and use deterministic fallback labels.
         for (int channel = 0; channel < channelCount; ++channel)
         {
-            auto toggle = std::make_unique<juce::ToggleButton>();
             auto label = juce::String::fromUTF8 ("물리 입력 ") + juce::String (channel + 1);
             if (juce::isPositiveAndBelow (channel, names.size()) && names[channel].isNotEmpty())
                 label += " - " + names[channel];
-            toggle->setButtonText (label);
-            toggle->setToggleState (selectedMicrophones[channel], juce::dontSendNotification);
-            toggle->setEnabled (active[channel]);
-            toggle->setComponentID ("measurement-microphone-" + juce::String (channel + 1));
-            toggle->setColour (juce::ToggleButton::textColourId, textColour);
-            toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
-            toggle->onClick = [this, channel] { applyChannelSelection (channel); };
-            // The mask remains an internal device configuration detail. The
-            // visible controls assign each physical input to an explicit ear.
-            addChildComponent (*toggle);
             if (active[channel])
             {
                 leftInputBox.addItem (label, channel + 1);
                 rightInputBox.addItem (label, channel + 1);
             }
-            channelToggles.push_back (std::move (toggle));
         }
     }
 
@@ -719,85 +709,19 @@ private:
     {
         if (refreshing) return;
         if (interactionBlocked() || requiredChannelCount != 2) { updateStatus(); return; }
-        const auto channel = (role == 0 ? leftInputBox : rightInputBox).getSelectedId() - 1;
-        if (channel < 0) return;
-        auto pair = selectedEarInputs();
-        const auto previousSwapped = earsSwapped;
-        if (channel == pair[(size_t) (1 - role)])
-            std::swap (pair[0], pair[1]);
-        else pair[(size_t) role] = channel;
-        juce::BigInteger channels;
-        for (auto input : pair) if (input >= 0) channels.setBit (input);
-        earsSwapped = pair[0] > pair[1];
-        applyChannelMask (channels);
-        if (lastError.isNotEmpty())
-        {
-            earsSwapped = previousSwapped;
-            updateStatus();
-        }
-    }
-
-    void applyChannelSelection (int clickedChannel)
-    {
-        if (refreshing)
-            return;
-
-        juce::BigInteger channels;
-        for (int channel = 0; channel < (int) channelToggles.size(); ++channel)
-            channels.setBit (channel, channelToggles[(size_t) channel]->getToggleState());
-
-        if (requiredChannelCount == 1)
-        {
-            channels.clear();
-            channels.setBit (clickedChannel);
-        }
-        else
-        {
-            if (! channelToggles[(size_t) clickedChannel]->getToggleState())
-                channels.setBit (clickedChannel);
-
-            while (channels.countNumberOfSetBits() > requiredChannelCount)
-            {
-                const auto channel = channels.findNextSetBit (0);
-                if (channel == clickedChannel)
-                {
-                    const auto next = channels.findNextSetBit (channel + 1);
-                    if (next >= 0)
-                        channels.clearBit (next);
-                    else
-                        break;
-                }
-                else
-                    channels.clearBit (channel);
-            }
-
-            for (int channel = 0;
-                 channel < (int) channelToggles.size() && channels.countNumberOfSetBits() < requiredChannelCount;
-                 ++channel)
-                if (channelToggles[(size_t) channel]->isEnabled()) channels.setBit (channel);
-        }
-
-        applyChannelMask (channels);
-    }
-
-    void applyChannelMask (const juce::BigInteger& channels)
-    {
-        if (interactionBlocked()) return;
-        if (channels.countNumberOfSetBits() != requiredChannelCount)
-        {
-            lastError = juce::String::fromUTF8 ("선택한 입력 장치에 다음 채널 수가 없습니다: ")
-                      + juce::String (requiredChannelCount) + juce::String::fromUTF8 ("개 (이 측정 모드에 필요).");
-            refresh();
-            return;
-        }
-
-        if ((channels & engine.measurementInputMask()) != channels)
+        const auto input = (role == 0 ? leftInputBox : rightInputBox).getSelectedId() - 1;
+        if (input < 0) return;
+        const auto active = engine.measurementInputMask();
+        if (! active[input])
             lastError = juce::String::fromUTF8 ("선택한 마이크에서 해당 입력을 사용할 수 없습니다.");
         else
         {
-            selectedMicrophones = channels;
+            auto pair = inputMemory.inputsFor (inputDevice, active);
+            if (pair[(size_t) (1 - role)] == input) pair[(size_t) (1 - role)] = pair[(size_t) role];
+            pair[(size_t) role] = input;
+            inputMemory.choose (inputDevice, pair);
             lastError.clear();
-            lastInputRequest = "Measurement roles: " + channels.toString (16);
+            lastInputRequest = "Measurement roles: L " + juce::String (pair[0] + 1) + ", R " + juce::String (pair[1] + 1);
         }
         refresh();
         if (onChanged) onChanged();
@@ -805,18 +729,17 @@ private:
 
     void updateStatus()
     {
-        const auto selectedPair = selectedEarInputs();
-        leftInputBox.setSelectedId (selectedPair[0] + 1, juce::dontSendNotification);
-        rightInputBox.setSelectedId (selectedPair[1] + 1, juce::dontSendNotification);
-        swapEarsButton.setEnabled (requiredChannelCount == 2
-            && getSelectedMicrophones().countNumberOfSetBits() == 2);
+        leftInputBox.setSelectedId (ears[0] + 1, juce::dontSendNotification);
+        rightInputBox.setSelectedId (ears[1] + 1, juce::dontSendNotification);
+        swapEarsButton.setEnabled (requiredChannelCount == 2 && ears[0] >= 0 && ears[1] >= 0);
         if (lastError.isNotEmpty())
         {
             statusLabel.setText (juce::String::fromUTF8 ("오류: ") + lastError, juce::dontSendNotification);
             return;
         }
         const auto count = engine.measurementInputMask().countNumberOfSetBits();
-        juce::String status = engine.measurementMicrophoneName() + "\n" + engine.measurementMicrophoneStatus();
+        auto status = missingInputs.isNotEmpty() ? missingInputs
+            : engine.measurementMicrophoneName() + "\n" + engine.measurementMicrophoneStatus();
         if (requiredChannelCount == 2 && count < 2)
             status += juce::String::fromUTF8 ("\n양 귀 측정에는 서로 다른 마이크 입력 2개가 필요합니다. 모노 마이크는 무지향 측정에서 사용하세요.");
         statusLabel.setText (status, juce::dontSendNotification);
@@ -827,20 +750,20 @@ private:
     measurement_ui::MeasurementMicrophoneSelector microphoneSelector;
     std::function<void()> onChanged;
     std::function<bool()> isBlocked;
-    std::vector<std::unique_ptr<juce::ToggleButton>> channelToggles;
     juce::Label titleLabel;
     juce::Label channelsLabel;
     juce::Label statusLabel;
     juce::Label leftInputLabel, rightInputLabel;
     juce::ComboBox leftInputBox, rightInputBox;
     juce::TextButton swapEarsButton { juce::String::fromUTF8 ("좌우 귀 입력 바꾸기") };
-    bool earsSwapped = false;
+    measurement_ui::MeasurementInputMemory inputMemory;
+    juce::String inputDevice, missingInputs;
+    std::array<int, 2> ears { -1, -1 };
     juce::String lastError;
     juce::String lastInputRequest;
     juce::String lastUiSignature;
     bool refreshing = false;
     int requiredChannelCount = 2;
-    juce::BigInteger selectedMicrophones;
 };
 
 MeasurementComponent::MeasurementComponent (AppStateStore& stateStore)
@@ -919,9 +842,8 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
                 updateSummary();
             },
             [this] { return deviceConfigurationLocked || isMeasurementWorkActive(); });
-        lastBinauralInputs = selectedBinauralInputChannels();
-        lastBinauralInputDeviceIdentity = audioEngine.measurementMicrophoneId() + "|"
-            + audioEngine.measurementMicrophoneName();
+        correctionInputs = selectedBinauralInputChannels();
+        correctionInputDevice = measurement_ui::measurementInputDevice (audioEngine);
     }
     if (! processorIntegrated && ! ux_lab::isReviewMode())
     {
@@ -1010,7 +932,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
     headTrackingGuidanceLabel.setText (juce::String::fromUTF8("9개 위치 / 18회 스윕. 이 측정을 사용하려면 머리 추적을 연결하고 시작하세요."),
                                        juce::dontSendNotification);
     sweepRangeLabel.setText (juce::String::fromUTF8("스윕 대역"), juce::dontSendNotification);
-    sweepRangeToLabel.setText ("to", juce::dontSendNotification);
+    sweepRangeToLabel.setText ("~", juce::dontSendNotification);
     sweepRangeToLabel.setJustificationType (juce::Justification::centred);
     sweepDurationLabel.setText (juce::String::fromUTF8("스윕 시간"), juce::dontSendNotification);
     sweepGainLabel.setText (juce::String::fromUTF8("재생 게인"), juce::dontSendNotification);
@@ -1069,6 +991,15 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
         ui::styleSecondaryButton (*button);
     }
 
+    playedLevelLabel.setComponentID ("measurement.playedLevel");
+    playedLevelLabel.setFont (juce::FontOptions (16.0f));
+    playedLevelLabel.setMinimumHorizontalScale (1.0f);
+    playedLevelLabel.setJustificationType (juce::Justification::topLeft);
+    playedLevelLabel.setColour (juce::Label::textColourId, ui::textColour());
+    addAndMakeVisible (playedLevelLabel);
+    // Trims belong to physical outputs. This page plays into the processor inputs.
+    channelLevelsButton.setVisible (! processorIntegrated);
+
     ui::stylePrimaryButton (measureButton);
     ui::stylePrimaryButton (measureMicCalibrationButton);
     ui::styleDangerButton (clearMicCalibrationButton);
@@ -1095,7 +1026,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
     sweepDurationSlider.setRange (1.0, 10.0, 0.1);
     sweepDurationSlider.setValue (5.0);
     sweepDurationSlider.setTextValueSuffix (" s");
-    addAndMakeVisible(channelLevelsButton);channelLevelsButton.onClick=[this]{openChannelLevels();};
+    addChildComponent(channelLevelsButton);channelLevelsButton.onClick=[this]{openChannelLevels();};
     sweepGainSlider.setRange (-24.0, 0.0, 0.1);
     sweepGainSlider.setValue (-18.0);
     sweepGainSlider.setTextValueSuffix (" dB");
@@ -1127,6 +1058,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
             sweepEndSlider.setValue (juce::jmin (sweepEndSlider.getMaximum(),
                                                 sweepStartSlider.getValue() + 1.0),
                                      juce::dontSendNotification);
+        updatePlayedLevel();
     };
     sweepEndSlider.onValueChange = [this]
     {
@@ -1134,7 +1066,9 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
             sweepStartSlider.setValue (juce::jmax (sweepStartSlider.getMinimum(),
                                                   sweepEndSlider.getValue() - 1.0),
                                        juce::dontSendNotification);
+        updatePlayedLevel();
     };
+    sweepDurationSlider.onValueChange = sweepGainSlider.onValueChange = [this] { updatePlayedLevel(); };
     stageBox.onChange = [this] { updatePreview(); };
     previewModeBox.onChange = [this]
     {
@@ -1337,7 +1271,8 @@ int MeasurementComponent::getWorkspacePreferredHeight (int width) const
 
     const auto captureHeight =
         measurement_ui::BinauralMeasurementCardLayout::captureCardHeightFor (
-            width, measurementSectionGap, measurementCardMinimumWidth);
+            width, measurementSectionGap, measurementCardMinimumWidth)
+        + playedLevelHeight (width) + 8;
     const auto resultsHeight =
         measurement_ui::BinauralMeasurementCardLayout::resultsCardHeightFor (
             width, measurementSectionGap, measurementCardMinimumWidth);
@@ -1586,7 +1521,8 @@ void MeasurementComponent::resized()
     }
     const auto captureHeight =
         measurement_ui::BinauralMeasurementCardLayout::captureCardHeightFor (
-            main.getWidth(), measurementSectionGap, measurementCardMinimumWidth);
+            main.getWidth(), measurementSectionGap, measurementCardMinimumWidth)
+        + playedLevelHeight (main.getWidth()) + 8;
     const auto resultsHeight =
         measurement_ui::BinauralMeasurementCardLayout::resultsCardHeightFor (
             main.getWidth(), measurementSectionGap, measurementCardMinimumWidth);
@@ -1640,9 +1576,11 @@ void MeasurementComponent::resized()
     a.removeFromTop (8);
     layoutCaptureRow (sweepDurationLabel, sweepDurationSlider);
     layoutCaptureRow (sweepGainLabel, sweepGainSlider);
-    {auto gainArea=sweepGainSlider.getBounds();channelLevelsButton.setBounds(gainArea.removeFromRight(132));gainArea.removeFromRight(6);sweepGainSlider.setBounds(gainArea);}
+    if(channelLevelsButton.isVisible()){auto gainArea=sweepGainSlider.getBounds();channelLevelsButton.setBounds(gainArea.removeFromRight(132));gainArea.removeFromRight(6);sweepGainSlider.setBounds(gainArea);}
     layoutCaptureRow (levelBandLabel, levelBandBox);
     captureActionsLabel.setBounds(a.removeFromTop(28));a.removeFromTop(8);
+    playedLevelLabel.setBounds (a.removeFromTop (playedLevelHeight (pageLayout.workspace.getWidth())));
+    a.removeFromTop (8);
     const auto action=measurement_ui::MeasurementActionPairLayout::calculate(a.removeFromTop(measurement_ui::MeasurementActionPairLayout::preferredHeight(a.getWidth())));
     measureButton.setBounds(action.primary);checkLevelsButton.setBounds(action.secondary);
     a.removeFromTop(10);statusLabel.setBounds(a.removeFromTop(64));
@@ -1778,6 +1716,7 @@ void MeasurementComponent::updateActionButtons()
     setActionButtonState (measureMicCalibrationButton, juce::String::fromUTF8("보정 설계"), correctionActive,
                           correctionActive || (idleActionAvailable && selectedSourceCanMeasureCorrection));
     updateMicCalibrationStatus();
+    updatePlayedLevel();
     const auto unavailable = deviceConfigurationLocked
         ? juce::String::fromUTF8 ("먼저 현재 측정이나 프로젝트 작업을 완료하세요.")
         : audioEngine.isMeasurementWorkflowBusy() && ! measurementWorkflowLeaseHeld
@@ -1795,6 +1734,14 @@ void MeasurementComponent::updateWorkflowSummary()
     using measurement_ui::WorkflowStep;
     const bool tracking = headTrackingMeasurementToggle.getToggleState();
     auto step = WorkflowStep::setup;
+    const auto missingInputs = measurementInputSelector != nullptr ? measurementInputSelector->getMissingInputs() : juce::String();
+    // A refusal for inputs that are available again is no longer true.
+    if (reportedMissingInputs != missingInputs && reportedMissingInputs.isNotEmpty() && statusLabel.getText() == reportedMissingInputs)
+    {
+        statusLabel.setText ({}, juce::dontSendNotification);
+        statusLabel.setTooltip ({});
+    }
+    reportedMissingInputs = missingInputs;
     juce::String next = juce::String::fromUTF8 ("좌우 귀 마이크 배선을 확인한 뒤 레벨을 확인하세요.");
     if (selectedExportInFlight)
     { step = WorkflowStep::save; next = juce::String::fromUTF8 ("선택한 응답과 메타데이터를 저장 중입니다. 완료될 때까지 창을 열어 두세요. 필터는 적용되지 않습니다."); }
@@ -1810,11 +1757,13 @@ void MeasurementComponent::updateWorkflowSummary()
     { step = WorkflowStep::capture; next = juce::String::fromUTF8 ("마이크와 머리를 움직이지 마세요. 중지를 누르면 현재 측정이 취소됩니다."); }
     else if (audioEngine.isMeasurementWorkflowBusy() && ! measurementWorkflowLeaseHeld)
         next = juce::String::fromUTF8 ("다른 측정이 진행 중입니다. 해당 측정을 완료하거나 취소한 뒤 시작하세요.");
+    else if (missingInputs.isNotEmpty())
+        next = missingInputs;
     else if (completedHeadTrackedBundle || assembledResult.ready)
     { step = WorkflowStep::review; next = juce::String::fromUTF8 ("신호 품질과 도달 시간을 확인한 뒤 저장하세요. 응답 저장은 필터를 적용하지 않습니다."); }
     else if (leftPass.available || rightPass.available)
     { step = WorkflowStep::review; next = juce::String::fromUTF8 ("녹음된 재생 입력을 확인하고 나머지 L / R 입력을 측정해 BRIR을 완성하세요."); }
-    if (microphoneCorrectionNeedsReload && step == WorkflowStep::setup)
+    if (microphoneCorrectionNeedsReload && step == WorkflowStep::setup && missingInputs.isEmpty())
         next = juce::String::fromUTF8 ("현재 입력 순서에 맞는 마이크 L/R 보정을 다시 불러오거나 측정하세요. 보정 없이 측정할 수도 있습니다. 기존 결과는 유지됩니다.");
     const auto pair = selectedBinauralInputChannels();
     const int setupBefore = earSetup.preferredHeight (juce::jmax (1, getWidth() - 48));
@@ -1833,24 +1782,83 @@ void MeasurementComponent::updateWorkflowSummary()
     }
 }
 
+// Tells what the sweep plays. Listening volume and output hold do not apply to it.
+void MeasurementComponent::updatePlayedLevel()
+{
+    auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
+    const auto rate = device != nullptr ? device->getCurrentSampleRate() : 0.0;
+    const auto sweep = resolveCurrentSweep (rate > 0.0 ? rate : 48000.0);
+    const auto source = measurementSourceBox.getSelectedId();
+    const auto route = processorIntegrated ? MeasurementSignalRoute::processorInput : MeasurementSignalRoute::deviceOutput;
+    const auto left = audioEngine.measurementTrimDbForRoute (route, 0), right = audioEngine.measurementTrimDbForRoute (route, 1);
+    const auto first = source == 3 ? right : left, last = source == 2 ? left : right;
+    const auto gain = sweepGainSlider.getValue();
+    auto text = juce::String::fromUTF8 ("측정음은 청취 볼륨과 출력 보류를 무시합니다.\n") + juce::String (gain + first, 1)
+        + (first == last ? juce::String() : " / " + juce::String (gain + last, 1)) + " dBFS";
+    if (sweep.valid)
+        text << juce::String::fromUTF8 (" · 실제 대역 ") << juce::String (sweep.definition.startHz, 0) << "~"
+             << juce::String (sweep.definition.endHz, 0) << " Hz";
+    text << (processorIntegrated ? juce::String::fromUTF8 ("\n이 측정에는 출력별 레벨 보정은 적용되지 않습니다.")
+                                 : juce::String::fromUTF8 ("\n채널 레벨 보정을 포함한 값입니다."));
+    const auto clock = audioEngine.separateClockNotice();
+    if (clock.isNotEmpty()) text << "\n" << clock;
+    if (playedLevelLabel.getText() == text) return;
+    playedLevelLabel.setText (text, juce::dontSendNotification);
+    playedLevelLabel.setTooltip (text);
+    if (getWidth() > 0 && ! isOmnidirectionalMode())
+    {
+        refreshPreferredContentSize();
+        resized();
+    }
+}
+
+int MeasurementComponent::playedLevelHeight (int workspaceWidth) const
+{
+    const auto card = measurement_ui::BinauralMeasurementCardLayout::topCardWidthFor (
+        workspaceWidth, measurementSectionGap, measurementCardMinimumWidth);
+    const auto border = playedLevelLabel.getBorderSize();
+    const auto width = juce::jmin (960, card - 36) - border.getLeftAndRight();
+    return juce::jmax (44, border.getTopAndBottom() + (int) std::ceil (ui::calculateTextHeight (
+        playedLevelLabel.getText(), (float) juce::jmax (100, width), playedLevelLabel.getFont(), ui::textColour())));
+}
+
 void MeasurementComponent::handleBinauralInputSelectionChanged()
 {
+    // No input is available while a device restarts or is unplugged. Judge the next one.
+    if (audioEngine.measurementInputMask().isZero() || isOmnidirectionalMode())
+        return;
     const auto pair = selectedBinauralInputChannels();
-    const auto identity = audioEngine.measurementMicrophoneId() + "|" + audioEngine.measurementMicrophoneName();
-    const bool remapped = pair != lastBinauralInputs || identity != lastBinauralInputDeviceIdentity;
-    lastBinauralInputs = pair;
-    lastBinauralInputDeviceIdentity = identity;
-    if (! isOmnidirectionalMode() && ! isMeasurementWorkActive())
+    const auto device = measurement_ui::measurementInputDevice (audioEngine);
+    if (! isMeasurementWorkActive())
         audioEngine.setLiveMonitorInputChannels (pair);
-    if (remapped && loadedMicCalibration != nullptr)
+    if (loadedMicCalibration == nullptr || correctionInputs[0] < 0 || correctionInputs[1] < 0)
+    {
+        correctionInputs = pair;
+        correctionInputDevice = device;
+        return;
+    }
+    const auto notice = juce::String::fromUTF8 ("마이크 입력 역할이 바뀌었습니다. 현재 순서에 맞는 L/R 보정을 다시 불러오거나 측정하세요. 기존 응답은 유지되며 새 측정은 마이크 보정 없이 진행됩니다.");
+    const bool sameInputs = pair == correctionInputs && device == correctionInputDevice;
+    if (! sameInputs && ! microphoneCorrectionNeedsReload)
     {
         // Loaded correction channels have no physical-input identity. Never
         // silently reinterpret their gains/delays after changing ear roles.
+        heldCorrectionState = applyMicCalibrationToggle.getToggleState();
         microphoneCorrectionNeedsReload = true;
         loadedMicCalibrationCompensation.valid = false;
-        applyMicCalibrationToggle.setToggleState (false, juce::dontSendNotification);
         refreshMicCalibrationApplyToggle();
-        updateStatus (juce::String::fromUTF8 ("마이크 입력 역할이 바뀌었습니다. 현재 순서에 맞는 L/R 보정을 다시 불러오거나 측정하세요. 기존 응답은 유지되며 새 측정은 마이크 보정 없이 진행됩니다."));
+        updateMicCalibrationStatus();
+        updateStatus (notice);
+    }
+    else if (sameInputs && microphoneCorrectionNeedsReload && heldCorrectionState)
+    {
+        // The inputs of this correction are back and no result was rebuilt without it.
+        microphoneCorrectionNeedsReload = false;
+        loadedMicCalibrationCompensation = deriveMicCalibrationCompensation (*loadedMicCalibration);
+        setMicCalibrationToggle (*heldCorrectionState);
+        updateMicCalibrationStatus();
+        if (statusLabel.getText() == notice)
+            updateStatus (juce::String::fromUTF8 ("보정한 마이크 입력으로 돌아왔습니다. L/R 보정을 이전 상태로 되돌렸습니다."));
     }
 }
 
@@ -2006,6 +2014,8 @@ void MeasurementComponent::beginMeasureSequence()
             anchor.canonicalLateralPosition = target.canonicalLateralPosition;
             anchor.role = target.role;
         }
+        headTrackedAnchorIssues.assign (headTrackedTargets.size(), {});
+        headTrackedRetryAt = 0.0;
         centerPasses = {};
         headTrackedLeftRawLateralDelta = 0.0;
         headTrackedCaptureOrderIndex = 0;
@@ -2235,6 +2245,7 @@ void MeasurementComponent::refreshActivatedPage()
     }
     if (layoutChanged)
         refreshPreferredContentSize();
+    updatePlayedLevel();
 }
 
 void MeasurementComponent::startNextMeasurementPass()
@@ -2273,6 +2284,32 @@ void MeasurementComponent::startNextMeasurementPass()
 
     const auto committedLeftChanged = stagedMeasurementPasses.isRequired (0);
     const auto committedRightChanged = stagedMeasurementPasses.isRequired (1);
+    // A good pair is replaced only by another usable pair. A first result stays available for inspection.
+    if (stagedMeasurementPasses.isComplete() && assembledResult.ready
+        && latestSanityReport.severity != BrirSanitySeverity::failure)
+    {
+        const auto* left = stagedMeasurementPasses.getStaged (0);
+        const auto* right = stagedMeasurementPasses.getStaged (1);
+        const auto candidate = buildCorrectedPair (left != nullptr ? *left : leftPass,
+                                                   right != nullptr ? *right : rightPass, buildProcessingOptions());
+        if (! candidate.usable())
+        {
+            runningAction = MeasurementActionType::none;
+            measureSequenceActive = false;
+            pendingMeasurementSources.clear();
+            pendingMeasurementSourceIndex = 0;
+            activeWorkflow = CaptureWorkflow::none;
+            stagedMeasurementPasses.discard();
+            stagedMeasurementPassRuntimeSnapshots.clear();
+            releaseMeasurementWorkflow();
+            setDeviceConfigurationLocked (false);
+            updateStatus (juce::String::fromUTF8 ("새 측정이 신뢰도 검사를 통과하지 못했습니다. 이전 결과를 유지합니다. 마이크 연결과 레벨을 확인하고 다시 측정하세요."));
+            appendLog ("Retake rejected; previous results were preserved. " + candidate.sanity.toLogString());
+            updateSummary();
+            updatePreview();
+            return;
+        }
+    }
     if (! stagedMeasurementPasses.commitInto (leftPass, rightPass))
     {
         runningAction = MeasurementActionType::none;
@@ -2295,16 +2332,17 @@ void MeasurementComponent::startNextMeasurementPass()
     pendingMeasurementSources.clear();
     pendingMeasurementSourceIndex = 0;
     commitStagedMeasurementRuntimeSnapshots (committedLeftChanged, committedRightChanged);
-    rebuildProcessedMeasurement (committedLeftChanged, committedRightChanged);
+    rebuildProcessedMeasurement();
     runningAction = MeasurementActionType::none;
     activeWorkflow = CaptureWorkflow::none;
     releaseMeasurementWorkflow();
     setDeviceConfigurationLocked (false);
 
-    if (latestSanityReport.severity == BrirSanitySeverity::failure)
-        updateStatus (juce::String::fromUTF8 ("측정은 완료됐지만 신뢰도 검사에 실패했습니다. BRIR 사용 전에 기록을 확인하세요."));
-    else if (latestSanityReport.severity == BrirSanitySeverity::warning)
-        updateStatus (juce::String::fromUTF8 ("측정은 완료됐지만 신뢰도 경고가 있습니다. XTC 생성 전에 기록을 확인하세요."));
+    const auto issue = measurementHandoffIssue (latestSanityReport, leftPass.warnings, rightPass.warnings);
+    if (leftPass.available && rightPass.available && ! assembledResult.ready)
+        updateStatus (juce::String::fromUTF8 ("좌우 측정을 하나의 BRIR로 합치지 못했습니다. 출력과 마이크 연결을 확인하고 양쪽을 다시 측정하세요."));
+    else if (issue.isNotEmpty())
+        updateStatus (juce::String::fromUTF8 ("측정했지만 XTC로 자동 전달하지 않습니다.\n") + issue);
     else
         updateStatus (juce::String::fromUTF8 ("측정 결과를 갱신했습니다. 같은 소스와 마이크 채널의 기존 경로를 교체했습니다."));
     appendLog ("Measurement set updated.");
@@ -2323,7 +2361,25 @@ void MeasurementComponent::abandonHeadTrackedCapture()
     headTrackedLeftRawLateralDelta = 0.0;
     headTrackedCaptureOrderIndex = 0;
     headTrackedCapturingAnchorIndex = 0;
+    headTrackedAnchorIssues.clear();
+    headTrackedRetryAt = 0.0;
     updateHeadTrackedCaptureGuide();
+}
+
+// Finished positions, the lease and the device lock stay. Only this position is measured again.
+void MeasurementComponent::retryHeadTrackedPosition (const juce::String& reason)
+{
+    stagedMeasurementPasses.discard();
+    while (stagedMeasurementPassRuntimeSnapshots.size() > headTrackedSnapshotCount)
+        stagedMeasurementPassRuntimeSnapshots.removeLast();
+    pendingMeasurementSources.clear();
+    pendingMeasurementSourceIndex = 0;
+    headTrackingPoseStabilitySamples.clear();
+    headTrackedCaptureStage = HeadTrackedCaptureStage::awaitingAnchor;
+    headTrackedRetryAt = juce::Time::getMillisecondCounterHiRes() + headTrackedRetryPauseMilliseconds;
+    updateHeadTrackedCaptureGuide();
+    updateStatus (reason + juce::String::fromUTF8 (" 5초 뒤 이 위치만 다시 측정합니다. 그만두려면 중지를 누르세요."));
+    appendLog ("Head Tracking BRIR: position kept for retry: " + reason);
 }
 
 void MeasurementComponent::abortHeadTrackedCaptureForPoseGuard (const juce::String& reason)
@@ -2449,14 +2505,7 @@ bool MeasurementComponent::acceptStableHeadPose (head_tracking::PoseSample& acce
         || headTrackingPoseStabilitySamples.back().sequence != sample.sequence)
         headTrackingPoseStabilitySamples.push_back (sample);
 
-    while (! headTrackingPoseStabilitySamples.empty()
-           && sample.receivedAtSeconds - headTrackingPoseStabilitySamples.front().receivedAtSeconds
-                  > headPoseStabilitySeconds)
-        headTrackingPoseStabilitySamples.erase (headTrackingPoseStabilitySamples.begin());
-
-    if (headTrackingPoseStabilitySamples.empty()
-        || sample.receivedAtSeconds - headTrackingPoseStabilitySamples.front().receivedAtSeconds
-               < headPoseStabilitySeconds * 0.9)
+    if (! head_tracking::coversStabilityWindow (headTrackingPoseStabilitySamples, headPoseStabilitySeconds))
     {
         error = juce::String::fromUTF8 ("0.5초 동안 움직이지 마세요.");
         return false;
@@ -2492,7 +2541,8 @@ void MeasurementComponent::updateHeadTrackedCapture()
 {
     if (headTrackedCaptureStage != HeadTrackedCaptureStage::awaitingAnchor
         || headTrackedCaptureOrderIndex >= headTrackedCaptureOrder.size()
-        || headTrackedAnchors.size() != headTrackedTargets.size())
+        || headTrackedAnchors.size() != headTrackedTargets.size()
+        || juce::Time::getMillisecondCounterHiRes() < headTrackedRetryAt)
         return;
 
     head_tracking::PoseSample pose;
@@ -2604,6 +2654,7 @@ void MeasurementComponent::beginHeadTrackedPositionCapture()
     headTrackedCapturingAnchorIndex = headTrackedCaptureOrder[headTrackedCaptureOrderIndex];
     headTrackedCaptureStage = HeadTrackedCaptureStage::capturingAnchor;
 
+    headTrackedSnapshotCount = stagedMeasurementPassRuntimeSnapshots.size();
     stagedMeasurementPasses.begin (true, true);
     pendingMeasurementSourceIndex = 0;
     pendingMeasurementSources = { 0, 1 };
@@ -2614,24 +2665,6 @@ void MeasurementComponent::beginHeadTrackedPositionCapture()
     startNextMeasurementPass();
 }
 
-std::shared_ptr<BrirData> MeasurementComponent::buildRawBrirForHeadTrackedAnchor()
-{
-    const auto* stagedLeft = stagedMeasurementPasses.getStaged (0);
-    const auto* stagedRight = stagedMeasurementPasses.getStaged (1);
-    if (stagedLeft == nullptr || stagedRight == nullptr)
-        return {};
-    auto rawOptions = buildProcessingOptions();
-    rawOptions.fdwEnabled = false;
-    auto left = BrirMeasurementProcessor::rebuildPassFinalStage (*stagedLeft, rawOptions);
-    auto right = BrirMeasurementProcessor::rebuildPassFinalStage (*stagedRight, rawOptions);
-    // Bundle assets follow ordinary BRIR export policy, but only the local
-    // copies are corrected so Arrival / Preview retains its captured data.
-    applyLoadedMicCalibrationToPass (left);
-    applyLoadedMicCalibrationToPass (right);
-    const auto result = BrirMeasurementProcessor::assembleMeasurement (&left, &right);
-    return result.ready ? BrirData::createFromChannels ("Head-tracked BRIR", result.sampleRate, result.finalChannels) : nullptr;
-}
-
 void MeasurementComponent::finishHeadTrackedPositionCapture()
 {
     if (headTrackedCaptureStage != HeadTrackedCaptureStage::capturingAnchor
@@ -2639,21 +2672,26 @@ void MeasurementComponent::finishHeadTrackedPositionCapture()
         return;
 
     const auto index = headTrackedCapturingAnchorIndex;
-    auto brir = buildRawBrirForHeadTrackedAnchor();
-    if (brir == nullptr)
+    const auto* stagedLeft = stagedMeasurementPasses.getStaged (0);
+    const auto* stagedRight = stagedMeasurementPasses.getStaged (1);
+    CorrectedPair pair;
+    if (stagedLeft != nullptr && stagedRight != nullptr)
     {
-        updateStatus (juce::String::fromUTF8 ("머리 추적 BRIR 측정 실패: 해당 위치의 4채널 BRIR이 완성되지 않았습니다."));
-        appendLog ("Head Tracking BRIR capture abandoned: incomplete position.");
-        runningAction = MeasurementActionType::none;
-        activeWorkflow = CaptureWorkflow::none;
-        measureSequenceActive = false;
-        pendingMeasurementSources.clear();
-        abandonHeadTrackedCapture();
-        releaseMeasurementWorkflow();
-        setDeviceConfigurationLocked (false);
+        // Bundle assets follow the ordinary BRIR export: cropped and corrected, no display window.
+        auto rawOptions = buildProcessingOptions();
+        rawOptions.fdwEnabled = false;
+        pair = buildCorrectedPair (*stagedLeft, *stagedRight, rawOptions);
+    }
+    if (! pair.usable())
+    {
+        appendLog ("Head Tracking BRIR position rejected: " + pair.sanity.toLogString());
+        retryHeadTrackedPosition (juce::String::fromUTF8 ("이 위치의 측정이 신뢰도 검사를 통과하지 못했습니다. 마이크 연결과 레벨을 확인하세요."));
         return;
     }
-    headTrackedAnchors[(size_t) index].brir = std::move (brir);
+    headTrackedAnchorIssues.resize (headTrackedAnchors.size());
+    headTrackedAnchorIssues[index] = pair.handoffIssue();
+    appendLog ("Head Tracking BRIR " + headTrackedAnchors[index].id + " " + pair.sanity.toLogString());
+    headTrackedAnchors[index].brir = BrirData::createFromChannels ("Head-tracked BRIR", pair.result.sampleRate, pair.result.finalChannels);
     if (headTrackedTargets[index].canonicalLateralPosition == 0.0)
     {
         if (! stagedMeasurementPasses.commitInto (centerPasses[0], centerPasses[1]))
@@ -2730,6 +2768,11 @@ void MeasurementComponent::finishHeadTrackedPositionCapture()
             return;
         }
         completedHeadTrackedBundle = std::move (bundle);
+        completedBundleCorrection = currentCorrection();
+        completedBundleIssue.clear();
+        for (size_t anchor = 0; anchor < headTrackedAnchorIssues.size() && completedBundleIssue.isEmpty(); ++anchor)
+            if (headTrackedAnchorIssues[anchor].isNotEmpty())
+                completedBundleIssue = describeHeadTrackedTarget (headTrackedTargets[anchor]) + ": " + headTrackedAnchorIssues[anchor];
         leftPass = std::move (centerPasses[0]);
         rightPass = std::move (centerPasses[1]);
         commitStagedMeasurementRuntimeSnapshots (true, true);
@@ -2740,7 +2783,9 @@ void MeasurementComponent::finishHeadTrackedPositionCapture()
         measureSequenceActive = false;
         releaseMeasurementWorkflow();
         setDeviceConfigurationLocked (false);
-        updateStatus (juce::String::fromUTF8 ("9개 위치의 머리 추적 BRIR 번들이 준비됐습니다. 공간 처리에서 사용하려면 .sparcbrir 번들을 내보내세요."));
+        updateStatus (juce::String::fromUTF8 ("9개 위치의 머리 추적 BRIR 번들이 준비됐습니다. 공간 처리에서 사용하려면 .sparcbrir 번들을 내보내세요.")
+                      + (completedBundleIssue.isEmpty() ? juce::String()
+                             : juce::String::fromUTF8 ("\n자동 전달은 하지 않습니다. ") + completedBundleIssue));
         appendLog ("Head Tracking BRIR capture complete; center BRIR is shown in Arrival / Preview.");
         updateHeadTrackedCaptureGuide();
         updateResultSelectionControls();
@@ -2754,13 +2799,13 @@ void MeasurementComponent::updateHeadTrackedCaptureGuide()
         return;
     juce::String text = juce::String::fromUTF8("9개 위치 / 18회 스윕. 이 측정을 사용하려면 머리 추적을 연결하고 시작하세요.");
     if (headTrackedCaptureStage == HeadTrackedCaptureStage::complete)
-        text = "Nine-position bundle ready - select Head Tracking BRIR Bundle (.sparcbrir) to export.";
+        text = juce::String::fromUTF8 ("9개 위치를 모두 측정했습니다. 결과 저장에서 머리 추적 BRIR 번들(.sparcbrir)을 선택하세요.");
     else if ((headTrackedCaptureStage == HeadTrackedCaptureStage::awaitingAnchor
               || headTrackedCaptureStage == HeadTrackedCaptureStage::capturingAnchor)
              && headTrackedCaptureOrderIndex < headTrackedCaptureOrder.size())
     {
         const auto& target = headTrackedTargets[headTrackedCaptureOrder[headTrackedCaptureOrderIndex]];
-        const auto step = juce::String ((int) headTrackedCaptureOrderIndex + 1) + " of 9";
+        const auto step = juce::String ((int) headTrackedCaptureOrderIndex + 1) + " / 9";
         const auto quality = target.role == HeadTrackedBrirAnchorRole::validation
             ? juce::String::fromUTF8 (" 품질 확인 위치입니다.")
             : juce::String::fromUTF8 (" 재생용 위치입니다.");
@@ -2794,7 +2839,7 @@ void MeasurementComponent::startMeasurementPass (int outputChannel)
                 ? (int) headTrackedCapturingAnchorIndex : -1;
         if (anchorIndex >= 0
             && ! validateHeadTrackedAnchorPose (anchorIndex,
-                                                "before " + juce::String (outputChannel == 0 ? "left" : "right") + " speaker sweep",
+                                                juce::String::fromUTF8 (outputChannel == 0 ? "왼쪽 스피커 스윕 전" : "오른쪽 스피커 스윕 전"),
                                                 error))
         {
             abortHeadTrackedCaptureForPoseGuard (error);
@@ -2817,7 +2862,7 @@ void MeasurementComponent::startMeasurementPass (int outputChannel)
     const auto additionalCaptureTailSamples = 0;
     activeIndependentTimingSequence={};
     std::vector<float> independentPlayback;
-    if(audioEngine.measurementMicrophoneId().isNotEmpty())
+    if(audioEngine.measurementUsesSeparateClocks())
     {
         auto excitation=measurements::prepareIndependentBinauralSweep(activePreparedSweep);
         if(!excitation)
@@ -2826,6 +2871,7 @@ void MeasurementComponent::startMeasurementPass (int outputChannel)
         independentPlayback=std::move(excitation.playback);
         appendLog("Independent stereo ADC: same-speaker pre/target/post markers; one common offline clock map preserves both ears.");
     }
+    sweepPassedXtc = xtcBypassSettled != nullptr && ! xtcBypassSettled();
     const auto& playback=independentPlayback.empty()?activePreparedSweep.playbackSignal:independentPlayback;
     if (! audioEngine.startMeasurementCapture (playback,
                                                outputChannel,
@@ -2945,7 +2991,7 @@ void MeasurementComponent::handleMeasurementFinished (MeasurementCaptureResult r
         juce::String poseError;
         if (anchorIndex >= 0
             && ! validateHeadTrackedAnchorPose (anchorIndex,
-                                                "after " + juce::String (result.outputChannel == 0 ? "left" : "right") + " speaker sweep",
+                                                juce::String::fromUTF8 (result.outputChannel == 0 ? "왼쪽 스피커 스윕 후" : "오른쪽 스피커 스윕 후"),
                                                 poseError))
         {
             abortHeadTrackedCaptureForPoseGuard (poseError);
@@ -2969,7 +3015,7 @@ void MeasurementComponent::handleMeasurementFinished (MeasurementCaptureResult r
     }
     measurementAnalysisInFlight = true;
     updateStatus (juce::String::fromUTF8 ("분석 중: ")
-                  + juce::String (result.outputChannel == 0 ? "left" : "right")
+                  + juce::String::fromUTF8 (result.outputChannel == 0 ? "왼쪽" : "오른쪽")
                   + juce::String::fromUTF8 (" 측정..."));
     measurementAnalysisPool.addJob (
         new MeasurementPassAnalysisJob (
@@ -2996,6 +3042,18 @@ void MeasurementComponent::handleMeasurementAnalysisFinished (
     measurementAnalysisInFlight = false;
     auto processed = std::move (analysed.pass);
     processed.captureInputChannels = analysed.inputChannels;
+    const bool sweptThroughXtc = sweepPassedXtc || (xtcBypassSettled != nullptr && ! xtcBypassSettled());
+    // The run holds routing, filters and device, but XTC can still be switched between its sweeps.
+    if (! sweptThroughXtc && audioEngine.measurementSharesOneClock())
+        processed.measurementRun = (std::uint64_t) measurementCallbackGeneration;
+    if (processed.missingDirectArrival && headTrackedCaptureStage == HeadTrackedCaptureStage::capturingAnchor)
+    {
+        lastInputAnalysisFailure = juce::String::fromUTF8 ("분석 실패: ") + processed.error;
+        retryHeadTrackedPosition (processed.error);
+        return;
+    }
+    if (workflow == CaptureWorkflow::brirMeasurement && sweptThroughXtc)
+        processed.warnings.add (juce::String::fromUTF8 ("XTC가 켜진 상태로 측정했습니다. XTC 우회를 누르고 다시 측정하세요."));
     lastInputAnalysisFailure = processed.available ? juce::String() : juce::String::fromUTF8 ("분석 실패: ") + processed.error;
     if (! processed.available)
     {
@@ -3019,33 +3077,27 @@ void MeasurementComponent::handleMeasurementAnalysisFinished (
 
     if (workflow == CaptureWorkflow::micCalibration)
     {
-        micCalibrationPass = std::move (processed);
-        logPassDiagnostics (micCalibrationPass, "Binaural L/R correction");
-        loadedMicCalibration = MicCalibrationData::createFromChannels ("Measured Binaural L/R Correction",
-                                                                       micCalibrationPass.sampleRate,
-                                                                       micCalibrationPass.finalResponses);
-        loadedMicCalibrationCompensation = deriveMicCalibrationCompensation (*loadedMicCalibration);
-        microphoneCorrectionNeedsReload = false;
-        const auto micCalibrationUsable = ! micCalibrationPass.anyFinalNearZero
-                                       && loadedMicCalibrationCompensation.valid;
-        applyMicCalibrationToggle.setToggleState (micCalibrationUsable, juce::dontSendNotification);
-        refreshMicCalibrationApplyToggle();
+        logPassDiagnostics (processed, "Binaural L/R correction");
+        auto candidate = MicCalibrationData::createFromChannels ("Measured Binaural L/R Correction",
+                                                                 processed.sampleRate, processed.finalResponses);
+        auto compensation = deriveMicCalibrationCompensation (*candidate);
         runningAction = MeasurementActionType::none;
         activeWorkflow = CaptureWorkflow::none;
         releaseMeasurementWorkflow();
         setDeviceConfigurationLocked (false);
-        if (micCalibrationUsable)
+        if (compensation.valid && ! processed.anyFinalNearZero)
         {
+            micCalibrationPass = std::move (processed);
+            useMicCalibration (std::move (candidate), std::move (compensation));
             updateStatus (juce::String::fromUTF8 ("양 귀 마이크 L/R 보정 측정을 완료했습니다. 확인하거나 내보낸 뒤 양 귀 측정에 사용하세요."));
             appendLog ("Binaural L/R correction capture complete.");
+            return;
         }
-        else
-        {
-            updateStatus (juce::String::fromUTF8 ("양 귀 마이크 L/R 보정을 측정했지만 보정값이 불안정합니다. 사용 전에 기록을 확인하세요."));
-            appendLog ("Binaural L/R correction compensation is unreliable and was not enabled automatically.");
-        }
-        appendLog (describeMicCalibrationCompensation (loadedMicCalibrationCompensation));
-        rebuildProcessedMeasurement();
+        const auto reason = compensation.error.isNotEmpty() ? compensation.error
+            : juce::String::fromUTF8 ("마이크 보정 응답을 확인하고 다시 측정하세요.");
+        updateStatus (juce::String::fromUTF8 ("마이크 보정을 만들지 못했습니다. ") + reason
+                      + (loadedMicCalibration != nullptr ? juce::String::fromUTF8 (" 이전 보정을 유지합니다.") : juce::String()));
+        appendLog ("Binaural L/R correction rejected: " + reason);
         updateSummary();
         updatePreview();
         return;
@@ -3075,19 +3127,52 @@ void MeasurementComponent::handleMeasurementAnalysisFinished (
     startNextMeasurementPass();
 }
 
-void MeasurementComponent::rebuildProcessedMeasurement (bool rebuildLeft, bool rebuildRight)
+BrirSanityReport MeasurementComponent::analyseMeasuredPair (const BrirMeasurementProcessor::MeasurementProcessingResult& result) const
 {
-    if (rebuildLeft && leftPass.available)
-        leftPass = BrirMeasurementProcessor::rebuildPassFinalStage (leftPass, buildProcessingOptions());
-    if (rebuildRight && rightPass.available)
-        rightPass = BrirMeasurementProcessor::rebuildPassFinalStage (rightPass, buildProcessingOptions());
-    if (rebuildLeft && leftPass.available)
-        applyLoadedMicCalibrationToPass (leftPass);
-    if (rebuildRight && rightPass.available)
-        applyLoadedMicCalibrationToPass (rightPass);
+    if (! result.ready) return {};
+    BrirSanityOptions options;
+    options.expectedSamples = buildProcessingOptions().outputLength;
+    options.expectedSampleRate = result.sampleRate;
+    options.expectedDirectPeakSample = buildProcessingOptions().preRollSamples;
+    options.speakerDirectSamples = result.directPeakSamples;
+    return analyseBrirSanity (result.finalChannels, result.sampleRate, options);
+}
 
-    assembledResult = BrirMeasurementProcessor::assembleMeasurement (leftPass.available ? &leftPass : nullptr,
-                                                                 rightPass.available ? &rightPass : nullptr);
+MeasurementComponent::CorrectedPair MeasurementComponent::buildCorrectedPair (
+    const BrirMeasurementProcessor::MeasurementPassResult& left,
+    const BrirMeasurementProcessor::MeasurementPassResult& right,
+    const BrirMeasurementProcessor::ProcessingOptions& options)
+{
+    CorrectedPair pair;
+    pair.passes = BrirMeasurementProcessor::rebuildBinauralPair (left, right, options);
+    for (auto& pass : pair.passes)
+        applyLoadedMicCalibrationToPass (pass);
+    pair.result = BrirMeasurementProcessor::assembleMeasurement (&pair.passes[0], &pair.passes[1]);
+    pair.sanity = analyseMeasuredPair (pair.result);
+    return pair;
+}
+
+void MeasurementComponent::rebuildProcessedMeasurement()
+{
+    if (leftPass.available || rightPass.available) heldCorrectionState.reset();
+    if (leftPass.available && rightPass.available)
+    {
+        // A one-sided retake can move the shared time origin, so both sides are rebuilt.
+        auto pair = buildCorrectedPair (leftPass, rightPass, buildProcessingOptions());
+        leftPass = std::move (pair.passes[0]);
+        rightPass = std::move (pair.passes[1]);
+        assembledResult = std::move (pair.result);
+    }
+    else
+    {
+        for (auto* pass : { &leftPass, &rightPass })
+            if (pass->available)
+            {
+                *pass = BrirMeasurementProcessor::rebuildPassFinalStage (*pass, buildProcessingOptions());
+                applyLoadedMicCalibrationToPass (*pass);
+            }
+        assembledResult = {};
+    }
     rebuildBinauralResultSet();
     if (assembledResult.ready)
     {
@@ -3139,7 +3224,8 @@ void MeasurementComponent::rebuildBinauralResultSet()
                 path.validatedDirectPeakSample = juce::jlimit (
                     0,
                     (int) path.impulseSamples.size() - 1,
-                    pass.directPeakSample - pass.cropStartSample);
+                    pass.finalWindowCenterSamples[(size_t) capturedChannel]);
+            path.sweepRangeHz = pass.sweepRangeHz;
             if (const auto* existing = resultSet.findPath (path.key))
             {
                 path.impulseWindow = existing->impulseWindow;
@@ -3245,21 +3331,38 @@ bool MeasurementComponent::canExportMeasurementResult (measurement_ui::Measureme
         return format == measurement_ui::MeasurementExportFormat::measurementSet
             && omnidirectionalComponent != nullptr && omnidirectionalComponent->canExportSelectedPaths();
     if (format == measurement_ui::MeasurementExportFormat::brir4Channel && microphoneCorrectionNeedsReload) return false;
+    if (format == measurement_ui::MeasurementExportFormat::headTrackedBrirBundle
+        && ! (completedBundleCorrection == currentCorrection())) return false;
     const auto& paths = resultSet.pathsInDisplayOrder();
     const auto selectedCount = (int) std::count_if (paths.begin(), paths.end(), [] (const auto& path) { return path.selectedForExport; });
     return measurement_ui::MeasurementExportAvailability::evaluate (format, false,
         (int) paths.size(), selectedCount, assembledResult.ready, completedHeadTrackedBundle != nullptr).enabled;
 }
 
-void MeasurementComponent::exportMeasurementResult (measurement_ui::MeasurementExportFormat format)
+// Shows the outcome here and passes it on to the page that asked for the export.
+void MeasurementComponent::finishExport (bool succeeded, const juce::String& message, const juce::File& folder)
 {
+    if (message.isNotEmpty())
+        updateStatus (message);
+    if (const auto report = std::exchange (exportReport, {}))
+        report (succeeded, message, folder);
+}
+
+void MeasurementComponent::exportMeasurementResult (measurement_ui::MeasurementExportFormat format, ExportReport report)
+{
+    finishExport (false, {}); // A newer request replaces one whose dialog is still open.
     if (isOmnidirectionalMode())
     {
         if (format == measurement_ui::MeasurementExportFormat::measurementSet && omnidirectionalComponent != nullptr)
-            omnidirectionalComponent->exportSelectedPaths();
-        else updateStatus (juce::String::fromUTF8 ("무지향 측정은 선택한 응답을 WAV와 JSON 메타데이터로 내보냅니다. BRIR 내보내기는 양귀 측정에서 선택하세요."));
+            omnidirectionalComponent->exportSelectedPaths (std::move (report));
+        else
+        {
+            exportReport = std::move (report);
+            finishExport (false, juce::String::fromUTF8 ("무지향 측정은 선택한 응답을 WAV와 JSON 메타데이터로 내보냅니다. BRIR 내보내기는 양귀 측정에서 선택하세요."));
+        }
         return;
     }
+    exportReport = std::move (report);
     const auto& paths = resultSet.pathsInDisplayOrder();
     const auto selectedCount = (int) std::count_if (paths.begin(), paths.end(), [] (const auto& path) { return path.selectedForExport; });
     const auto availability = measurement_ui::MeasurementExportAvailability::evaluate (
@@ -3267,7 +3370,7 @@ void MeasurementComponent::exportMeasurementResult (measurement_ui::MeasurementE
         (int) paths.size(), selectedCount, assembledResult.ready, completedHeadTrackedBundle != nullptr);
     if (! availability.enabled)
     {
-        updateStatus (availability.message);
+        finishExport (false, availability.message);
         updateResultSelectionControls();
         return;
     }
@@ -3280,13 +3383,13 @@ void MeasurementComponent::exportSelectedMeasurementSet()
 {
     if (deviceConfigurationLocked || isMeasurementWorkActive())
     {
-        updateStatus (juce::String::fromUTF8 ("측정 중에는 경로를 내보낼 수 없습니다."));
+        finishExport (false, juce::String::fromUTF8 ("측정 중에는 경로를 내보낼 수 없습니다."));
         return;
     }
 
     if (! resultSet.hasSelectedPaths())
     {
-        updateStatus (juce::String::fromUTF8 ("내보낼 측정 경로를 하나 이상 선택하세요."));
+        finishExport (false, juce::String::fromUTF8 ("내보낼 측정 경로를 하나 이상 선택하세요."));
         return;
     }
 
@@ -3309,13 +3412,16 @@ void MeasurementComponent::exportSelectedMeasurementSet()
                                       return;
                                   const auto file = normaliseWavExportTarget (chooser.getResult());
                                   if (file == juce::File())
+                                  {
+                                      safeThis->finishExport (false, {});
                                       return;
+                                  }
                                   if (safeThis->deviceConfigurationLocked
                                       || safeThis->isMeasurementWorkActive()
                                       || safeThis->measurementCallbackGeneration != exportGeneration
                                       || safeThis->audioEngine.getMeasurementSessionGeneration() != exportSessionGeneration)
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 선택한 경로를 내보내지 않았습니다."));
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 선택한 경로를 내보내지 않았습니다."));
                                       return;
                                   }
 
@@ -3328,18 +3434,18 @@ bool MeasurementComponent::startSelectedMeasurementExport (
 {
     if (! snapshot || ! snapshot->hasSelectedPaths() || file == juce::File())
     {
-        updateStatus (juce::String::fromUTF8 ("저장할 측정 경로와 저장 위치를 먼저 선택하세요."));
+        finishExport (false, juce::String::fromUTF8 ("저장할 측정 경로와 저장 위치를 먼저 선택하세요."));
         return false;
     }
     if (deviceConfigurationLocked || isMeasurementWorkActive())
     {
-        updateStatus (juce::String::fromUTF8 ("다른 측정이나 저장이 진행 중이면 선택한 응답을 저장할 수 없습니다."));
+        finishExport (false, juce::String::fromUTF8 ("다른 측정이나 저장이 진행 중이면 선택한 응답을 저장할 수 없습니다."));
         return false;
     }
     const auto lease = std::make_shared<int> (0);
     if (! audioEngine.beginMeasurementWorkflow (lease.get()))
     {
-        updateStatus (juce::String::fromUTF8 ("다른 측정이 오디오를 사용 중입니다. 해당 측정을 완료하거나 취소한 뒤 저장하세요."));
+        finishExport (false, juce::String::fromUTF8 ("다른 측정이 오디오를 사용 중입니다. 해당 측정을 완료하거나 취소한 뒤 저장하세요."));
         return false;
     }
     selectedExportLease = lease;
@@ -3367,10 +3473,18 @@ bool MeasurementComponent::startSelectedMeasurementExport (
             safeThis->selectedExportLease.reset();
             safeThis->setDeviceConfigurationLocked (safeThis->isMeasurementWorkActive());
             safeThis->updateResultSelectionControls();
-            if (! current) return;
-            safeThis->updateStatus (result.succeeded
-                ? juce::String::fromUTF8 ("선택한 응답과 해당 JSON 메타데이터를 저장했습니다. 필터는 적용되지 않았습니다.")
-                : juce::String::fromUTF8 ("선택 항목 내보내기 실패: ") + result.error);
+            const auto message = result.succeeded
+                ? juce::String (juce::String::fromUTF8 ("선택한 응답과 해당 JSON 메타데이터를 저장했습니다. 필터는 적용되지 않았습니다."))
+                : juce::String::fromUTF8 ("선택 항목 내보내기 실패: ") + result.error;
+            const auto folder = result.succeeded ? result.target.getParentDirectory() : juce::File();
+            if (! current)
+            {
+                // The status line belongs to newer work. The file outcome is still true.
+                if (const auto report = std::exchange (safeThis->exportReport, {}))
+                    report (result.succeeded, message, folder);
+                return;
+            }
+            safeThis->finishExport (result.succeeded, message, folder);
             safeThis->appendLog (result.succeeded ? "Selected measurement set saved: " + result.target.getFullPathName()
                                                  : "Selected export failed: " + result.error);
         }), true);
@@ -3406,6 +3520,7 @@ void MeasurementComponent::applyLoadedMicCalibrationToPass (BrirMeasurementProce
         pass.finalDiagnostics[(size_t) channel].peakAbs = peakAbsOf (pass.finalResponses[(size_t) channel]);
         pass.finalDiagnostics[(size_t) channel].rmsLinear = rmsOf (pass.finalResponses[(size_t) channel]);
         pass.anyFinalNearZero = pass.anyFinalNearZero || pass.finalDiagnostics[(size_t) channel].isNearZero();
+        pass.finalWindowCenterSamples[(size_t) channel] += loadedMicCalibrationCompensation.sampleShift[(size_t) channel];
     }
 }
 
@@ -3573,6 +3688,8 @@ void MeasurementComponent::logPassDiagnostics (const BrirMeasurementProcessor::M
 
     for (int warningIndex = 0; warningIndex < pass.warnings.size(); ++warningIndex)
         appendLog ("Warning: " + passName + " pass " + pass.warnings[warningIndex]);
+    for (const auto& note : pass.notes)
+        appendLog ("Info: " + passName + " pass " + note);
 }
 
 void MeasurementComponent::logFinalDiagnostics (const BrirMeasurementProcessor::MeasurementProcessingResult& result)
@@ -3612,11 +3729,7 @@ void MeasurementComponent::updateSanityReport (const BrirMeasurementProcessor::M
     if (! result.ready)
         return;
 
-    BrirSanityOptions options;
-    options.expectedSamples = buildProcessingOptions().outputLength;
-    options.expectedSampleRate = result.sampleRate;
-    options.expectedDirectPeakSample = buildProcessingOptions().preRollSamples;
-    latestSanityReport = analyseBrirSanity (result.finalChannels, result.sampleRate, options);
+    latestSanityReport = analyseMeasuredPair (result);
     latestSanitySummary = latestSanityReport.oneLineSummary();
     appendLog (latestSanityReport.toLogString());
 }
@@ -3821,14 +3934,14 @@ void MeasurementComponent::openImpulseWindowSettings()
     const auto dialogSessionGeneration = audioEngine.getMeasurementSessionGeneration();
     const auto directPeak = selectedPath->validatedDirectPeakSample;
     const auto irStart = measurements::findRewStyleIrStart (
-        selectedPath->impulseSamples, directPeak);
+        selectedPath->impulseSamples, directPeak, selectedPath->sampleRate);
     captureInlineEditorContext();
     const auto editorRevision = inlineEditorRevision;
     auto content = std::make_unique<measurement_ui::ImpulseWindowSettingsComponent> (
         selectedPath->impulseWindow,
         selectedPath->sampleRate,
         (int) selectedPath->impulseSamples.size(),
-        irStart.sample,
+        irStart.reliable ? irStart.sample : -1,
         directPeak,
         [safeThis = juce::Component::SafePointer<MeasurementComponent> (this),
          key,
@@ -3879,6 +3992,7 @@ void MeasurementComponent::updateItdGuide (const std::array<std::vector<float>, 
         const auto processingOptions = buildProcessingOptions();
         options.expectedDirectPeakSample = processingOptions.preRollSamples;
         options.directPeakSearchRadiusSamples = 256;
+        options.speakerDirectSamples = assembledResult.directPeakSamples;
     }
 
     const auto info = analyseBrirItd (previewChannels, sampleRate, options);
@@ -3898,7 +4012,7 @@ void MeasurementComponent::updateItdGuide (const std::array<std::vector<float>, 
         guide = juce::String::fromUTF8 ("시간 정렬이 비슷합니다");
     else
     {
-        const auto turnText = info.deltaUs > 0.0 ? juce::String::fromUTF8 ("머리를 오른쪽으로 조금 돌려 보세요") : juce::String::fromUTF8 ("머리를 왼쪽으로 조금 돌려 보세요");
+        const auto turnText = info.deltaUs > 0.0 ? juce::String::fromUTF8 ("머리를 왼쪽으로 조금 돌려 보세요") : juce::String::fromUTF8 ("머리를 오른쪽으로 조금 돌려 보세요");
         guide = turnText + juce::String (" (~") + juce::String (roughDegrees, 1) + juce::String::fromUTF8 (" 도, 추정값; 차이가 커지면 반대로 돌리세요)");
     }
 
@@ -3909,6 +4023,8 @@ void MeasurementComponent::updateItdGuide (const std::array<std::vector<float>, 
                             + " | Cross peak " + juce::String (info.leftCrossPeakRelativeDb, 1)
                             + "/" + juce::String (info.rightCrossPeakRelativeDb, 1) + " dB"
                             + "\n" + guide;
+    if (assembledResult.ready && ! assembledResult.speakerArrivalDifferenceMeasured)
+        arrivalPreviewSummary << juce::String::fromUTF8 ("\n스피커 간 도착 시간 차이는 측정하지 못했습니다.");
     refreshPreviewInformationText();
 }
 
@@ -4080,7 +4196,7 @@ void MeasurementComponent::updateInputDiagnostics (bool forceDetails)
              ? "processor final output" : audioEngine.getMeasurementSignalRoute() == MeasurementSignalRoute::processorInput
              ? "processor input" : "device output")
          << "\nProgram source: " << (processorIntegrated && d.callbackCount > 0
-             ? (d.programLoopback ? "WASAPI system loopback" : "physical input") : "not observed / standalone")
+             ? (d.programLoopback ? ui::platformText ("WASAPI system loopback", "Core Audio system tap").toRawUTF8() : "physical input") : "not observed / standalone")
          << "\nCapture completion: " << audioEngine.getInputDiagnosticCompletionText()
          << "\nLast structured analysis outcome: " << (analysisFailure.isEmpty() ? "no retained analysis failure" : analysisFailure);
     for (int i = 0; i < requiredChannels; ++i)
@@ -4107,7 +4223,8 @@ void MeasurementComponent::updateInputDiagnostics (bool forceDetails)
         text << "\n\nProcessor audio state:\n" << measurementDevicePanel->getDebugReport();
     const auto recentLog = terminalLines.joinIntoString ("\n");
     text << "\nRecent page log:\n" << recentLog.substring (juce::jmax (0, recentLog.length() - 4000))
-         << "\nWindows microphone permission and exclusive-device ownership are unverified possibilities, not confirmed causes."
+         << ui::platformText ("\nWindows microphone permission and exclusive-device ownership are unverified possibilities, not confirmed causes.",
+                              "\nmacOS microphone permission is an unverified possibility, not a confirmed cause.")
          << "\nThese raw levels precede program/loopback replacement. Audible sweep playback alone does not verify microphone capture.";
     // Preserve selection/scroll while the user inspects details; explicit Copy refreshes.
     if (forceDetails || ! inputDiagnosticDetails.hasKeyboardFocus (true))
@@ -4217,18 +4334,18 @@ void MeasurementComponent::exportMeasurement()
 {
     if (microphoneCorrectionNeedsReload)
     {
-        updateStatus (juce::String::fromUTF8 ("마이크 역할 변경으로 전체 BRIR 내보내기를 보류했습니다. L/R 보정을 다시 불러오거나 측정하거나 명시적으로 지운 뒤 내보내세요. 기존 응답은 유지됩니다."));
+        finishExport (false, juce::String::fromUTF8 ("마이크 역할 변경으로 전체 BRIR 내보내기를 보류했습니다. L/R 보정을 다시 불러오거나 측정하거나 명시적으로 지운 뒤 내보내세요. 기존 응답은 유지됩니다."));
         return;
     }
     if (deviceConfigurationLocked || isMeasurementWorkActive())
     {
-        updateStatus (juce::String::fromUTF8 ("측정 중에는 BRIR을 내보낼 수 없습니다."));
+        finishExport (false, juce::String::fromUTF8 ("측정 중에는 BRIR을 내보낼 수 없습니다."));
         return;
     }
 
     if (! leftPass.available || ! rightPass.available)
     {
-        updateStatus (juce::String::fromUTF8 ("아직 내보낼 BRIR이 없습니다."));
+        finishExport (false, juce::String::fromUTF8 ("아직 내보낼 BRIR이 없습니다."));
         appendLog ("Export skipped: there is no BRIR to export.");
         return;
     }
@@ -4236,33 +4353,24 @@ void MeasurementComponent::exportMeasurement()
     auto rawOptions = buildProcessingOptions();
     rawOptions.fdwEnabled = false;
 
-    auto exportLeftPass = BrirMeasurementProcessor::rebuildPassFinalStage (leftPass, rawOptions);
-    auto exportRightPass = BrirMeasurementProcessor::rebuildPassFinalStage (rightPass, rawOptions);
-    applyLoadedMicCalibrationToPass (exportLeftPass);
-    applyLoadedMicCalibrationToPass (exportRightPass);
-    const auto exportResult = BrirMeasurementProcessor::assembleMeasurement (&exportLeftPass, &exportRightPass);
+    const auto exportPair = buildCorrectedPair (leftPass, rightPass, rawOptions);
+    const auto& exportResult = exportPair.result;
 
     if (! exportResult.ready)
     {
-        updateStatus (juce::String::fromUTF8 ("내보낼 원본 BRIR을 구성하지 못했습니다."));
+        finishExport (false, juce::String::fromUTF8 ("내보낼 원본 BRIR을 구성하지 못했습니다."));
         appendLog ("Export skipped: raw cropped BRIR assembly failed.");
         return;
     }
 
-    BrirSanityOptions sanityOptions;
-    sanityOptions.expectedSamples = rawOptions.outputLength;
-    sanityOptions.expectedSampleRate = exportResult.sampleRate;
-    sanityOptions.expectedDirectPeakSample = rawOptions.preRollSamples;
-    const auto exportSanity = analyseBrirSanity (exportResult.finalChannels, exportResult.sampleRate, sanityOptions);
-    appendLog ("Export preflight " + exportSanity.toLogString());
-    if (exportSanity.severity == BrirSanitySeverity::failure)
-        updateStatus (juce::String::fromUTF8 ("사전 검사에서 BRIR 신뢰도 문제가 발견됐습니다. 검토용 내보내기는 가능합니다."));
-    else if (exportSanity.severity == BrirSanitySeverity::warning)
-        updateStatus (juce::String::fromUTF8 ("사전 검사 경고가 있습니다. 내보낼 수 있지만 프로세서 캐시로 전달하지 않습니다."));
-    const auto passWarningsClean = exportLeftPass.warnings.isEmpty() && exportRightPass.warnings.isEmpty();
-    if (! passWarningsClean)
-        appendLog ("Shared BRIR cache handoff will be skipped because one or more capture passes reported direct-peak warnings.");
-    const auto mirrorToProcessorCache = shouldMirrorMeasurementToProcessorCache (exportSanity) && passWarningsClean;
+    appendLog ("Export preflight " + exportPair.sanity.toLogString());
+    const auto handoffIssue = exportPair.handoffIssue();
+    const auto mirrorToProcessorCache = handoffIssue.isEmpty();
+    if (! mirrorToProcessorCache)
+    {
+        updateStatus (juce::String::fromUTF8 ("검토용으로 내보낼 수 있지만 XTC로 자동 전달하지 않습니다.\n") + handoffIssue);
+        appendLog ("Shared BRIR cache handoff will be skipped: " + handoffIssue);
+    }
 
     auto exportMeasurementData = BrirData::createFromChannels ("Recorded BRIR",
                                                                       exportResult.sampleRate,
@@ -4278,6 +4386,7 @@ void MeasurementComponent::exportMeasurement()
                               [safeThis = juce::Component::SafePointer<MeasurementComponent> (this),
                                exportMeasurementData,
                                mirrorToProcessorCache,
+                               handoffIssue,
                                exportGeneration,
                                exportSessionGeneration] (const juce::FileChooser& chooser)
                               {
@@ -4285,13 +4394,16 @@ void MeasurementComponent::exportMeasurement()
                                       return;
                                   auto file = normaliseWavExportTarget (chooser.getResult());
                                   if (file == juce::File())
+                                  {
+                                      safeThis->finishExport (false, {});
                                       return;
+                                  }
                                   if (safeThis->deviceConfigurationLocked
                                       || safeThis->isMeasurementWorkActive()
                                       || safeThis->measurementCallbackGeneration != exportGeneration
                                       || safeThis->audioEngine.getMeasurementSessionGeneration() != exportSessionGeneration)
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 BRIR을 내보내지 않았습니다."));
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 BRIR을 내보내지 않았습니다."));
                                       safeThis->appendLog ("BRIR export selection ignored after measurement state changed.");
                                       return;
                                   }
@@ -4301,7 +4413,7 @@ void MeasurementComponent::exportMeasurement()
                                   const auto selectedProcessorCacheFile = isSameFilePath (cacheFile, file);
                                   if (! mirrorToProcessorCache && selectedProcessorCacheFile)
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("내보내기 차단: 신뢰도 문제가 있는 BRIR은 프로세서 캐시를 덮어쓸 수 없습니다."));
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("내보내기 차단: 신뢰도 문제가 있는 BRIR은 프로세서 캐시를 덮어쓸 수 없습니다."));
                                       safeThis->appendLog ("Export blocked because the selected file is the SPARC DSP processor BRIR cache and preflight did not return a clean sanity result. Choose a normal BRIR file path to save it for inspection.");
                                       return;
                                   }
@@ -4319,18 +4431,17 @@ void MeasurementComponent::exportMeasurement()
                                           safeThis->writeProcessorRuntimeSnapshotSidecar (cacheFile);
 
                                       if (mirrorToProcessorCache && cacheMirrored)
-                                          safeThis->updateStatus (juce::String::fromUTF8 ("BRIR을 저장했습니다. XTC에서 불러올 수 있습니다.\n") +
-                                                                  juce::String::fromUTF8 ("공간 처리에서 소스, 설계, 설치 상태를 확인하세요."));
+                                          safeThis->finishExport (true, juce::String::fromUTF8 ("BRIR을 저장했습니다. XTC에서 불러올 수 있습니다.\n") +
+                                                                  juce::String::fromUTF8 ("공간 처리에서 소스, 설계, 설치 상태를 확인하세요."), file.getParentDirectory());
                                       else if (mirrorToProcessorCache)
                                       {
-                                          safeThis->updateStatus (
+                                          safeThis->finishExport (true,
                                               juce::String::fromUTF8 ("BRIR을 저장했지만 XTC 캐시 갱신에 실패했습니다.\n") +
-                                              juce::String::fromUTF8 ("공간 처리에서 저장한 WAV를 불러와 품질을 확인하세요."));
+                                              juce::String::fromUTF8 ("공간 처리에서 저장한 WAV를 불러와 품질을 확인하세요."), file.getParentDirectory());
                                           safeThis->statusLabel.setTooltip (safeThis->statusLabel.getText() + "\n" + cacheError);
                                       }
                                       else
-                                          safeThis->updateStatus (juce::String::fromUTF8 ("검토용 BRIR을 저장했습니다. 사전 검사 경고로 XTC 캐시 전달을 건너뛰었습니다.\n") +
-                                                                  juce::String::fromUTF8 ("설계 소스로 사용하기 전에 측정 품질을 확인하세요."));
+                                          safeThis->finishExport (true, juce::String::fromUTF8 ("검토용 BRIR을 저장했습니다. XTC로 자동 전달하지 않았습니다.\n") + handoffIssue, file.getParentDirectory());
                                       safeThis->appendLog ("Export completed. Wrote raw cropped BRIR without capture-side FDW"
                                                  + juce::String (safeThis->loadedMicCalibration != nullptr && safeThis->applyMicCalibrationToggle.getToggleState()
                                                                      ? ", with loaded binaural L/R correction applied."
@@ -4344,7 +4455,7 @@ void MeasurementComponent::exportMeasurement()
                                   }
                                   else
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("내보내기 실패: ") + error);
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("내보내기 실패: ") + error);
                                       safeThis->appendLog ("Export failed: " + error);
                                   }
                               });
@@ -4354,32 +4465,30 @@ void MeasurementComponent::exportHeadTrackedBrirBundle()
 {
     if (completedHeadTrackedBundle == nullptr || deviceConfigurationLocked || isMeasurementWorkActive())
     {
-        updateStatus (juce::String::fromUTF8 ("머리 추적 BRIR 번들을 내보내기 전에 안내에 따라 9개 위치를 모두 측정하세요."));
+        finishExport (false, juce::String::fromUTF8 ("머리 추적 BRIR 번들을 내보내기 전에 안내에 따라 9개 위치를 모두 측정하세요."));
+        return;
+    }
+
+    if (! (completedBundleCorrection == currentCorrection()))
+    {
+        finishExport (false, juce::String::fromUTF8 ("번들을 측정한 뒤 마이크 보정이 바뀌었습니다. 측정할 때의 보정으로 되돌리거나 9개 위치를 다시 측정하세요."));
         return;
     }
 
     const auto bundleToExport = completedHeadTrackedBundle;
-    auto handoffAllowed = true;
+    // Each position was checked with its own arrival times when it was measured.
+    auto handoffAllowed = completedBundleIssue.isEmpty();
     for (const auto& anchor : bundleToExport->anchors)
     {
         if (anchor.brir == nullptr)
         {
             handoffAllowed = false;
             appendLog ("Head Tracking BRIR Bundle export preflight " + anchor.id + ": missing BRIR asset.");
-            continue;
         }
-
-        BrirSanityOptions sanityOptions;
-        sanityOptions.expectedSamples = bundleToExport->numSamples;
-        sanityOptions.expectedSampleRate = bundleToExport->sampleRate;
-        sanityOptions.expectedDirectPeakSample = buildProcessingOptions().preRollSamples;
-        const auto report = analyseBrirSanity (*anchor.brir, sanityOptions);
-        appendLog ("Head Tracking BRIR Bundle export preflight " + anchor.id + " " + report.toLogString());
-        handoffAllowed = handoffAllowed && shouldMirrorMeasurementToProcessorCache (report);
     }
     if (! handoffAllowed)
     {
-        updateStatus (juce::String::fromUTF8 ("머리 추적 BRIR 번들의 위치 검사 경고가 있습니다. 검토용으로 내보낼 수 있지만 공간 처리로 자동 전달하지 않습니다."));
+        updateStatus (juce::String::fromUTF8 ("검토용으로 내보낼 수 있지만 공간 처리로 자동 전달하지 않습니다.\n") + completedBundleIssue);
         appendLog ("Head Tracking BRIR Bundle automatic handoff disabled: all nine BRIR assets must have a clean sanity result.");
     }
 
@@ -4401,13 +4510,16 @@ void MeasurementComponent::exportHeadTrackedBrirBundle()
                                       return;
                                   const auto target = normaliseHeadTrackedBrirExportTarget (chooser.getResult());
                                   if (target == juce::File())
+                                  {
+                                      safeThis->finishExport (false, {});
                                       return;
+                                  }
                                   if (safeThis->deviceConfigurationLocked
                                       || safeThis->isMeasurementWorkActive()
                                       || safeThis->measurementCallbackGeneration != exportGeneration
                                       || safeThis->audioEngine.getMeasurementSessionGeneration() != exportSessionGeneration)
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 머리 추적 BRIR 번들을 내보내지 않았습니다."));
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 머리 추적 BRIR 번들을 내보내지 않았습니다."));
                                       safeThis->appendLog ("Head Tracking BRIR Bundle export selection ignored after measurement state changed.");
                                       return;
                                   }
@@ -4415,14 +4527,14 @@ void MeasurementComponent::exportHeadTrackedBrirBundle()
                                   const auto cacheFile = safeThis->appStateStore.getHeadTrackedBrirCacheFile();
                                   if (! handoffAllowed && isSameFilePath (target, cacheFile))
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("내보내기 차단: 경고가 있는 머리 추적 BRIR 번들은 공간 처리 자동 캐시를 덮어쓸 수 없습니다."));
+                                      safeThis->finishExport (false, juce::String::fromUTF8 ("내보내기 차단: 경고가 있는 머리 추적 BRIR 번들은 공간 처리 자동 캐시를 덮어쓸 수 없습니다."));
                                       safeThis->appendLog ("Head Tracking BRIR Bundle export blocked because the selected file is the automatic cache and nine-position preflight was not clean.");
                                       return;
                                   }
                                   juce::String workflowError;
                                   if (! safeThis->acquireMeasurementWorkflow (workflowError))
                                   {
-                                      safeThis->updateStatus (
+                                      safeThis->finishExport (false,
                                           juce::String::fromUTF8 ("머리 추적 BRIR 번들 내보내기를 시작하지 못했습니다: ")
                                           + workflowError);
                                       safeThis->appendLog (
@@ -4698,10 +4810,42 @@ bool MeasurementComponent::canApplyLoadedMicCalibration() const noexcept
         && loadedMicCalibrationCompensation.valid;
 }
 
+// A disabled JUCE button keeps its old tick, so enable it for the change.
+void MeasurementComponent::setMicCalibrationToggle (bool on)
+{
+    applyMicCalibrationToggle.setEnabled (true);
+    applyMicCalibrationToggle.setToggleState (on, juce::dontSendNotification);
+    applyMicCalibrationToggle.setEnabled (canApplyLoadedMicCalibration());
+}
+
+void MeasurementComponent::useMicCalibration (std::shared_ptr<MicCalibrationData> data, MicCalibrationCompensation compensation)
+{
+    loadedMicCalibration = std::move (data);
+    loadedMicCalibrationCompensation = std::move (compensation);
+    microphoneCorrectionNeedsReload = false;
+    if (! audioEngine.measurementInputMask().isZero())
+    {
+        correctionInputs = selectedBinauralInputChannels();
+        correctionInputDevice = measurement_ui::measurementInputDevice (audioEngine);
+    }
+    setMicCalibrationToggle (true);
+    appendLog (describeMicCalibrationCompensation (loadedMicCalibrationCompensation));
+    rebuildProcessedMeasurement();
+    updateSummary();
+    updatePreview();
+}
+
+MeasurementComponent::AppliedCorrection MeasurementComponent::currentCorrection() const
+{
+    if (! applyMicCalibrationToggle.getToggleState() || ! loadedMicCalibrationCompensation.valid)
+        return {};
+    return { loadedMicCalibrationCompensation.gainLinear, loadedMicCalibrationCompensation.sampleShift };
+}
+
 void MeasurementComponent::refreshMicCalibrationApplyToggle()
 {
     if (loadedMicCalibration == nullptr || ! loadedMicCalibrationCompensation.valid)
-        applyMicCalibrationToggle.setToggleState (false, juce::dontSendNotification);
+        setMicCalibrationToggle (false);
 
     applyMicCalibrationToggle.setEnabled (canApplyLoadedMicCalibration());
 }
@@ -4710,8 +4854,7 @@ void MeasurementComponent::applyMicCalibrationToggleChanged()
 {
     if (! canApplyLoadedMicCalibration())
     {
-        applyMicCalibrationToggle.setToggleState (false, juce::dontSendNotification);
-        refreshMicCalibrationApplyToggle();
+        setMicCalibrationToggle (false);
         updateStatus (loadedMicCalibration != nullptr && loadedMicCalibrationCompensation.valid
                           ? juce::String::fromUTF8 ("측정 중에는 양 귀 마이크 L/R 보정을 바꿀 수 없습니다.")
                           : juce::String::fromUTF8 ("사용하기 전에 유효한 양 귀 마이크 L/R 보정을 불러오세요."));
@@ -4816,19 +4959,18 @@ void MeasurementComponent::loadMicCalibration()
                                       return;
                                   }
 
-                                  safeThis->loadedMicCalibration = std::move (result.data);
-                                  safeThis->loadedMicCalibrationCompensation = deriveMicCalibrationCompensation (*safeThis->loadedMicCalibration);
-                                  safeThis->microphoneCorrectionNeedsReload = false;
-                                  const auto correctionUsable = safeThis->loadedMicCalibrationCompensation.valid;
-                                  safeThis->applyMicCalibrationToggle.setToggleState (correctionUsable, juce::dontSendNotification);
-                                  safeThis->refreshMicCalibrationApplyToggle();
+                                  auto compensation = deriveMicCalibrationCompensation (*result.data);
+                                  if (! compensation.valid)
+                                  {
+                                      safeThis->updateStatus (juce::String::fromUTF8 ("양 귀 마이크 L/R 보정 불러오기 실패: ") + compensation.error
+                                                              + (safeThis->loadedMicCalibration != nullptr
+                                                                     ? juce::String::fromUTF8 (" 이전 보정을 유지합니다.") : juce::String()));
+                                      safeThis->appendLog ("Binaural L/R correction load rejected: " + compensation.error);
+                                      return;
+                                  }
                                   safeThis->appendLog ("Binaural L/R correction loaded: " + file.getFullPathName());
-                                  safeThis->appendLog (describeMicCalibrationCompensation (safeThis->loadedMicCalibrationCompensation));
-                                  safeThis->rebuildProcessedMeasurement();
-                                  safeThis->updateSummary();
-                                  safeThis->updatePreview();
-                                  safeThis->updateStatus (correctionUsable ? juce::String::fromUTF8 ("양 귀 마이크 L/R 보정을 불러오고 켰습니다.")
-                                                                           : juce::String::fromUTF8 ("양 귀 마이크 L/R 보정을 불러왔지만 사용할 수 없어 켜지 않았습니다."));
+                                  safeThis->useMicCalibration (std::move (result.data), std::move (compensation));
+                                  safeThis->updateStatus (juce::String::fromUTF8 ("양 귀 마이크 L/R 보정을 불러오고 켰습니다."));
                               });
 }
 
@@ -4842,7 +4984,6 @@ void MeasurementComponent::clearMicCalibration()
     }
 
     loadedMicCalibration.reset();
-    applyMicCalibrationToggle.setToggleState (false, juce::dontSendNotification);
     loadedMicCalibrationCompensation = {};
     microphoneCorrectionNeedsReload = false;
     refreshMicCalibrationApplyToggle();
@@ -4888,6 +5029,13 @@ bool MeasurementComponent::ensureMeasurementReady (bool requireStereo, bool requ
         return false;
     }
 
+    if (const auto ears = selectedBinauralInputChannels(); requireStereo && (ears[0] < 0 || ears[1] < 0))
+    {
+        error = measurementInputSelector != nullptr ? measurementInputSelector->getMissingInputs() : juce::String();
+        if (error.isEmpty()) error = juce::String::fromUTF8 ("좌우 귀 마이크에 서로 다른 입력을 선택하세요.");
+        return false;
+    }
+
     if (! processorIntegrated && requireStereo && (! activeOutputs[0] || ! activeOutputs[1]))
     {
         error = juce::String::fromUTF8 ("측정하려면 출력 채널 1과 2를 모두 켜야 합니다.");
@@ -4927,8 +5075,7 @@ std::array<int, 2> MeasurementComponent::selectedBinauralInputChannels() const
     std::array<int, 2> result { -1, -1 };
     if (auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice())
     {
-        const auto active = measurementInputSelector != nullptr
-            ? measurementInputSelector->getSelectedMicrophones() : audioEngine.measurementInputMask();
+        const auto active = audioEngine.measurementInputMask();
         auto destination = 0;
         for (auto channel = active.findNextSetBit (0);
              channel >= 0 && destination < 2;
@@ -5094,7 +5241,7 @@ void MeasurementComponent::timerCallback()
     {
         juce::String poseError;
         if (! validateHeadTrackedAnchorPose (
-                capturingAnchorIndex, "during anchor capture", poseError))
+                capturingAnchorIndex, juce::String::fromUTF8 ("위치 측정 중"), poseError))
         {
             abortHeadTrackedCaptureForPoseGuard (poseError);
             return;
@@ -5130,6 +5277,8 @@ void MeasurementComponent::changeListenerCallback (juce::ChangeBroadcaster* sour
         appStateStore.saveAudioDeviceStateXml (audioEngine.serialiseDeviceState());
         if (measurementInputSelector != nullptr)
             measurementInputSelector->refresh();
+        handleBinauralInputSelectionChanged();
+        updatePlayedLevel();
         applyTheme();
         updateSummary();
         appendLog ("Audio device settings changed.");
@@ -5166,7 +5315,10 @@ void MeasurementComponent::updateMeasurementMode()
     titleLabel.setText (omni ? juce::String::fromUTF8("무지향 측정") : juce::String::fromUTF8("양 귀 측정"),
                         juce::dontSendNotification);
     if (measurementInputSelector != nullptr)
+    {
         measurementInputSelector->setRequiredChannelCount (omni ? 1 : 2);
+        measurementInputSelector->refresh();
+    }
     if (omnidirectionalComponent != nullptr)
     {
         omnidirectionalComponent->setVisible (omni);
