@@ -518,7 +518,7 @@ void SharedTrackingSettingsComponent::refreshAxisControls()
     calibrationInstructionsLabel.setText (usesEstimatedWebcamPosition()
         ? (personalTrackingMode
             ? juce::String::fromUTF8("청취 중앙에서 정면을 향한 뒤 중앙 기준을 설정하세요. 추정 XYZ는 표시용이며 개인 필터는 녹음된 측정 기준점으로 계속 선택합니다.")
-            : juce::String::fromUTF8("청취 중앙에서 정면을 향한 뒤 중앙 기준을 설정하세요. 웹캠 환산값은 위의 청취자 치수를 사용합니다. 선택한 움직임 축만 공통 필터를 바꿉니다."))
+            : juce::String::fromUTF8("카메라를 얼굴 정면에 두세요. 청취 중앙에서 정면을 향한 뒤 중앙 기준을 설정하세요. 웹캠 환산값은 위의 청취자 치수를 사용합니다. 선택한 움직임 축만 공통 필터를 바꿉니다."))
         : measuredMove
         ? juce::String::fromUTF8("중앙에서 정면을 향해 기준을 설정하세요. 몸을 돌리지 않고 실제 오른쪽으로 실측 거리만큼 이동한 뒤 거리 보정을 누르세요. 이후 중앙으로 돌아오세요.")
         : juce::String::fromUTF8("청취 중앙에서 정면을 향해 기준을 설정하세요. 오른쪽으로 돌리면 모델 yaw가 양수여야 합니다. 필요하면 위의 트래커 yaw 방향을 바꾸세요. yaw만 공통 필터를 바꿉니다."),

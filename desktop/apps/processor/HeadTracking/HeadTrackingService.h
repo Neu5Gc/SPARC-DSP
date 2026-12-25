@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -30,6 +31,16 @@ enum class ManagedWebcamSelectionPolicy
     // One current UI choice: re-enumerate and require both index and name.
     explicitIndexAndName
 };
+
+/** The input this system can use. The bundled webcam tracker is a Windows program. */
+[[nodiscard]] constexpr HeadTrackingInputSource platformHeadTrackingInputSource() noexcept
+{
+#if JUCE_WINDOWS
+    return HeadTrackingInputSource::managedWebcam;
+#else
+    return HeadTrackingInputSource::openTrackUdp;
+#endif
+}
 
 [[nodiscard]] juce::String headTrackingInputSourceToStableId (HeadTrackingInputSource);
 [[nodiscard]] std::optional<HeadTrackingInputSource> headTrackingInputSourceFromStableId (
@@ -174,6 +185,14 @@ public:
         across the independent startup and Preferences worker pools. */
     [[nodiscard]] HeadTrackingConfigRequestToken reserveConfigRequest() noexcept;
 
+    /** Shows a queued start-up configuration in snapshot() until a request has
+        finished, so the saved input does not look switched off meanwhile. */
+    void announceStartup (HeadTrackingConfig queued)
+    {
+        const juce::ScopedLock lock (stateLock);
+        announcedStartup = std::move (queued);
+    }
+
     /** Worker-only lifecycle operation. Rejects superseded tokens after taking
         the lifecycle lock and captures resolvedConfig before releasing it. */
     [[nodiscard]] HeadTrackingConfigApplyResult applyConfigRequest (
@@ -240,5 +259,15 @@ private:
     std::uint64_t committedUdpSessionGeneration = 0;
     std::unique_ptr<ManagedOpenSeeFaceSource> managedWebcamSource;
     juce::String lastConfigurationError;
+    std::optional<HeadTrackingConfig> announcedStartup;
+
+    // Tests replace these to run without a camera or the Windows helper.
+    struct WebcamBackend
+    {
+        std::function<HeadTrackingCameraListResult (const juce::String&)> listCameras;
+        std::function<std::unique_ptr<ManagedOpenSeeFaceProcess>()> createHelper;
+        int startupTimeoutMs = 10000;
+    } webcamBackend;
+    [[nodiscard]] std::unique_ptr<ManagedOpenSeeFaceSource> createWebcamSource() const;
 };
 } // namespace xtc::head_tracking

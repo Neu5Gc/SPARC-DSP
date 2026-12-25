@@ -3,8 +3,10 @@
 #include "JuceIncludes.h"
 #include "UiTheme.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadBrirBuilder.h"
+#include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
 
 #include <functional>
+#include <memory>
 
 namespace xtc
 {
@@ -23,6 +25,7 @@ private:
     void refreshTimingLabels();
 
     shared_dummy_head::Settings currentSettings;
+    std::shared_ptr<const shared_dummy_head::SofaSource> timingSource; // Read once per open editor.
     ChangedCallback changedCallback;
     bool suppressCallbacks = false;
     bool contralateralFollowsIpsilateral = true;

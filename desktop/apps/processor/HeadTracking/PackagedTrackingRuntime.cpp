@@ -111,8 +111,8 @@ struct Internet
     ~Internet() { if (handle) WinHttpCloseHandle (handle); }
 };
 
-bool fetchReleaseAsset (const String& name, const File& target, juce::int64 limit,
-                        const Stop& stop, const Progress& progress)
+static bool fetchReleaseAsset (const String& name, const File& target, juce::int64 limit,
+                               const Stop& stop, const Progress& progress)
 {
     const auto path = "/emilianavt/OpenSeeFace/releases/download/v1.20.4/" + name;
     Internet session { WinHttpOpen (L"SPARC-DSP/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -150,16 +150,19 @@ bool fetchReleaseAsset (const String& name, const File& target, juce::int64 limi
     out.flush();
     return !stop() && out.getStatus().wasOk() && total == limit;
 }
-#else
-bool fetchReleaseAsset (const String&, const File&, juce::int64, const Stop&, const Progress&)
-{
-    return false;
-}
 #endif
 
 juce::Result install (const File& dest, const Stop& stop, const Progress& progress, const Fetch& fetch)
 {
     using R = juce::Result;
+    if (!fetch)
+    {
+#if JUCE_WINDOWS
+        return install (dest, stop, progress, fetchReleaseAsset);
+#else
+        return R::fail (String::fromUTF8 ("이 웹캠 트래커는 Windows에서만 동작합니다. 머리 추적 입력 설정에서 OpenTrack 입력을 사용하세요."));
+#endif
+    }
     const auto cancelled = R::fail (String::fromUTF8 ("설치 취소됨"));
     const auto disk = R::fail (String::fromUTF8 ("트래커 저장 실패. 디스크 공간과 폴더 권한을 확인하세요."));
     const auto corrupt = R::fail (String::fromUTF8 ("트래커 파일 검증 실패. 설치하지 않았습니다."));

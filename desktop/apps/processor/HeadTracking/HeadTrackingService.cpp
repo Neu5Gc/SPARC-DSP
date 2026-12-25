@@ -50,9 +50,11 @@ bool sameManagedWebcamRuntimeConfig (const ManagedWebcamConfig& first,
         && first.quality == second.quality;
 }
 
-ManagedOpenSeeFaceSourceConfig makeManagedSourceConfig (const ManagedWebcamConfig& config)
+ManagedOpenSeeFaceSourceConfig makeManagedSourceConfig (const ManagedWebcamConfig& config,
+                                                       int startupTimeoutMs)
 {
     ManagedOpenSeeFaceSourceConfig result;
+    result.readinessTimeoutMs = startupTimeoutMs;
     if (config.helperExecutableOverride.trim().isNotEmpty())
     {
         result.executable = juce::File (config.helperExecutableOverride.trim());
@@ -257,7 +259,11 @@ HeadTrackingConfigApplyResult HeadTrackingService::applyConfigRequestImpl (
     const juce::ScopedLock lifecycleGuard (lifecycleLock);
     // Capture the current config only after any earlier committed lifecycle job.
     if (forceRestart)
-        desired = config();
+    {
+        const juce::ScopedLock lock (stateLock);
+        // A restart that overtakes start-up still means the saved input.
+        desired = announcedStartup.value_or (currentConfig);
+    }
     HeadTrackingConfigApplyResult result;
     bool requestWasSuperseded = false;
     if (request == 0
@@ -274,6 +280,13 @@ HeadTrackingConfigApplyResult HeadTrackingService::applyConfigRequestImpl (
     else if (requestWasSuperseded)
     {
         result.status = HeadTrackingConfigApplyStatus::superseded;
+    }
+
+    // A superseded request leaves the announcement to the newer one.
+    if (result.status != HeadTrackingConfigApplyStatus::superseded)
+    {
+        const juce::ScopedLock lock (stateLock);
+        announcedStartup.reset();
     }
 
     // The caller must persist the result of its own operation, not a later
@@ -314,18 +327,49 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         error = "Head tracking configuration was cancelled during shutdown.";
         return false;
     }
+    const auto previous = config();
+    const auto previousRuntime = snapshot();
+    const auto previousSourceWasActive = previousRuntime.source.active;
+
+    const auto retainFailedConfigWhenNoSourceIsActive = [this, &desired, &error,
+                                                          previousSourceWasActive]
+    {
+        if (previousSourceWasActive)
+            return;
+
+        std::unique_ptr<ManagedOpenSeeFaceSource> inactiveManagedSource;
+        {
+            const juce::ScopedLock lock (stateLock);
+            inactiveManagedSource = std::move (managedWebcamSource);
+            currentConfig = desired;
+            referenceSample.reset();
+            previousReferenceSample.reset();
+            ++referenceGeneration;
+            lastConfigurationError = error;
+        }
+
+        if (inactiveManagedSource != nullptr)
+            inactiveManagedSource->stop();
+    };
+
     if (! isValidConfig (desired))
     {
         if (! commitIfLatest())
             return false;
-        error = "Head tracking requires a UDP port from 0 to 65535, a stale timeout from 50 to 5000 ms, "
-                "a webcam frame rate from 1 to 240 FPS, and a selected camera for managed webcam input.";
+        error = desired.enabled && desired.inputSource == HeadTrackingInputSource::managedWebcam
+                    && desired.managedWebcam.cameraIndex < 0 && desired.managedWebcam.cameraName.trim().isEmpty()
+            ? "No camera is selected for the built-in webcam."
+            : "Head tracking requires a UDP port from 0 to 65535, a stale timeout from 50 to 5000 ms, "
+              "a webcam frame rate from 1 to 240 FPS, and a selected camera for managed webcam input.";
+        if (desired.enabled)
+            retainFailedConfigWhenNoSourceIsActive();
         return false;
     }
 
-    const auto previous = config();
-    const auto previousRuntime = snapshot();
-    const auto previousSourceWasActive = previousRuntime.source.active;
+    // A pose has to outlive the gap to the next one, or tracking flickers.
+    if (desired.inputSource == HeadTrackingInputSource::managedWebcam)
+        desired.staleTimeoutSeconds = juce::jmax (desired.staleTimeoutSeconds,
+            std::ceil (2500.0 / desired.managedWebcam.requestedFramesPerSecond) * 0.001);
 
     if (! desired.enabled)
     {
@@ -348,27 +392,6 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         receiver.stopListening();
         return true;
     }
-
-    const auto retainFailedConfigWhenNoSourceIsActive = [this, &desired, &error,
-                                                          previousSourceWasActive]
-    {
-        if (previousSourceWasActive)
-            return;
-
-        std::unique_ptr<ManagedOpenSeeFaceSource> inactiveManagedSource;
-        {
-            const juce::ScopedLock lock (stateLock);
-            inactiveManagedSource = std::move (managedWebcamSource);
-            currentConfig = desired;
-            referenceSample.reset();
-            previousReferenceSample.reset();
-            ++referenceGeneration;
-            lastConfigurationError = error;
-        }
-
-        if (inactiveManagedSource != nullptr)
-            inactiveManagedSource->stop();
-    };
 
     if (desired.inputSource == HeadTrackingInputSource::openTrackUdp)
     {
@@ -442,8 +465,9 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         return true;
     }
 
-    const auto cameraList = listManagedWebcamCameras (
-        desired.managedWebcam.helperExecutableOverride);
+    const auto cameraList = webcamBackend.listCameras
+        ? webcamBackend.listCameras (desired.managedWebcam.helperExecutableOverride)
+        : listManagedWebcamCameras (desired.managedWebcam.helperExecutableOverride);
     const auto cameraResolution = resolveManagedWebcamCamera (
         desired.managedWebcam, cameraList, selectionPolicy);
     if (! cameraResolution.succeeded())
@@ -480,9 +504,9 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         if (previousSource != nullptr)
             previousSource->stop();
 
-        auto candidate = std::make_unique<ManagedOpenSeeFaceSource>();
+        auto candidate = createWebcamSource();
         juce::String candidateError;
-        if (candidate->start (makeManagedSourceConfig (desired.managedWebcam),
+        if (candidate->start (makeManagedSourceConfig (desired.managedWebcam, webcamBackend.startupTimeoutMs),
                               candidateError))
         {
             const juce::ScopedLock lock (stateLock);
@@ -509,9 +533,9 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
             return false;
         }
 
-        auto rollback = std::make_unique<ManagedOpenSeeFaceSource>();
+        auto rollback = createWebcamSource();
         juce::String rollbackError;
-        if (rollback->start (makeManagedSourceConfig (previous.managedWebcam),
+        if (rollback->start (makeManagedSourceConfig (previous.managedWebcam, webcamBackend.startupTimeoutMs),
                              rollbackError))
         {
             const juce::ScopedLock lock (stateLock);
@@ -539,8 +563,8 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         return false;
     }
 
-    auto candidate = std::make_unique<ManagedOpenSeeFaceSource>();
-    if (! candidate->start (makeManagedSourceConfig (desired.managedWebcam), error))
+    auto candidate = createWebcamSource();
+    if (! candidate->start (makeManagedSourceConfig (desired.managedWebcam, webcamBackend.startupTimeoutMs), error))
     {
         if (! commitIfLatest())
             return false;
@@ -574,6 +598,12 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
     return true;
 }
 
+std::unique_ptr<ManagedOpenSeeFaceSource> HeadTrackingService::createWebcamSource() const
+{
+    return std::make_unique<ManagedOpenSeeFaceSource> (
+        webcamBackend.createHelper ? webcamBackend.createHelper() : nullptr);
+}
+
 HeadTrackingConfig HeadTrackingService::config() const
 {
     const juce::ScopedLock lock (stateLock);
@@ -589,6 +619,16 @@ HeadTrackingRuntimeSnapshot HeadTrackingService::snapshot() const
     juce::String configurationError;
     {
         const juce::ScopedLock lock (stateLock);
+        if (announcedStartup.has_value() && ! currentConfig.enabled)
+        {
+            result.config = *announcedStartup;
+            result.referenceGeneration = referenceGeneration;
+            result.source.source = result.config.inputSource;
+            result.source.deviceName = result.config.managedWebcam.cameraName;
+            result.state = HeadTrackingRuntimeState::listening;
+            result.statusMessage = "Starting the saved tracking input";
+            return result;
+        }
         result.config = currentConfig;
         if (currentConfig.inputSource == HeadTrackingInputSource::openTrackUdp)
         {

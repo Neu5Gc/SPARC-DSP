@@ -209,10 +209,11 @@ void GeneratorSettingsComponent::updateControls()
         status = juce::String::fromUTF8 ("저장된 설정을 이 버전에서 사용할 수 없습니다. 새 방식을 선택하면 그 방식의 기본값으로 시작합니다.");
     else
     {
-        status = sharedInput ? juce::String::fromUTF8 ("공유 모델")
+        status = manual ? juce::String::fromUTF8 ("입력한 값만 사용")
+               : sharedInput ? juce::String::fromUTF8 ("공유 모델")
                : bundleInput ? juce::String::fromUTF8 ("측정 BRIR 세트")
                              : juce::String::fromUTF8 ("측정 BRIR");
-        status += manual ? juce::String::fromUTF8 (" · 좌우 경로의 감쇠량과 지연을 직접 조정합니다.")
+        status += manual ? juce::String::fromUTF8 (" · 좌우 경로의 감쇠량과 지연을 직접 조정합니다. BRIR, 시간 창, 머리 추적은 필터를 바꾸지 않습니다.")
                 : race ? juce::String::fromUTF8 (" · 기본 RACE로 경로별 감쇠와 지연을 설정합니다.")
                        : juce::String::fromUTF8 (" · 정규화 강도를 높이면 역필터의 과도한 증폭을 줄일 수 있습니다.");
     }

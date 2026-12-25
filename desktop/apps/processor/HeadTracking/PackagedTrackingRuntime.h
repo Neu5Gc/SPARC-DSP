@@ -15,9 +15,8 @@ using Stop = std::function<bool()>;
 using Progress = std::function<void(int)>;
 using Fetch = std::function<bool(const juce::String&, const juce::File&, juce::int64,
                                  const Stop&, const Progress&)>;
-bool fetchReleaseAsset (const juce::String&, const juce::File&, juce::int64,
-                        const Stop&, const Progress&);
+// Without a Fetch the release is downloaded, which only the Windows build can do.
 juce::Result install (const juce::File& destination, const Stop&, const Progress&,
-                      const Fetch& = fetchReleaseAsset);
+                      const Fetch& = {});
 }
 }

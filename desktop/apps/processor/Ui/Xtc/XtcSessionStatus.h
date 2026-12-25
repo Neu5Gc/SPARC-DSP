@@ -6,6 +6,14 @@
 
 namespace xtc
 {
+// What the accepted speaker scene does with the XTC filter.
+enum class XtcPlayback
+{
+    notUsed,  // The playback mode has no speaker XTC.
+    playing,
+    retained, // The scene still plays its previous filter while the new one is prepared.
+    muted     // The scene needs a filter that is missing or not taken over yet.
+};
 // Message-thread presentation snapshot of the existing XTC owner. This is not
 // an audio callback snapshot or a new job/installation controller. "Installed"
 // means the last committed UI artifact; an in-progress fade retains that artifact
@@ -21,6 +29,8 @@ struct XtcSessionStatus
     bool waitingForBypass = false;
     bool needsUpdate = false; // Existing invalidation flags, not coefficient comparison.
     bool bypassed = true;
+    XtcPlayback playback = XtcPlayback::notUsed;
+    juce::String mutedReason; // Why it is silent and what to do. Empty unless muted.
     bool trackingMode = false;
     bool restoredArtifacts = false;
     int generatedTrackingCells = 0;
