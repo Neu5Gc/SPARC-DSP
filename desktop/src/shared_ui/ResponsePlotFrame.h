@@ -71,7 +71,8 @@ inline std::vector<double> responseFrequencyTicks (juce::Range<double> range, bo
         for (double multiplier : { 1., 2., 5. })
         {
             const double frequency = multiplier * std::pow (10., decade);
-            if (frequency >= range.getStart() && frequency <= range.getEnd())
+            // A range decoded from log10 can end one rounding step beside its tick.
+            if (frequency >= range.getStart() * (1.0 - 1.0e-9) && frequency <= range.getEnd() * (1.0 + 1.0e-9))
                 ticks.push_back (frequency);
         }
     if (keepDecadeTicks || ticks.size() >= 3)

@@ -41,7 +41,8 @@ public:
     // plant notifications and updates its baseline after routing installation.
     std::function<void(bool)> onProjectLoadingChanged;
     std::function<void()> onRoutingInstalled;
-    std::function<bool(persistence::SystemPresetSnapshot&,juce::String&)> capturePlaybackOutputs;
+    // The last argument is set if the refusal ends on its own; the request then waits.
+    std::function<bool(persistence::SystemPresetSnapshot&,juce::String&,bool&)> capturePlaybackOutputs;
     std::function<void(const persistence::SystemPresetSnapshot&)> restorePlaybackOutputs;
     std::function<std::uint64_t()> readPlaybackOutputRevision;
 

@@ -123,4 +123,19 @@ inline bool cleanupAfterSuccess (const juce::File& staging, const Result& result
     return cleaned;
 }
 }
+#elif JUCE_MAC
+#include <cerrno>
+#include <cstdio>
+
+namespace xtc::persistence::project_file_publication
+{
+// A file that appears after the caller's check always wins. File::moveFileTo deletes it first,
+// so it is only used on volumes without an exclusive rename.
+inline bool moveNew (const juce::File& candidate, const juce::File& target)
+{
+    if (::renamex_np (candidate.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8(), RENAME_EXCL) == 0)
+        return true;
+    return (errno == ENOTSUP || errno == EINVAL || errno == EXDEV) && ! target.exists() && candidate.moveFileTo (target);
+}
+}
 #endif

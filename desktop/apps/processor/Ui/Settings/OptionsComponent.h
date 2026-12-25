@@ -3,6 +3,7 @@
 #include "JuceIncludes.h"
 #include "AudioDevicePanelComponent.h"
 #include "BootModePanel.h"
+#include "ReleasePanel.h"
 #include "HeadTrackingPreferencesComponent.h"
 #include "MicrophoneCalibrationPreferencesComponent.h"
 #include "Measurements/RoomCorrectionWorkspace.h"
@@ -35,6 +36,7 @@ private:
     void refreshPlaybackOutputVisibility();
     bool showsHeadphoneConnections() const;
     AudioDevicePanelComponent audioDevicePanel;
+    ReleasePanel releasePanel;
     BootModePanel bootModePanel;
     HeadTrackingPreferencesComponent headTrackingPreferences;
     MicrophoneCalibrationPreferencesComponent microphoneCalibrationPreferences;

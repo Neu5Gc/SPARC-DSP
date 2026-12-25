@@ -1,4 +1,5 @@
 #include "SystemPresetSerializer.h"
+#include "BoundedJson.h"
 #include "RoutingStateSerializer.h"
 #include "SparcProjectSerializer.h"
 #include "GeneratorSettingsSerializer.h"
@@ -83,7 +84,7 @@ juce::MemoryBlock jsonBytes (const juce::var& value)
 }
 juce::var parse (const juce::MemoryBlock& bytes)
 {
-    if (bytes.getSize() > maxJsonBytes) return {};
+    if (bytes.getSize() > maxJsonBytes || !detail::boundedJson (static_cast<const char*> (bytes.getData()), bytes.getSize())) return {};
     return juce::JSON::parse (juce::String::fromUTF8 ((const char*) bytes.getData(), (int) bytes.getSize()));
 }
 bool safeName (const juce::String& name)
@@ -159,7 +160,8 @@ bool validSavedGeneratorSelections (const juce::var& settings)
 bool validGeneratorDiagnostics (const juce::String& text)
 {
     if (text.isEmpty()) return true;
-    if (text.getNumBytesAsUTF8() > 256u * 1024u) return false;
+    if (text.getNumBytesAsUTF8() > 256u * 1024u
+        || !detail::boundedJson (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
     const auto value = juce::JSON::parse (text);
     return value.isObject() && validJson (value);
 }
@@ -381,14 +383,26 @@ struct SpatialAssetStaging
 {
     std::map<juce::String, juce::String> sourceNames, contentNames;
     int index = 0;
+    juce::String current; // the file being stored, for the error text
 };
+// A project contains its files, so one that is gone stops every save. Name it.
+juce::String cannotStore (const char* what, const juce::String& path)
+{
+    const juce::File file (juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File());
+    return juce::String::fromUTF8 (what) + " \"" + (file == juce::File() ? path : file.getFileName()) + "\""
+        + juce::String::fromUTF8 (file.existsAsFile()
+            ? " 파일을 읽을 수 없거나 프로젝트 크기 한도를 넘어 저장하지 못했습니다."
+            : " 파일을 찾을 수 없어 저장하지 못했습니다. 원래 폴더에 되돌리거나 이 파일의 사용을 해제한 뒤 다시 저장하세요.");
+}
 bool stageSpatialFiles (spatial::SpatialConfiguration& state, Assets& assets, SpatialAssetStaging& staging)
 {
     auto& sourceNames=staging.sourceNames;auto& contentNames=staging.contentNames;
     auto& index=staging.index;
+    mimo::forgetMissingDesign(state.sourceMimoRecipe);
     const bool staged=forSpatialFiles (state, [&] (juce::String& path)
     {
         if (path.isEmpty()) return true;
+        staging.current = path;
         if (!juce::File::isAbsolutePath (path)) return false;
         const juce::File source (path);
         const auto sourceKey = source.getFullPathName();
@@ -606,9 +620,11 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
     }
     auto routing = snapshot.routing;
     int assetIndex = 0;
+    juce::String current; // the file being stored, for the error text
     if (!forConvolutions (routing, [&] (InputConvolutionConfig& convolution)
     {
         if (convolution.filePath.isEmpty()) return convolution.mode == InputConvolutionMode::off;
+        current = convolution.filePath;
         const juce::File source (convolution.filePath);
         if (!source.existsAsFile() || source.getSize() <= 0 || source.getSize() > maxEntryBytes) return false;
         auto suffix = source.getFileExtension().toLowerCase();
@@ -617,7 +633,7 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
         if (!source.loadFileAsData (assets[name])) return false;
         convolution.filePath = name;
         return budget (assets);
-    })) return fail (error, "A routing convolution asset is missing, unsafe or too large.");
+    })) return fail (error, cannotStore ("출력 FIR", current));
     auto root = object();
     set (root, "name", snapshot.name);
     set (root, "expectedOutputTopologyIdentifier", snapshot.expectedOutputTopologyIdentifier);
@@ -638,14 +654,15 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
             if(!forConvolutions(bank.routing,[&](InputConvolutionConfig& convolution)
             {
                 if(convolution.filePath.isEmpty())return convolution.mode==InputConvolutionMode::off;
+                current=convolution.filePath;
                 const juce::File source(convolution.filePath);const auto name="routing-playback-"+juce::String(assetIndex++)+source.getFileExtension().toLowerCase();
                 if(!safeName(name)||!source.existsAsFile()||!canAddAsset(assets,source.getSize())||!source.loadFileAsData(assets[name]))return false;
                 convolution.filePath=name;return budget(assets);
-            }))return fail(error,"A playback correction file is missing or too large.");
+            }))return fail(error,cannotStore("출력 FIR",current));
             for(auto& route:bank.customRoutes)if(route.impulseFile.isNotEmpty())
             {
                 const juce::File source(route.impulseFile);const auto name="routing-playback-"+juce::String(assetIndex++)+source.getFileExtension().toLowerCase();
-                if(!safeName(name)||!source.existsAsFile()||!canAddAsset(assets,source.getSize())||!source.loadFileAsData(assets[name])||!budget(assets))return fail(error,"A playback custom route FIR is missing or too large.");
+                if(!safeName(name)||!source.existsAsFile()||!canAddAsset(assets,source.getSize())||!source.loadFileAsData(assets[name])||!budget(assets))return fail(error,cannotStore("출력 연결 FIR",route.impulseFile));
                 route.impulseFile=name;
             }
             if(bank.mimoFile.isNotEmpty())
@@ -655,14 +672,15 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
                 if(!juce::File::isAbsolutePath(bank.mimoFile)||!source.existsAsFile()||!canAddAsset(assets,source.getSize())
                     ||!readSourceAsset(source,source.getSize(),bytes)
                     ||juce::SHA256(bytes.getData(),bytes.getSize()).toHexString()!=bank.mimoSha256)
-                    return fail(error,"A matrix correction file is missing, changed or too large.");
+                    return fail(error,juce::String::fromUTF8("MIMO 필터 파일 \"")+source.getFileName()+juce::String::fromUTF8("\"이 없거나 바뀌었거나 너무 큽니다. MIMO 룸 보정에서 'MIMO 연결 해제'를 누른 뒤 다시 저장하세요."));
                 assets.emplace(name,std::move(bytes));bank.mimoFile=name;
-                if(!budget(assets))return fail(error,"Matrix correction exceeds project limits.");
+                if(!budget(assets))return fail(error,juce::String::fromUTF8("MIMO 필터를 더하면 프로젝트 크기 한도를 넘습니다."));
             }
+            mimo::forgetMissingDesign(bank.mimoRecipe);
             if(!mimo::visitRecipeFiles(bank.mimoRecipe,[&](juce::String& path)
-            {const juce::File source(path);const auto name="routing-playback-recipe-"+juce::String(assetIndex++)+source.getFileExtension().toLowerCase();
+            {current=path;const juce::File source(path);const auto name="routing-playback-recipe-"+juce::String(assetIndex++)+source.getFileExtension().toLowerCase();
              if(!juce::File::isAbsolutePath(path)||!safeName(name)||!source.existsAsFile()||!canAddAsset(assets,source.getSize())||!readSourceAsset(source,source.getSize(),assets[name]))return false;
-             path=name;return budget(assets);}))return fail(error,"A MIMO authoring measurement or result asset is missing or too large.");
+             path=name;return budget(assets);}))return fail(error,cannotStore("MIMO 설계 측정",current));
             const auto prefix="playback-"+juce::String(i);
             const auto stageRoom=[&](const juce::String& name,const measurements::RoomCorrectionWorkspace::Snapshot& room)
             {
@@ -681,13 +699,13 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
     if (spatialState)
     {
         if (!stageSpatialFiles (*spatialState, assets,spatialAssets))
-            return fail (error, "A spatial asset is missing, unsafe or exceeds project limits.");
+            return fail (error, cannotStore ("공간 재생", spatialAssets.current));
         set (root, "spatial", spatial::serialise (*spatialState));
     }
     if(spatialDraft)
     {
         if(!stageSpatialFiles(*spatialDraft,assets,spatialAssets))
-            return fail(error,"A Renderer draft asset is missing, unsafe or exceeds project limits.");
+            return fail(error,cannotStore("공간 재생 초안",spatialAssets.current));
         set(root,"spatialDraft",spatial::serialise(*spatialDraft));
         set(root,"resumeSpatialPreparation",snapshot.resumeSpatialPreparation);
     }
@@ -785,7 +803,11 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
         + "; previous-file backup path: " + backup.getFullPathName();
     return fail (error, publicationError);
 #else
+   #if JUCE_MAC
+    const bool published = replacing ? archive.replaceFileIn (target) : project_file_publication::moveNew (archive, target);
+   #else
     const bool published = replacing ? archive.replaceFileIn (target) : archive.moveFileTo (target);
+   #endif
     if (published) return true;
     staging.keep = true;
     return fail (error, "Could not atomically publish system preset. Branch: "
@@ -822,9 +844,8 @@ bool SystemPresetSerializer::load (const juce::File& source, const juce::File& a
     // The routing parser normally sanitises old settings. A new system preset
     // must round-trip identically so malformed values cannot silently change sound.
     const auto routingText = juce::JSON::toString (routingJson);
-    candidate.routing = deserialiseRoutingState (routingText);
-    if (!validRouting (candidate.routing)
-        || serialiseRoutingState (candidate.routing) != routingText)
+    if (!deserialiseCanonicalRoutingState (routingText, candidate.routing)
+        || !validRouting (candidate.routing))
         return fail (error, "Invalid or noncanonical routing state.");
     std::set<juce::String> referenced { "manifest.json", "system.json", "room.sparcproj" };
     for (const auto& item : { std::make_pair ("hasAppliedRoomCorrection", "applied-room.sparcproj"),

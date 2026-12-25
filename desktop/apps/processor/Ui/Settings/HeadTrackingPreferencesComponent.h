@@ -18,7 +18,9 @@ class HeadTrackingPreferencesComponent final : public juce::Component,
 {
 public:
     HeadTrackingPreferencesComponent (AppStateStore&,
-                                      head_tracking::HeadTrackingService&);
+                                      head_tracking::HeadTrackingService&,
+                                      head_tracking::HeadTrackingInputSource offeredInput
+                                          = head_tracking::platformHeadTrackingInputSource());
     ~HeadTrackingPreferencesComponent() override;
 
     int getPreferredHeight (int width) const noexcept;
@@ -63,7 +65,7 @@ private:
     void consumePendingCameraEnumeration();
     void rebuildCameraChoices();
     void updateHelperStatus();
-    void setStatus (const juce::String&, bool isError);
+    void setStatus (const juce::String&, bool isError, const juce::String& technicalDetail = {});
     [[nodiscard]] bool isWebcamSourceSelected() const noexcept;
     [[nodiscard]] int selectedCameraIndex() const noexcept;
     [[nodiscard]] juce::String selectedCameraName() const;
@@ -100,7 +102,7 @@ private:
     juce::ToggleButton enabledToggle { juce::String::fromUTF8("사용") };
     juce::Label sourceLabel { {}, juce::String::fromUTF8("소스") };
     juce::ComboBox sourceBox;
-    juce::Label portLabel { {}, "OpenTrack UDP port" };
+    juce::Label portLabel { {}, juce::String::fromUTF8("OpenTrack UDP 포트") };
     juce::TextEditor portEditor;
     juce::Label cameraLabel { {}, juce::String::fromUTF8("카메라") };
     juce::ComboBox cameraBox;

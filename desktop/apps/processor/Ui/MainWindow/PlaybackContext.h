@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "PlatformText.h"
 #include "UiTheme.h"
 #include "Ui/Routing/PlaybackOutputController.h"
 #include "Ui/Routing/PlaybackOutputControls.h"
@@ -43,7 +44,8 @@ public:
         };
         addAndMakeVisible(downmix);downmix.setComponentID("workbench.context.downmix");
         downmix.setButtonText(juce::String::fromUTF8("다채널·객체 다운믹스"));
-        downmix.setTooltip(juce::String::fromUTF8("켜면 기존 가상 음장에서 채널·객체를 두 귀에 합칩니다. 끄면 이름이 FL/FR인 입력만 사용합니다. Windows 입력 형식은 별도로 선택합니다."));
+        downmix.setTooltip(platformText("켜면 기존 가상 음장에서 채널·객체를 두 귀에 합칩니다. 끄면 이름이 FL/FR인 입력만 사용합니다. Windows 입력 형식은 별도로 선택합니다.",
+            "켜면 기존 가상 음장에서 채널을 두 귀에 합칩니다. 끄면 이름이 FL/FR인 입력만 사용합니다."));
         downmix.onClick=[this]
         {
             if(syncing||controller.editsLocked()||!readListening||!downmix.isEnabled())return;
@@ -85,12 +87,12 @@ public:
     {
         const juce::ScopedValueSetter<bool> guard(syncing,true);const auto& s=controller.state();
         const bool editable=!controller.editsLocked();int speakers=0,subs=0,tactile=0;juce::StringArray unassigned;
-        for(size_t i=0;i<s.layout.outputChannels.size();++i)
+        const auto positions=controller.layoutPositions();const auto roles=controller.layoutRoles();
+        for(size_t i=0;i<roles.size();++i)
         {
-            const auto& channel=s.layout.outputChannels[i];
-            const bool named=hasSpeakerPosition(channel.speakerPosition);
-            speakers+=channel.role==OutputRole::speaker&&named;subs+=channel.role==OutputRole::lfe;tactile+=channel.role==OutputRole::tr;
-            if(channel.role==OutputRole::speaker&&!named)unassigned.add(juce::String((int)i+1));
+            const bool named=hasSpeakerPosition(positions[i]);
+            speakers+=roles[i]==OutputRole::speaker&&named;subs+=roles[i]==OutputRole::lfe;tactile+=roles[i]==OutputRole::tr;
+            if(roles[i]==OutputRole::speaker&&!named)unassigned.add(juce::String((int)i+1));
         }
         layoutSummary.setText(juce::String::fromUTF8("저장된 공유 배정: 스피커 ")+juce::String(speakers)+" / SUB "+juce::String(subs)+" / TR "+juce::String(tactile),juce::dontSendNotification);
         headphoneConnections.setVisible(s.selected==PlaybackOutputType::headphones);

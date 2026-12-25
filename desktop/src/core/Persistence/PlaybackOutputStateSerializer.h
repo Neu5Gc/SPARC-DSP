@@ -10,6 +10,8 @@ inline juce::var serialisePlaybackOutputs(const PlaybackOutputState& state)
     auto root=juce::var(new juce::DynamicObject());auto* o=root.getDynamicObject();
     o->setProperty("version",1);o->setProperty("selected",(int)state.selected);o->setProperty("systemDb",state.systemDb);
     o->setProperty("layout",juce::JSON::parse(serialiseRoutingState(state.layout)));
+    if(!state.ports.empty())
+    {juce::Array<juce::var> ports;for(const auto& row:state.ports){juce::Array<juce::var> names;for(const auto& name:row)names.add(name);ports.add(names);}o->setProperty("outputPorts",ports);}
     juce::Array<juce::var> banks;
     for(const auto& b:state.banks)
     {
@@ -46,8 +48,22 @@ inline bool deserialisePlaybackOutputs(const juce::var& value,PlaybackOutputStat
     const auto finite=[](const juce::var& v,double lo,double hi){return (v.isDouble()||v.isInt()||v.isInt64())&&std::isfinite((double)v)&&(double)v>=lo&&(double)v<=hi;};
     if(!finite(value["systemDb"],-100,0)||!value["layout"].isObject())return false;
     PlaybackOutputState state;state.selected=(PlaybackOutputType)selected;state.systemDb=(double)value["systemDb"];
-    const auto route=[](const juce::var& v,RoutingState& target){if(!v.isObject())return false;const auto json=juce::JSON::toString(v);target=deserialiseRoutingState(json);return serialiseRoutingState(target)==json&&target.outputChannels.size()<=32;};
+    const auto route=[](const juce::var& v,RoutingState& target)
+    {
+        return v.isObject()&&deserialiseCanonicalRoutingState(juce::JSON::toString(v),target)
+            // Store physical routing rows even beyond the 32 controllable playback lanes.
+            &&target.outputChannels.size()<=128;
+    };
     if(!route(value["layout"],state.layout))return false;
+    if(value.hasProperty("outputPorts"))
+    {
+        const auto* rows=value["outputPorts"].getArray();if(!rows||rows->size()>128)return false;
+        for(const auto& row:*rows)
+        {
+            if(!row.isArray())return false;auto& ports=state.ports.emplace_back();
+            for(const auto& port:*row.getArray()){if(!port.isString())return false;ports.add(port.toString());}
+        }
+    }
     for(int i=0;i<2;++i)
     {
         const auto& v=value["banks"].getArray()->getReference(i);auto& b=state.banks[(size_t)i];
