@@ -31,10 +31,10 @@ inline bool readSweepResponseMap(const juce::File& wav,bool earPair,SweepRespons
     if(parsed.hasPose)
     {
         const auto pose=object->getProperty("measurementPose");
-        const auto near=[](const juce::var& v,double margin)
+        const auto within=[](const juce::var& v,double margin)
         {return (v.isInt()||v.isInt64()||v.isDouble())&&std::abs(double(v))<=margin;};
-        parsed.centrePose=near(pose["targetXCm"],0)&&near(pose["targetZCm"],0)
-            &&near(pose["xCm"],3)&&near(pose["zCm"],3)&&near(pose["yCm"],4);
+        parsed.centrePose=within(pose["targetXCm"],0)&&within(pose["targetZCm"],0)
+            &&within(pose["xCm"],3)&&within(pose["zCm"],3)&&within(pose["yCm"],4);
     }
     juce::AudioFormatManager formats;formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(wav));

@@ -83,6 +83,8 @@ public:
     RetargetableBrirConvolver(const RetargetableBrirConvolver&) = delete;
     RetargetableBrirConvolver& operator=(const RetargetableBrirConvolver&) = delete;
 
+    // Storage and work of a bank with these dimensions; prepare() uses the same numbers.
+    static Resources requirement(int inputs, int sourceStates, int listenerStates, int longest, bool shortPartitions=false) noexcept;
     // Transactional: invalid/oversized bank leaves old filters/history intact.
     bool prepare(int inputs, int maximumCallback, const Bank&, std::string& error,bool shortPartitions=false,bool optimizeLayout=true);
     // optimizeLayout=false retains the original addressing/SSE2 MAC order for

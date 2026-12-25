@@ -16,7 +16,7 @@ struct FixedRmsResult
     double inputCeilingDb=0,recommendedInputDb=-6,maximumTransferDb=0;
     int limitingStage=0;
     juce::String error;
-    bool limited=false;
+    bool limited=false,silentReference=false;
 };
 
 // Worker only. Equal-power, independent input channels on a 16384-point,
@@ -123,11 +123,11 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
         std::array<double,10> stageMaximum{};
         double finalAudioMaximum=0;
         std::vector<double> tactileUpperGain(outputs.size(),1);
+        std::vector<TrSlopeResponse> tactileSlope(outputs.size());
         for(size_t out=0;out<outputs.size();++out)if(outputs[out].role==OutputRole::tr)
         {
             const auto& dsp=outputs[out].dsp;double db=std::isfinite(dsp.trDeviceGainDb)?std::clamp(dsp.trDeviceGainDb,-60.0,12.0):0;
-            if(dsp.trSlope.enabled)db+=std::max(0.0,evaluateTrSlopeGainDbAtFrequency(dsp.trSlope,10,48000))
-                +std::max(0.0,evaluateTrSlopeGainDbAtFrequency(dsp.trSlope,21600,48000));
+            tactileSlope[out]=makeTrSlopeResponse(dsp.trSlope,48000);
             if(dsp.trCompressor.enabled)db+=sanitiseTrCompressorConfig(dsp.trCompressor).makeupDb;
             tactileUpperGain[out]=std::pow(10.0,db/20.0); // Downward compression can only reduce this bound.
         }
@@ -148,6 +148,13 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
         };
         const auto apply=[](const auto& paths,const auto& input,auto& output,int k)
         {output.fill(C{});for(const auto& p:paths)if(p.in>=0&&p.in<32&&p.out>=0&&p.out<32)output[(size_t)p.out]+=p.h[(size_t)k]*input[(size_t)p.in];};
+        const auto earPair = graph.sceneGraph && graph.configuration.destination == RenderDestination::headphones
+            ? sceneEarOutputs(graph.configuration,graph.outputBindings) : std::array<int,2>{-1,-1};
+        const auto earBank = [&](size_t out)
+        {
+            const int ear = (int)out==earPair[0] ? 0 : (int)out==earPair[1] ? 1 : -1;
+            return ear<0 ? -1 : graph.configuration.postEq.linked ? 0 : ear+1;
+        };
         for(int k=0;k<bins;++k)
         {
             const double hz=48000.0*k/size;const bool rmsBand=hz>=20&&hz<=20000;
@@ -168,11 +175,8 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
                     apply(o,scene,rendered,k);
                     for(size_t out=0;out<outputs.size()&&out<32;++out)
                     {
-                        const auto& endpoint=outputs[out];
-                        const bool headphone=graph.configuration.destination==RenderDestination::headphones
-                            &&(endpoint.role==OutputRole::headphone||endpoint.speakerPosition=="FL"||endpoint.speakerPosition=="FR");
-                        if(headphone)rendered[out]*=response(graph.postEqFilters[graph.configuration.postEq.linked?0:
-                            endpoint.speakerPosition=="HPR"||endpoint.speakerPosition=="FR"?2:1],z);
+                        if(const int bank=earBank(out); bank>=0)
+                            rendered[out]*=response(graph.postEqFilters[(size_t)bank],z);
                     }
                     hardware=rendered;observe(0,input);observe(1,scene);observe(3,rendered);observe(6,hardware);
                     const bool moving=std::any_of(graph.sceneSources.begin(),graph.sceneSources.end(),[&](const auto& s){return s.input==source&&s.kind==SceneSourceKind::object;});
@@ -185,9 +189,8 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
                         for(size_t out=0;out<outputs.size()&&out<32;++out)
                         {
                             magnitudes[3][out]+=std::max(0.,movingBound[out]-std::abs(rendered[out]));
-                            const auto& e=outputs[out];
-                            if(graph.configuration.destination==RenderDestination::headphones&&(e.role==OutputRole::headphone||e.speakerPosition=="FL"||e.speakerPosition=="FR"))
-                                movingBound[out]*=std::abs(response(graph.postEqFilters[graph.configuration.postEq.linked?0:e.speakerPosition=="HPR"||e.speakerPosition=="FR"?2:1],z));
+                            if(const int bank=earBank(out); bank>=0)
+                                movingBound[out]*=std::abs(response(graph.postEqFilters[(size_t)bank],z));
                         }
                     }
                 }
@@ -255,6 +258,9 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
                     if(rmsBand){result.processedPower+=power;if(power>1e-20)active[(size_t)source]=true;}
                 }
             }
+            for(size_t out=0;out<outputs.size()&&out<32;++out)
+                if(outputs[out].role==OutputRole::tr)
+                    magnitudes[9][out]*=std::pow(10.0,tactileSlope[out].gainDbAtFrequency(hz)/20.0);
             // Coherent full-scale sinusoid envelope for each internal stage;
             // this is not an arbitrary-waveform L1/true-peak guarantee.
             for(size_t stage=0;stage<stageMaximum.size();++stage)
@@ -263,7 +269,7 @@ inline FixedRmsResult calculateFixedRms(const SpatialGraphDesign& graph,
         }
         result.referencePower=(double)referenceBins*std::count(active.begin(),active.end(),true);
         const bool tactileOnly=result.referencePower<=0&&stageMaximum[9]>1e-12;
-        if(!tactileOnly&&(result.referencePower<=0||result.processedPower<=1e-24))throw juce::String("No non-silent routed reference; automatic gain is unavailable.");
+        if(!tactileOnly&&(result.referencePower<=0||result.processedPower<=1e-24)){result.silentReference=true;throw juce::String("No non-silent routed reference; automatic gain is unavailable.");}
         const auto gain=tactileOnly?0.0:10*std::log10(result.referencePower/result.processedPower);
         result.gainDb=std::clamp(gain,-60.0,96.0);result.limited=result.gainDb!=gain;
         stageMaximum[9]=std::max(stageMaximum[9],finalAudioMaximum)*std::pow(10.0,result.gainDb/20.0);

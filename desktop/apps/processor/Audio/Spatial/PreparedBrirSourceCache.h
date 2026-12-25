@@ -21,7 +21,7 @@ inline juce::String brirSourceRecipe(const SpatialConfiguration& request)
 {
     SpatialConfiguration c;c.rawBrirPlayback=true;c.destination=RenderDestination::headphones;
     c.virtualBrirs=request.virtualBrirs;c.brirPlaybackTaps=request.brirPlaybackTaps;
-    c.filterLatency=request.filterLatency;c.brirPreparation=request.brirPreparation;
+    c.filterLatency=request.filterLatency;c.brirPreparation=effectiveBrirPreparation(request);
     c.headphoneRoom.decayEnabled=request.headphoneRoom.decayEnabled;
     c.headphoneEtc=request.headphoneEtc;c.headphoneEtcTargetCsv=request.headphoneEtcTargetCsv;
     c.correctionMode=request.correctionMode;c.sourceMimoSharedReference=request.sourceMimoSharedReference;

@@ -275,6 +275,32 @@ BrirSourcePreparationResult prepareBrirSource (const std::vector<StereoBrir>& so
                      && item.ears[0].size()==item.ears[1].size(), "Native BRIR source ears require equal finite 64..262144 samples.");
         }
         result.responses = source;
+        if (settings.bassEnabled || settings.alignDirectSound) result.channels.resize(source.size());
+        int earliest = (int)maximumInput;
+        for (size_t j = 0; j < source.size(); ++j)
+        {
+            checkpoint(cancel);
+            if (!result.channels.empty()) result.channels[j].directionId = source[j].direction.id;
+            if (settings.alignDirectSound) continue;
+            for (size_t ear = 0; ear < 2; ++ear)
+            {
+                const auto& samples = source[j].ears[ear];
+                const auto arrival = detectBrirDirectArrival(samples,12.0,cancel);
+                if (settings.bassEnabled)
+                {
+                    require((bool)arrival, "Bass placement requires a credible original BRIR direct arrival with a quiet prefix.");
+                    result.channels[j].originalEarPeaks[ear] = arrival.peakSample;
+                }
+                if (arrival) earliest = std::min(earliest,arrival.peakSample);
+                else
+                {
+                    // Short recordings may lack a noise baseline. Count only exact silence then.
+                    const auto first = std::find_if(samples.begin(),samples.end(),[](float s){return s!=0;});
+                    if (first!=samples.end()) earliest = std::min(earliest,(int)(first-samples.begin()));
+                }
+            }
+        }
+        if (earliest < (int)maximumInput) result.commonLeadSamples = earliest;
         if (!settings.bassEnabled && !settings.alignDirectSound)
         {
             if (observeCorrected) observeCorrected(result.responses);
@@ -283,24 +309,13 @@ BrirSourcePreparationResult prepareBrirSource (const std::vector<StereoBrir>& so
             return result;
         }
         const auto f = frequencies();
-        result.channels.resize(source.size());
-        for (size_t j = 0; j < source.size(); ++j)
-        {
-            checkpoint(cancel);
-            auto& channel = result.channels[j]; channel.directionId = source[j].direction.id;
-            if (settings.bassEnabled && !settings.alignDirectSound) for (size_t ear = 0; ear < 2; ++ear)
-            {
-                const auto arrival = detectBrirDirectArrival(source[j].ears[ear],12.0,cancel);
-                require((bool)arrival, "Bass placement requires a credible original BRIR direct arrival with a quiet prefix.");
-                channel.originalEarPeaks[ear] = arrival.peakSample;
-            }
-        }
         if (settings.alignDirectSound)
         {
             auto aligned = alignBrirCorrespondence(result.responses,cancel);
             if (!aligned) throw std::runtime_error(("BRIR feature alignment: " + aligned.prepared.error).toStdString());
             result.alignmentTiming = std::move(aligned.prepared.timing);
             result.alignmentHeadCentreSample = aligned.prepared.commonHeadCentreSample;
+            result.commonLeadSamples = (int)std::lround(result.alignmentHeadCentreSample);
             result.responses = std::move(aligned.prepared.responses);
             for(size_t j=0;j<result.responses.size();++j)
                 if(processOmnidirectional&&!source[j].omnidirectionalImpulse.empty())

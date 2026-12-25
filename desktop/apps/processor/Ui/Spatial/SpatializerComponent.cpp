@@ -1,4 +1,5 @@
 #include "SpatializerComponent.h"
+#include "SpatialMessageText.h"
 #include "InlineFeatureHost.h"
 #include "Ui/Mimo/MimoDesigner.h"
 #include "Spatialization/SourceOrirMimoPolicy.h"
@@ -288,7 +289,7 @@ public:
         if(prefixRequired)removePrefix.setButtonText("Recording offset removal required by BRIR sound profile (stored cleanup choice retained)");
         noiseTail.setToggleState(parent.configuration.headphoneNoiseTail,juce::dontSendNotification);
         noiseTail.setTooltip("Tail statistics can include real room decay. This optional stage attenuates both ears with the same gain and never boosts. Disabled by default.");
-        enabled.setButtonText("Follow frequency-dependent decay target");enabled.setComponentID("spatial.etc.enabled");
+        enabled.setButtonText(juce::String::fromUTF8("주파수별 감쇠 목표 따르기"));enabled.setComponentID("spatial.etc.enabled");
         addAndMakeVisible(enabled);enabled.setToggleState(raw ? parent.configuration.headphoneRoom.decayEnabled : parent.configuration.headphoneEtc.enabled,juce::dontSendNotification);
         for(auto* toggle:{&enabled,&removePrefix,&noiseTail,&limitAttenuation})
         {
@@ -298,7 +299,7 @@ public:
         }
         addAndMakeVisible(limitAttenuation);limitAttenuation.setComponentID("spatial.etc.limitAttenuation");
         limitAttenuation.setToggleState(parent.configuration.headphoneEtc.limitAttenuation,juce::dontSendNotification);
-        limitAttenuation.setTooltip("Optional cap on the time-frequency attenuation mask before Strength is applied. Off follows the target without this cap. Saved older profiles retain their original cap and strength.");
+        limitAttenuation.setTooltip(juce::String::fromUTF8("‘적용 강도’를 곱하기 전의 감쇠량에 상한을 둡니다. 끄면 상한 없이 목표를 따릅니다. 예전에 저장한 설정은 원래 상한과 강도를 유지합니다."));
         removePrefix.setVisible(!raw);noiseTail.setVisible(!raw);
         for(auto* l:{&strengthLabel,&protectLabel,&cutLabel,&targetLabel,&explanation}){addAndMakeVisible(*l);labelStyle(*l);}
         for(auto* s:{&strength,&protect,&cut})addAndMakeVisible(*s);
@@ -306,22 +307,22 @@ public:
         strength.setComponentID("spatial.etc.strength");protect.setComponentID("spatial.etc.protect");cut.setComponentID("spatial.etc.cut");
         strength.setValue(100*parent.configuration.headphoneEtc.strength);protect.setValue(parent.configuration.headphoneEtc.protectMs);cut.setValue(parent.configuration.headphoneEtc.maximumCutDb);
         addAndMakeVisible(targetSource);targetSource.setComponentID("spatial.etc.targetSource");
-        targetSource.addItem("Built-in: DTU anechoic HATS",1);targetSource.addItem("Analytic decay model",2);targetSource.addItem("User measured WAV / ETC CSV",3);
-        targetSource.setTooltip("The built-in measured target uses 125..20000 Hz with a -70 dB target floor. User WAV must be mono/stereo48k; CSV retains its defined frequency/time goal.");
+        targetSource.addItem(juce::String::fromUTF8("내장: DTU 무향실 HATS"),1);targetSource.addItem(juce::String::fromUTF8("계산식 감쇠 모델"),2);targetSource.addItem(juce::String::fromUTF8("사용자 측정 WAV / ETC CSV"),3);
+        targetSource.setTooltip(juce::String::fromUTF8("내장 실측 목표는 125–20000 Hz에 적용되며 목표 하한은 −70 dB입니다. 사용자 WAV는 48 kHz 모노 또는 스테레오여야 합니다. CSV는 파일에 적힌 주파수·시간 목표를 그대로 씁니다."));
         addAndMakeVisible(target);target.setComponentID("spatial.etc.targetCsv");setTargetSource(parent.configuration.headphoneEtcTargetCsv);
-        targetSource.onChange=[this]{target.setText(targetSource.getSelectedId()==1?"DTU frontal HATS | 125 Hz - 20 kHz":targetSource.getSelectedId()==2?"Frequency-dependent analytic model":customTarget,false);updateAvailability();};
+        targetSource.onChange=[this]{target.setText(targetSource.getSelectedId()==1?juce::String::fromUTF8("DTU 정면 HATS | 125 Hz–20 kHz"):targetSource.getSelectedId()==2?juce::String::fromUTF8("주파수별 계산식 모델"):customTarget,false);updateAvailability();};
         target.onTextChange=[this]{if(targetSource.getSelectedId()==3)customTarget=target.getText().trim();updateAvailability();};
         ui::styleSingleLineTextEditor(target);
-        target.setTextToShowWhenEmpty("Choose a measured reference WAV or ETC CSV",ui::textColour());
-        target.setTooltip("User WAV: mono/stereo48k with a detectable direct arrival after a quiet prefix. CSV: frequencyHz,timeMs,levelDb; at least two times per frequency. Parsed on the generation worker.");
+        target.setTextToShowWhenEmpty(juce::String::fromUTF8("측정 기준 WAV 또는 ETC CSV를 선택하세요"),ui::textColour());
+        target.setTooltip(juce::String::fromUTF8("WAV: 48 kHz 모노 또는 스테레오. 조용한 앞부분 뒤에 직접음을 찾을 수 있어야 합니다. CSV: frequencyHz,timeMs,levelDb 열. 주파수마다 0 ms부터 시작하는 시간점이 두 개 이상 필요합니다. 파일 내용은 필터를 준비할 때 검사합니다."));
         for(auto* button:{&browse,&clear,&accept,&cancel})addAndMakeVisible(*button);
         ui::styleSecondaryButton(browse);ui::styleSecondaryButton(cancel);
         ui::styleDangerButton(clear);ui::stylePrimaryButton(accept);
-        clear.setTooltip("Select the analytic decay model in this draft; Apply is required to accept it.");
-        accept.setTooltip("Use these decay and room settings in the Renderer configuration.");
-        cancel.setTooltip("Close without accepting the values in this dialog.");
+        clear.setTooltip(juce::String::fromUTF8("감쇠 기준을 계산식 감쇠 모델로 바꿉니다. ‘이 설정 사용’을 눌러야 반영됩니다."));
+        accept.setTooltip(juce::String::fromUTF8("이 감쇠 설정을 렌더러 설정에 반영합니다."));
+        cancel.setTooltip(juce::String::fromUTF8("이 창의 값을 반영하지 않고 닫습니다."));
         accept.setComponentID("spatial.etc.accept");cancel.setComponentID("spatial.etc.cancel");
-        browse.onClick=[this]{chooser=std::make_unique<juce::FileChooser>("Measured reference WAV or ETC target CSV",juce::File(),"*.wav;*.wave;*.csv;*.txt");
+        browse.onClick=[this]{chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("측정 기준 WAV 또는 ETC 목표 CSV"),juce::File(),"*.wav;*.wave;*.csv;*.txt");
             const auto safe=juce::Component::SafePointer<EtcPopup>(this);
             chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const juce::FileChooser& fc){if(safe!=nullptr&&fc.getResult().existsAsFile()){safe->targetSource.setSelectedId(3,juce::dontSendNotification);safe->target.setText(fc.getResult().getFullPathName(),false);safe->customTarget=fc.getResult().getFullPathName();safe->updateAvailability();}});};
         clear.onClick=[this]{targetSource.setSelectedId(2,juce::sendNotificationSync);};
@@ -331,13 +332,14 @@ public:
             if(owner!=nullptr)
             {
                 if(enabled.getToggleState()&&targetSource.getSelectedId()==3&&target.getText().trim().isEmpty())
-                {owner->setStatus("Choose a measured WAV or ETC CSV, or select Analytic decay model.");return;}
+                {owner->setStatus(juce::String::fromUTF8("측정 WAV나 ETC CSV를 고르거나 ‘계산식 감쇠 모델’을 선택하세요."));return;}
                 auto settings=owner->configuration.headphoneEtc;
                 settings.strength=strength.getValue()/100;settings.protectMs=protect.getValue();settings.maximumCutDb=cut.getValue();settings.limitAttenuation=limitAttenuation.getToggleState();
                 if(raw)
                 {
                     auto room=owner->configuration.headphoneRoom;
-                    room.mode=0;room.decayEnabled=enabled.getToggleState();
+                    if(room.mode==2)room.mode=0;
+                    room.decayEnabled=enabled.getToggleState();
                     if(!owner->setHeadphoneRoomOptions(room,settings,targetSpecification()))return;
                 }
                 else
@@ -353,8 +355,8 @@ public:
         explanation.setJustificationType(juce::Justification::topLeft);
         explanation.setComponentID("spatial.etc.explanation");
         explanation.setText(raw
-            ? "Source EQ and bass replacement run first, then decay within the reference validity band (built-in: 125-20000 Hz). Direct sound stays protected. Processed BRIRs render the headphone room. See Result details."
-            : "Choose a built-in measured reference, user WAV / ETC CSV, or analytic model. Linked-ear attenuation preserves direct sound. Result details shows the measured target and applied processing band.",juce::dontSendNotification);
+            ? juce::String::fromUTF8("직접음 정렬과 저역 교체를 먼저 처리한 뒤 기준이 유효한 대역(내장 기준 125–20000 Hz)에서 감쇠를 적용합니다. 직접음 구간은 보호합니다. 양귀 저역 MIMO나 가상 소스 MIMO는 그다음에 적용합니다. 처리한 BRIR로 헤드폰 공간을 재생합니다. 처리 내용은 준비 보고서에서 확인하세요.")
+            : juce::String::fromUTF8("내장 실측 기준, 사용자 WAV / ETC CSV, 계산식 모델 중에서 고르세요. 양 귀에 같은 감쇠를 적용하고 직접음 구간은 보호합니다. 측정 목표와 적용 대역은 준비 보고서에서 확인하세요."),juce::dontSendNotification);
         addChildComponent(inlineHeading);labelStyle(inlineHeading);inlineHeading.setFont(juce::FontOptions(22.0f,juce::Font::bold));inlineHeading.setVisible(inlinePanel);
         updateAvailability();setSize(820,520);
         if(inlinePanel){cancel.setButtonText("Reset draft");cancel.setTooltip("Restore the accepted decay settings without changing playback or the installed processing selection.");accept.setButtonText("Apply decay settings");}
@@ -394,16 +396,16 @@ public:
 private:
     void close(){if(!inlinePanel)dismissFeature(*this);}
     juce::String targetSpecification()const{return targetSource.getSelectedId()==1?juce::String(spatial::builtInAnechoicTarget):targetSource.getSelectedId()==2?juce::String():target.getText().trim();}
-    void setTargetSource(const juce::String& source){const int id=source==spatial::builtInAnechoicTarget?1:source.isEmpty()?2:3;targetSource.setSelectedId(id,juce::dontSendNotification);if(id==3)customTarget=source;target.setText(id==1?"DTU frontal HATS | 125 Hz - 20 kHz":id==2?"Frequency-dependent analytic model":source,false);}
+    void setTargetSource(const juce::String& source){const int id=source==spatial::builtInAnechoicTarget?1:source.isEmpty()?2:3;targetSource.setSelectedId(id,juce::dontSendNotification);if(id==3)customTarget=source;target.setText(id==1?juce::String::fromUTF8("DTU 정면 HATS | 125 Hz–20 kHz"):id==2?juce::String::fromUTF8("주파수별 계산식 모델"):source,false);}
     void updateAvailability(){const bool on=enabled.getToggleState(),user=targetSource.getSelectedId()==3;strength.setEnabled(on);protect.setEnabled(on);limitAttenuation.setEnabled(on);cut.setEnabled(on&&limitAttenuation.getToggleState());targetSource.setEnabled(on);target.setEnabled(on&&user);target.setReadOnly(!user);browse.setEnabled(on&&user);clear.setEnabled(on);accept.setEnabled(!on||!user||target.getText().trim().isNotEmpty());}
     juce::Component::SafePointer<SpatializerComponent> owner;
     bool prefixRequired=false,raw=false,inlinePanel=false;
     juce::String customTarget,configKey; juce::ComboBox targetSource;
     juce::Label inlineHeading{{},"E. Room decay"};
-    juce::ToggleButton enabled,removePrefix,noiseTail,limitAttenuation{"Limit attenuation (optional)"};
-    juce::Label strengthLabel{{},"Strength"},protectLabel{{},"Protected direct interval"},cutLabel{{},"Attenuation cap"},targetLabel{{},"Decay reference"},explanation;
+    juce::ToggleButton enabled,removePrefix,noiseTail,limitAttenuation{juce::String::fromUTF8("감쇠량 제한 (선택)")};
+    juce::Label strengthLabel{{},juce::String::fromUTF8("적용 강도")},protectLabel{{},juce::String::fromUTF8("직접음 보호 구간")},cutLabel{{},juce::String::fromUTF8("감쇠 상한")},targetLabel{{},juce::String::fromUTF8("감쇠 기준")},explanation;
     juce::Slider strength,protect,cut;juce::TextEditor target;
-    juce::TextButton browse{"Browse..."},clear{"Clear"},accept{"Use these settings"},cancel{"Cancel"};
+    juce::TextButton browse{juce::String::fromUTF8("찾아보기...")},clear{juce::String::fromUTF8("지우기")},accept{juce::String::fromUTF8("이 설정 사용")},cancel{juce::String::fromUTF8("취소")};
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
@@ -480,7 +482,7 @@ public:
     void setRecommendation(std::shared_ptr<const spatial::SpatialPreparationAnalysis> value)
     {
         analysisSnapshot=std::move(value);
-        updateAvailability();if(analysisSnapshot)setResult(analysisSnapshot->report);
+        updateAvailability();if(analysisSnapshot)setResult(spatial::spatialReportText(analysisSnapshot->report));
     }
     int preferredHeight(int width=0) const
     {
@@ -681,7 +683,7 @@ public:
     spatial::BrirSourcePreparationSettings draftSettings() const
     {
         auto settings=owner->configuration.brirPreparation;
-        settings.binauralMimo=binaural.getToggleState();settings.alignDirectSound=align.getToggleState();settings.bassEnabled=bass.getToggleState();
+        settings.binauralMimo=binaural.getToggleState();if(owner->configuration.measuredYawPoses.empty())settings.alignDirectSound=align.getToggleState();settings.bassEnabled=bass.getToggleState();
         settings.crossoverLowHz=low.getValue();settings.crossoverHighHz=high.getValue();
         settings.bassTargetFile=targetSpecification();settings.bassTargetChannel=targetSource.getSelectedId()==1?0:(int)channel.getValue()-1;
         return settings;
@@ -690,10 +692,10 @@ public:
     {
         if(owner==nullptr)return;
         const auto& t=owner->configuration.brirPreparation;
-        const auto key=juce::String((int)t.binauralMimo)+"|"+juce::String((int)t.alignDirectSound)+"|"+juce::String((int)t.bassEnabled)+"|"+juce::String(t.crossoverLowHz,17)+"|"+juce::String(t.crossoverHighHz,17)+"|"+t.bassTargetFile+"|"+juce::String(t.bassTargetChannel)+"|"+juce::String(owner->configuration.correctionMode)+"|"+juce::String(owner->configuration.correctionUpperHz,17)+"|"+juce::String(owner->configuration.fdwCycles,17)+"|"+juce::String((int)owner->configuration.sourceMimoSharedReference)+"|"+owner->configuration.sourceMimoFile+"|"+owner->configuration.sourceMimoSha256;
+        const auto key=juce::String((int)owner->configuration.measuredYawPoses.empty())+"|"+juce::String((int)t.binauralMimo)+"|"+juce::String((int)t.alignDirectSound)+"|"+juce::String((int)t.bassEnabled)+"|"+juce::String(t.crossoverLowHz,17)+"|"+juce::String(t.crossoverHighHz,17)+"|"+t.bassTargetFile+"|"+juce::String(t.bassTargetChannel)+"|"+juce::String(owner->configuration.correctionMode)+"|"+juce::String(owner->configuration.correctionUpperHz,17)+"|"+juce::String(owner->configuration.fdwCycles,17)+"|"+juce::String((int)owner->configuration.sourceMimoSharedReference)+"|"+owner->configuration.sourceMimoFile+"|"+owner->configuration.sourceMimoSha256;
         if(key==configKey)return;configKey=key;
         binaural.setToggleState(t.binauralMimo,juce::dontSendNotification);
-        align.setToggleState(t.alignDirectSound,juce::dontSendNotification);bass.setToggleState(t.bassEnabled,juce::dontSendNotification);
+        align.setEnabled(true);align.setToggleState(owner->configuration.measuredYawPoses.empty()&&t.alignDirectSound,juce::dontSendNotification);bass.setToggleState(t.bassEnabled,juce::dontSendNotification);
         low.setValue(t.crossoverLowHz,juce::dontSendNotification);high.setValue(t.crossoverHighHz,juce::dontSendNotification);channel.setValue(t.bassTargetChannel+1,juce::dontSendNotification);setTargetSource(t.bassTargetFile);updateAvailability();
     }
     int preferredHeight(int width) const
@@ -729,7 +731,10 @@ private:
         const bool retired=owner->configuration.correctionMode==1||owner->configuration.correctionMode==2;
         // MIMO owns its own editor and apply operation. This page never edits
         // its recipe, artifact identity, mode, or shared-reference admission.
-        align.setEnabled(true);bass.setEnabled(true);
+        const bool yaw=!owner->configuration.measuredYawPoses.empty();
+        align.setEnabled(!yaw);bass.setEnabled(true);
+        align.setTooltip(yaw?juce::String::fromUTF8("각도별 실측의 양귀 시간 차이를 유지하기 위해 정렬을 껐습니다."):
+            juce::String::fromUTF8("직접음의 대응 피크를 맞추고 반대쪽 귀의 타이밍을 평균합니다. 이미 정렬한 파일은 끄세요."));
         binaural.setEnabled(binaural.getToggleState()||(!mimo&&!retired));
         chain.setText(juce::String::fromUTF8("BRIR 전처리 → 가상 소스 MIMO → HRIR·공간 재구성"),juce::dontSendNotification);
         sourceNote.setText(mimo
@@ -1333,16 +1338,15 @@ void SpatializerComponent::setRuntimePeak(RuntimePeakSnapshot snapshot,std::uint
     maximumPeakDb = snapshot.hasData ? snapshot.maximumDb : -90.0f;
     peakClipped = snapshot.clippedSamples != 0 || snapshot.nonFiniteSamples != 0;
     const auto db=[](float value){return std::isfinite(value)&&value>-160.0f?juce::String(value,1)+" dBFS":juce::String("-inf dBFS");};
-    const bool clipped=snapshot.clippedSamples!=0,invalid=snapshot.nonFiniteSamples!=0;
-    const auto current=fresh?db(snapshot.peakDb):juce::String("-- (inactive)");
-    const auto maximum=snapshot.hasData?db(snapshot.maximumDb):juce::String("--");
-    const auto value="Peak "+current+" | Max "+maximum+" | "+(clipped?"CLIP ":"Clip ")
-        +juce::String((juce::int64)snapshot.clippedSamples)+" | "+(invalid?"INVALID ":"Invalid ")+juce::String((juce::int64)snapshot.nonFiniteSamples)
-        +" | Protected "+juce::String((juce::int64)snapshot.protectedSamples);
+    const auto current=fresh?db(snapshot.peakDb):juce::String::fromUTF8("— (신호 없음)");
+    const auto maximum=snapshot.hasData?db(snapshot.maximumDb):juce::String::fromUTF8("—");
+    const auto value=juce::String::fromUTF8("피크 ")+current+juce::String::fromUTF8(" · 최대 ")+maximum+juce::String::fromUTF8(" · 클리핑 ")
+        +juce::String((juce::int64)snapshot.clippedSamples)+juce::String::fromUTF8(" · 잘못된 값 ")+juce::String((juce::int64)snapshot.nonFiniteSamples)
+        +juce::String::fromUTF8(" · 출력 보호 ")+juce::String((juce::int64)snapshot.protectedSamples);
     if(peakStatus.getText()!=value)
     {
         peakStatus.setText(value,juce::dontSendNotification);
-        resetPeak.setTooltip("Reset common final-output history in Headphone and Speaker. " + value);
+        resetPeak.setTooltip(juce::String::fromUTF8("헤드폰과 스피커가 함께 쓰는 최종 출력 기록을 지웁니다.\n") + value);
     }
     const auto colour=ui::textColour();
     if(peakStatus.findColour(juce::Label::textColourId)!=colour)peakStatus.setColour(juce::Label::textColourId,colour);
@@ -1402,7 +1406,7 @@ void SpatializerComponent::setPreparationAnalysis(std::shared_ptr<const spatial:
 
 void SpatializerComponent::setStatus (juce::String value, bool sessionReport)
 {
-    appliedStatus = std::move (value);
+    appliedStatus = spatial::spatialReportText (value);
     if (!sessionReport && configuration.rawBrirPlayback)
     {
         sourceFeedback.setText (appliedStatus.upToFirstOccurrenceOf ("\n", false, false), juce::dontSendNotification);
@@ -1441,8 +1445,8 @@ void SpatializerComponent::edited (bool rebuildRows,bool brirSource)
     if (rebuildRows) rebuildAssignments();
     const bool sourceOnly=brirSource&&configuration.rawBrirPlayback&&onBrirSourceEdited;
     const auto detail=sourceOnly?juce::String::fromUTF8("BRIR 준비 설정을 저장했습니다. BRIR 준비에서 현재 설정을 준비하세요. 현재 재생은 유지됩니다.")
-        :juce::String("Preparing the latest change; installed playback remains active.");
-    status.setText (detail + (appliedStatus.isNotEmpty() ? "\nLast result: " + appliedStatus : juce::String()), juce::dontSendNotification);
+        :juce::String::fromUTF8("변경한 설정을 준비하는 중입니다. 기존 재생을 유지합니다.");
+    status.setText (detail + (appliedStatus.isNotEmpty() ? juce::String::fromUTF8("\n최근 결과: ") + appliedStatus : juce::String()), juce::dontSendNotification);
     if (!hasPlaybackSummary)
         playbackDetail.setText (detail, juce::dontSendNotification);
     resized();
@@ -1593,7 +1597,8 @@ void SpatializerComponent::showLatencyPopup()
 }
 void SpatializerComponent::showEtcPopup()
 {
-    if(configuration.destination!=spatial::RenderDestination::headphones)return;
+    if(configuration.destination!=spatial::RenderDestination::headphones
+       &&!(inlineEditorHost()&&spatial::requiresMeasuredBrirPreparation(configuration)))return;
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createHeadphoneRoomEditor();showInlineEditor(content,juce::String::fromUTF8("직접음 추출 · 감쇠"));return;}
     if(etcWindow!=nullptr){etcWindow->toFront(true);return;}
     juce::DialogWindow::LaunchOptions options;options.content.setOwned(createHeadphoneRoomEditor().release());
@@ -1727,7 +1732,7 @@ void SpatializerComponent::updateControls()
         }
         {const juce::ScopedValueSetter<bool> guard(updating,true);autoGain.setToggleState(configuration.spatialAutoGain,juce::dontSendNotification);gainTrim.setValue(configuration.spatialGainTrimDb,juce::dontSendNotification);}
         etcButton.setVisible(false);etcButton.setEnabled(true);
-        const bool preparation=configuration.headphoneRoom.decayEnabled||configuration.brirPreparation.binauralMimo||configuration.brirPreparation.bassEnabled||configuration.brirPreparation.alignDirectSound;
+        const bool preparation=configuration.headphoneRoom.decayEnabled||configuration.brirPreparation.binauralMimo||configuration.brirPreparation.bassEnabled||spatial::effectiveBrirPreparation(configuration).alignDirectSound;
         etcButton.setButtonText(preparation?"BRIR prep: ON...":"BRIR prep: OFF...");
         etcButton.setTooltip("ORIR direct-response correction, target-room low-band replacement, linked-ear room decay. Choose Use these settings to prepare changes.");
         postEqButton.setVisible(true);postEqButton.setEnabled(true);postEqButton.setButtonText("Headphone EQ...");
@@ -1908,7 +1913,7 @@ std::unique_ptr<juce::Component> SpatializerComponent::createPostEqEditor(const 
     editor->validateCommit=[safe,expected](juce::String& error)
     {
         if(!safe||!safe->isEnabled()||postEqOwnerContext(safe->configuration)!=*expected)
-        {error="Playback source changed or editing is locked. Reopen the correction editor before applying changes.";return false;}
+        {error=juce::String::fromUTF8("재생 구성이 바뀌었거나 편집이 잠겼습니다. 헤드폰 보정을 다시 연 뒤 적용하세요.");return false;}
         return true;
     };
     editor->onCancel=[safe,content=juce::Component::SafePointer<SpatialPostEqComponent>(editor.get())]
@@ -2333,10 +2338,10 @@ void SpatializerComponent::showMimoDesigner()
     const auto panelIdentity=std::make_shared<juce::Component::SafePointer<SourceMimoPanel>>();
     auto apply=[safe,context,editorLifetime,panelIdentity](const juce::File& file,const juce::String& hash,MimoDesigner::Completion done)
     {
-        if(!safe||!safe->isEnabled()||!*editorLifetime){done(false,"Editor closed or locked.");return;}
+        if(!safe||!safe->isEnabled()||!*editorLifetime){done(false,juce::String::fromUTF8("편집 창이 닫혔거나 잠겨 있습니다."));return;}
         if(!safe->sourceMimoEnvironmentAvailable()){done(false,juce::String::fromUTF8("가상 소스 MIMO는 헤드폰 청취 환경에서 사용합니다. 스피커는 저역·룸 보정의 물리 출력 MIMO를 사용하세요."));return;}
-        if(mimo::fingerprint(safe->configuration.sourceMimoRecipe)!=*context){done(false,"Project or authoring context changed. Reopen the MIMO designer.");return;}
-        if(!safe->configuration.rawBrirPlayback||safe->configuration.sharedModel||safe->configuration.learnedHrtfEnabled){done(false,"Select measured BRIR mode before applying source MIMO; imported HRTF models are not the source tensor.");return;}
+        if(mimo::fingerprint(safe->configuration.sourceMimoRecipe)!=*context){done(false,juce::String::fromUTF8("프로젝트나 설계 설정이 바뀌었습니다. MIMO 설계를 다시 여세요."));return;}
+        if(!safe->configuration.rawBrirPlayback||safe->configuration.sharedModel||safe->configuration.learnedHrtfEnabled){done(false,juce::String::fromUTF8("소스 MIMO를 적용하려면 측정한 BRIR을 사용하세요. 가져온 HRTF 모델에는 적용할 수 없습니다."));return;}
         const auto snapshot=safe->configuration;const auto identity=mimo::fingerprint(spatial::serialise(snapshot));
         juce::Thread::launch([safe,file,hash,snapshot,identity,editorLifetime,panelIdentity,done=std::move(done)]()mutable
         {
@@ -2347,10 +2352,10 @@ void SpatializerComponent::showMimoDesigner()
             const auto error=spatial::preflightSourceOrirMimoAdmission(candidate);
             juce::MessageManager::callAsync([safe,file,hash,identity,error,sharedReference,editorLifetime,panelIdentity,done=std::move(done)]()mutable
             {
-                if(!safe||!safe->isEnabled()||!*editorLifetime){done(false,"Editor closed or locked.");return;}
+                if(!safe||!safe->isEnabled()||!*editorLifetime){done(false,juce::String::fromUTF8("편집 창이 닫혔거나 잠겨 있습니다."));return;}
                 if(!safe->sourceMimoEnvironmentAvailable()){done(false,juce::String::fromUTF8("청취 환경이 바뀌었습니다. 헤드폰 환경에서 가상 소스 MIMO를 다시 여세요."));return;}
-                if(error.isNotEmpty()){done(false,error);return;}
-                if(mimo::fingerprint(spatial::serialise(safe->configuration))!=identity){done(false,"Project or source settings changed during preflight.");return;}
+                if(error.isNotEmpty()){done(false,spatial::spatialErrorText(error,"소스 MIMO를 적용할 수 없습니다. ORIR과 준비 설정을 확인하세요."));return;}
+                if(mimo::fingerprint(spatial::serialise(safe->configuration))!=identity){done(false,juce::String::fromUTF8("확인하는 중에 프로젝트나 응답 설정이 바뀌었습니다. 다시 적용하세요."));return;}
                 safe->configuration.sourceMimoFile=file.getFullPathName();safe->configuration.sourceMimoSha256=hash;
                 safe->configuration.sourceMimoSharedReference=sharedReference;safe->configuration.correctionMode=4;
                 safe->edited(false,true);if(safe)safe->prepareBrirSource();if(*panelIdentity)(*panelIdentity)->refresh();done(true,{});

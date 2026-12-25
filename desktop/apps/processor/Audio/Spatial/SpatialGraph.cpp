@@ -3,16 +3,20 @@
 #include "Xtc/Processing/FdrpCentreDesign.h"
 #include "PreparedBrirSourceCache.h"
 #include "Spatialization/SourceOmniCorrection.h"
+#include "Spatialization/HeadTurnPlayback.h"
 #include "Spatialization/SourceOrirMimoPolicy.h"
 #include "Spatialization/SpatialModePolicy.h"
+#include "Spatialization/SpatialPreparationAnalysis.h"
 #include "Spatialization/SpatialBrir.h"
 #include "Spatialization/BandDistributedXtc.h"
 #include "Spatialization/SpatialSharedHrtf.h"
 #include "Spatialization/SpatialGain.h"
 #include "Spatialization/ResponseDefaults.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
+#include <limits>
 #include <map>
 #include <set>
+#include <span>
 
 namespace xtc::spatial
 {
@@ -242,7 +246,7 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
         return fail(juce::String::fromUTF8("각도별 실측을 사용하려면 모델 기반 회전과 가상 XTC의 자세 추적을 끄세요. 실측 각도로 추적합니다."));
     if(!request.fixedRmsGain||request.sharedModel||!request.customOutputRoutes.empty())
         return fail("Measured yaw requires measured responses, fixed RMS and a dedicated HPL/HPR pair.");
-    auto fixed=request;fixed.measuredYawPoses.clear();
+    auto fixed=request;fixed.brirPreparation=effectiveBrirPreparation(request);fixed.measuredYawPoses.clear();
     auto result=designUnifiedSceneGraph(fixed,routing,cancelled,{},std::move(sourceCache));
     if(!result)return result;
     if(!measuredYawEndpoints(result,result.trackedEars))
@@ -253,7 +257,22 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
     bank.listenerStates=(int)request.measuredYawPoses.size();
     bank.responses.resize((size_t)(bank.sourceStates*bank.listenerStates));
     std::vector<int> delays;
-    size_t samples=0;
+    HeadTurnLength length{0,bank.listenerStates};
+    for(const auto& channel:result.sceneBasis.channels)length.directions+=!channel.isLfe;
+    // All takes share one length: the longest allowed one whose complete bank fits.
+    int cut=std::numeric_limits<int>::max();
+    const auto shorten=[&]
+    {
+        for(;;)
+        {
+            for(auto& response:bank.responses)for(auto& ir:response.ears)
+                if((int)ir.size()>cut)ir=std::vector<float>(ir.begin(),ir.begin()+cut);
+            const auto size=headTurnBank(bank);
+            if(headTurnFits(size))return true;
+            cut=shorterHeadTurnTaps(size.longest);
+            if(cut==0)return false;
+        }
+    };
     for(size_t index=0;index<request.measuredYawPoses.size();++index)
     {
         if(cancelled&&cancelled())return fail("Measured scene superseded.");
@@ -285,9 +304,9 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
             if(ear<0||p.input<0||p.input>=bank.sourceStates||p.taps.empty())
                 return fail("Measured yaw currently supports HPL/HPR only. Remove SUB, tactile or additional outputs.");
             auto& ir=bank.responses[(size_t)(p.input*bank.listenerStates)+index].ears[(size_t)ear];
-            samples+=p.taps.size();
-            if(!ir.empty()||samples>32u*1024*1024)return fail("Duplicate path or measured yaw bank above 128 MiB.");
+            if(!ir.empty())return fail("Duplicate path in the measured yaw bank.");
             ir=p.taps;
+            if(!cell.sceneBasis.channels[(size_t)p.input].isLfe)length.original=std::max(length.original,(int)ir.size());
         }
         for(size_t src=0;src<cell.sceneBasis.channels.size();++src)
         {
@@ -302,6 +321,7 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
                     ir.push_back(0.f);
                 }
         }
+        if(!shorten())return fail(length.text());
     }
     // Align *reported design latency*, never individual ear peaks. Add the
     // same causal prefix to all paths for a given pose, preserving ITD.
@@ -314,12 +334,21 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
             for(auto& ir:bank.responses[(size_t)src*delays.size()+i].ears)
             {
                 if(ir.size()==1&&ir.front()==0.f)continue;
-                samples+=pad;
-                if(samples>32u*1024*1024||ir.size()+pad>RetargetableBrirConvolver::maximumTaps)
+                if(ir.size()+pad>RetargetableBrirConvolver::maximumTaps)
                     return fail("Aligned yaw bank exceeds storage or impulse length limits.");
                 std::vector<float> aligned(ir.size()+pad,0.f);
                 std::copy(ir.begin(),ir.end(),aligned.begin()+pad);ir.swap(aligned);
             }
+        if(!shorten())return fail(length.text());
+    }
+    for(size_t i=0;i<bank.responses.size();++i)
+        if(!result.sceneBasis.channels[i/delays.size()].isLfe)
+            for(const auto& ear:bank.responses[i].ears)length.played=std::max(length.played,(int)ear.size());
+    if(length.played<length.original&&result.roomImpulsePreview)
+    {
+        auto preview=std::make_shared<SpatialImpulsePreview>(*result.roomImpulsePreview);
+        preview->scope+=juce::String::fromUTF8(" 재생은 앞 ")+HeadTurnLength::milliseconds(length.played)+juce::String::fromUTF8("까지입니다.");
+        result.roomImpulsePreview=std::move(preview);
     }
     for(auto& p:result.outputs)
     {
@@ -331,10 +360,11 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
     result.report+="\n";
     result.referenceDelaySamples=common;
     result.configuration.measuredYawPoses=request.measuredYawPoses;
+    result.configuration.brirPreparation=request.brirPreparation;
     result.measuredYaw=std::move(design);
     if(!measuredYawMatches(result))return fail("Measured yaw neutral transfer mismatch.");
     result.report=juce::String::fromUTF8("실측 회전 추적 · ")+juce::String(bank.listenerStates)
-        +juce::String::fromUTF8("개 자세 중 가까운 각도로 전환합니다. 분석과 기준 레벨은 정면 기준입니다.\n")+result.report;
+        +juce::String::fromUTF8("개 자세 중 가까운 각도로 전환합니다. 분석과 기준 레벨은 정면 기준입니다.\n")+length.text()+"\n"+result.report;
     return result;
 }
 
@@ -398,11 +428,10 @@ SpatialGraphDesign designSpatialBasis(const SpatialConfiguration& request,const 
         if(cell.impulseFile.isNotEmpty())
         {
             std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(cell.impulseFile)));
-            if(!reader||reader->sampleRate!=48000.0||reader->lengthInSamples<1||reader->lengthInSamples>MimoConvolver::maxTapsPerPath||cell.impulseChannel>=(int)reader->numChannels)
-                return fail("Upmix FIR must be a valid 48 kHz file with an available channel and at most 131072 samples.");
-            if(reader->numChannels>64) return fail("Upmix FIR supports at most 64 file channels.");
+            if(const auto why=matrixFirFileError(reader.get(),cell.impulseChannel);why.isNotEmpty())
+                return fail(why+"\n"+cell.impulseFile);
             importedTapBytes += (size_t)reader->lengthInSamples*sizeof(float);
-            if(importedTapBytes>64u*1024u*1024u) return fail("Upmix FIR coefficient memory exceeds 64 MiB.");
+            if(importedTapBytes>64u*1024u*1024u) return fail(juce::String::fromUTF8("업믹스 FIR 계수 메모리 한도(64 MiB)를 초과했습니다. 필터 길이나 연결 수를 줄이세요."));
             juce::AudioBuffer<float> buffer((int)reader->numChannels,4096);
             impulse.resize((size_t)reader->lengthInSamples);
             for(int offset=0;offset<(int)impulse.size();offset+=4096)
@@ -438,7 +467,7 @@ SpatialGraphDesign designSpatialBasis(const SpatialConfiguration& request,const 
     if(request.rawBrirPlayback)
     {
         auto roomSettings=sourceRoomSettings(request);
-        auto sourceSettings=request.brirPreparation;
+        auto sourceSettings=effectiveBrirPreparation(request);
         const bool sourceActive=sourceSettings.bassEnabled||sourceSettings.alignDirectSound||sourceSettings.binauralMimo;
         const bool roomActive=recordingLatencyOnly||sourceActive||request.correctionMode!=0||roomSettings.mode!=0||roomSettings.decayEnabled
             ||(request.field.enabled&&request.filterLatency.mode!=0);
@@ -621,7 +650,8 @@ SpatialGraphDesign designSpatialBasis(const SpatialConfiguration& request,const 
                 if(transfer.output==route.input)result.outputs.push_back({transfer.input,route.output,transfer.taps});
         }
         result.referenceDelaySamples=room.delaySamples+(roomSettings.mode==1?0:source.delaySamples);
-        result.targetReferenceSamples=roomSettings.mode==1?0:source.delaySamples;
+        // The standalone H*C reference already includes the measured plant origin.
+        if(roomSettings.mode!=1)result.targetReferenceSamples={source.delaySamples,source.commonLeadSamples};
         result.roomReferenceSamples=room.delaySamples;
         if(result.referenceDelaySamples>130304)return fail("Prepared room reference delay exceeds the graph transport capacity; select a shorter explicit recording prefix.");
         result.report=roomActive?latencyReport+source.report+room.report
@@ -1099,14 +1129,17 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
         if(!config.spatialBypassed&&config.stereoXtcTracking&&!candidate.trackedStereo)
         {error="Missing pose-adaptive Stereo XTC model; prepare this Renderer again.";return false;}
         if(!measuredYawMatches(candidate)){error="Missing or inconsistent measured yaw plan.";return false;}
-        if(!runtime->prepare(candidate.sceneSources,candidate.sceneBasis,candidate.matrixInputs,candidate.physicalOutputs,block,candidate.outputs,error,metadataTarget,candidate.trackedField,candidate.trackedEars,config.spatialBypassed,config.stereoListening&&!config.spatialBypassed,candidate.trackedStereo,candidate.monoProfile,candidate.measuredYaw))return false;
-        constexpr size_t memoryLimit=192u*1024u*1024u;size_t parentBytes=0;
-        if(candidate.measuredYaw)for(const auto& response:candidate.measuredYaw->bank.responses)
-            for(const auto& ir:response.ears)
-            {
-                if(ir.capacity()>(memoryLimit-parentBytes)/sizeof(float)){error="Measured responses exceed 192 MiB.";return false;}
-                parentBytes+=ir.capacity()*sizeof(float);
-            }
+        HeadTurnBank turns;
+        if(candidate.measuredYaw)
+        {
+            turns=headTurnBank(candidate.measuredYaw->bank);
+            if(!headTurnFits(turns,block))
+            {error=HeadTurnLength{std::max(1,turns.ports-1),turns.poses,turns.longest}.text();return false;}
+        }
+        const bool physicalLayout=!config.spatialBypassed&&!config.stereoListening&&config.destination==RenderDestination::speakers&&!rendererUsesXtc(config);
+        if(!runtime->prepare(candidate.sceneSources,candidate.sceneBasis,candidate.matrixInputs,candidate.physicalOutputs,block,candidate.outputs,error,metadataTarget,candidate.trackedField,candidate.trackedEars,config.spatialBypassed,config.stereoListening&&!config.spatialBypassed,candidate.trackedStereo,candidate.monoProfile,candidate.measuredYaw,
+            physicalLayout?std::span<const OutputChannelConfig>(candidate.outputBindings):std::span<const OutputChannelConfig>{}))return false;
+        constexpr size_t memoryLimit=sceneMemoryLimit;size_t parentBytes=turns.samples*sizeof(float);
         for(const auto& path:candidate.monoParentW4)
         {if(path.capacity()>(memoryLimit-parentBytes)/sizeof(float)){error="Retained mono parent storage exceeds 192 MiB.";return false;}parentBytes+=path.capacity()*sizeof(float);}
         // SceneRuntime already counts profile/delta and its processing storage.
@@ -1114,7 +1147,7 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
         if(rendererBytes>memoryLimit-parentBytes)
         {
             error=juce::String::fromUTF8("필터를 적용할 메모리가 부족합니다. 공간 렌더러 ")
-                +juce::String((double)rendererBytes/(1024*1024),1)+juce::String::fromUTF8(" MiB, 보관한 모노 필터 ")
+                +juce::String((double)rendererBytes/(1024*1024),1)+juce::String::fromUTF8(candidate.measuredYaw?" MiB, 각도별 응답 ":" MiB, 보관한 모노 필터 ")
                 +juce::String((double)parentBytes/(1024*1024),1)+juce::String::fromUTF8(" MiB (합계 한도 192 MiB).");
             return false;
         }
@@ -1123,14 +1156,12 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
         outputMatrices=std::move(prepared);candidate.outputFilters=outputMatrices->filters();
         physical.setSize(candidate.physicalOutputs,block);physical.clear();
         virtualBus.setSize(candidate.virtualChannels,block);virtualBus.clear();
-        earOutputs={{-1,-1}};
+        earOutputs=config.destination==RenderDestination::headphones?sceneEarOutputs(config,candidate.outputBindings):std::array<int,2>{-1,-1};
         for(int o=0;o<candidate.physicalOutputs;++o)
         {
-            const auto& endpoint=candidate.outputBindings[(size_t)o];
-            const bool phone=endpoint.role==OutputRole::headphone||(!config.spatialBypassed&&candidate.configuration.destination==RenderDestination::headphones&&endpoint.role==OutputRole::speaker);
-            const int ear=endpoint.speakerPosition=="HPL"||endpoint.speakerPosition=="FL"?0:endpoint.speakerPosition=="HPR"||endpoint.speakerPosition=="FR"?1:-1;
+            const int ear=o==earOutputs[0]?0:o==earOutputs[1]?1:-1;
             const int bank=candidate.configuration.postEq.linked?0:ear+1;
-            if(phone&&ear>=0){if(!postEq[(size_t)o].prepare(candidate.postEqFilters[(size_t)bank],error))return false;earOutputs[(size_t)ear]=o;}
+            if(ear>=0){if(!postEq[(size_t)o].prepare(candidate.postEqFilters[(size_t)bank],error))return false;}
             else if(!postEq[(size_t)o].prepare({},error))return false;
         }
         description=std::move(candidate);blockCapacity=block;sceneRuntime=std::move(runtime);
@@ -1138,7 +1169,7 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
         stages={};stages[0].state=stages[2].state=4; // Included in the compiled Scene; not independently timed.
         stages[3].state=description.configuration.rawHeadphoneEqEnabled
             &&description.configuration.postEq.enabled&&description.configuration.destination==RenderDestination::headphones?4:0;
-        stages[1].latencySamples=latency;peakMonitor.requestReset();fault=false;error.clear();return true;
+        stages[1].latencySamples=displayedLatencySamples();peakMonitor.requestReset();fault=false;error.clear();return true;
     }
     sceneRuntime.reset();
     if(candidate.configuration.explicitOutputRouting)
@@ -1199,7 +1230,7 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
             bus.routes=candidate.upmix;
         }
         if(!inputBus.prepare(std::move(bus),block,std::move(host),e))
-        {error="Input to BUS1: "+juce::String(e);return false;}
+        {error=juce::String::fromUTF8("BUS1 입력\n")+matrixFirStageError(e);return false;}
     }
     if((!candidate.configuration.rawBrirPlayback
             &&!upmix.prepare(candidate.matrixInputs,candidate.virtualChannels,block,candidate.upmix,e))
@@ -1272,10 +1303,11 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
     latency=matrixLatency+description.referenceDelaySamples+(plugin?plugin->latencySamples():0);
     stages={};
     stages[0].latencySamples=inputLatency+(plugin?plugin->latencySamples():0);
-    stages[1].latencySamples=(directSpeakers?0:binaural.latencySamples())+description.targetReferenceSamples;
+    stages[1].latencySamples=(directSpeakers?0:binaural.latencySamples())+description.targetReferenceSamples.processing
+        +description.targetReferenceSamples.brirLead;
     stages[2].latencySamples=outputMatrix.latencySamples()+description.roomReferenceSamples;
     // Exact older archives predate the stage split; preserve their total.
-    stages[2].latencySamples+=description.referenceDelaySamples-description.targetReferenceSamples-description.roomReferenceSamples;
+    stages[2].latencySamples+=description.referenceDelaySamples-description.targetReferenceSamples.processing-description.roomReferenceSamples;
     if(latency<0||latency>131072){error="Spatial reference latency exceeds 131072 samples.";return false;}
     upmixDryDelay.setSize(maximumProcessorInputChannels,inputLatency+1);upmixDryDelay.clear();
     upmixDryPosition=0;upmixBypassRequested.store(description.configuration.upmixBypassed);

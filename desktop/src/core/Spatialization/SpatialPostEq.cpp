@@ -92,17 +92,23 @@ bool readCurve (const juce::String& name, Curve& curve, juce::String& error)
     if (! file.existsAsFile() || file.getSize() > 1024*1024)
     { error = "Target/transfer curve must be an existing text file of at most 1 MiB."; return false; }
     const auto lines = juce::StringArray::fromLines (file.loadFileAsString());
+    int columns = 0;
     for (auto line : lines)
     {
         line = line.trim();
         if (line.isEmpty() || line.startsWithChar ('#') || line.startsWithChar (';') || line.startsWithChar ('*')) continue;
         for (const auto marker : { '#', ';' }) { const auto pos = line.indexOfChar (marker); if (pos >= 0) line = line.substring (0, pos); }
         auto parts = juce::StringArray::fromTokens (line, " ,\t", ""); parts.removeEmptyStrings();
-        if (parts.size() != 2) { error = "Target/transfer files require exactly two columns: Hz and dB."; return false; }
+        if ((parts.size() != 2 && !(parts.size() == 3 && file.hasFileExtension ("frd")))
+            || (columns && columns != parts.size()))
+        { error = juce::String::fromUTF8 ("Hz와 dB 두 열을 사용하세요. FRD는 세 번째 열에 위상을 쓸 수 있습니다."); return false; }
+        columns = parts.size();
         const auto parse = [] (const juce::String& text, double& value)
         { const auto bytes = text.toStdString(); char* end = nullptr; value = std::strtod (bytes.c_str(), &end);
           return end != bytes.c_str() && *end == 0 && std::isfinite (value); };
-        double hz = 0, db = 0;
+        double hz = 0, db = 0, phase = 0;
+        if (columns == 3 && ! parse (parts[2], phase))
+        { error = juce::String::fromUTF8 ("FRD의 세 번째 열에 위상 숫자를 입력하세요."); return false; }
         if (! parse (parts[0], hz) || ! parse (parts[1], db) || ! within (hz, .01, 1000000) || ! within (db, -240, 240)
             || (! curve.hz.empty() && hz <= curve.hz.back()) || curve.hz.size() >= 16384)
         { error = "Target/transfer frequencies must increase strictly; dB and frequency values must be finite and bounded."; return false; }
@@ -115,11 +121,19 @@ bool readHeadphoneMagnitude(const juce::File& file,std::array<Curve,2>& curves,j
 {
     if(!file.existsAsFile()||file.getSize()>1024*1024){error="Headphone CSV/TXT must exist and be at most 1 MiB.";return false;}
     const auto parse=[](const juce::String& text,double& value){const auto bytes=text.toStdString();char* end=nullptr;value=std::strtod(bytes.c_str(),&end);return end!=bytes.c_str()&&*end==0&&std::isfinite(value);};
-    int columns=0;bool header=false;
+    int columns=0;bool header=false,phase=false;
     for(auto line:juce::StringArray::fromLines(file.loadFileAsString()))
     {
         if(cancelled(cancel)){error="Headphone CSV load cancelled.";return false;}
-        line=line.trim();if(line.isEmpty()||line.startsWithChar('#')||line.startsWithChar(';')||line.startsWithChar('*'))continue;
+        line=line.trim();if(line.isEmpty())continue;
+        const bool comment=line.startsWithChar('#')||line.startsWithChar(';')||line.startsWithChar('*');
+        const auto labels=line.substring(comment?1:0).removeCharacters(" ,\t").toLowerCase();
+        if(labels=="freq(hz)spl(db)phase(degrees)"||labels=="frequency(hz)spl(db)phase(degrees)")
+        {
+            if(header||!curves[0].hz.empty()){error=juce::String::fromUTF8("파일 맨 앞에 열 제목을 한 번만 지정하세요.");return false;}
+            header=phase=true;columns=3;continue;
+        }
+        if(comment)continue;
         auto parts=line.containsChar(',')?juce::StringArray::fromTokens(line,",",""):juce::StringArray::fromTokens(line," \t","");
         if(!line.containsChar(','))parts.removeEmptyStrings();
         for(auto& part:parts){part=part.trim();if(part.isEmpty()){error="Missing headphone CSV field.";return false;}}
@@ -128,14 +142,15 @@ bool readHeadphoneMagnitude(const juce::File& file,std::array<Curve,2>& curves,j
         if(hasHeader)
         {
             if(header||!curves[0].hz.empty()||(parts.size()!=2&&parts.size()!=3)||!parts[1].equalsIgnoreCase("leftDb")||(parts.size()==3&&!parts[2].equalsIgnoreCase("rightDb")))
-            {error="Headphone CSV header must be frequencyHz,leftDb[,rightDb].";return false;}
+            {error=juce::String::fromUTF8("열 제목을 frequencyHz,leftDb 또는 frequencyHz,leftDb,rightDb로 지정하세요.");return false;}
             header=true;columns=parts.size();continue;
         }
-        if((parts.size()!=2&&parts.size()!=3)||(columns!=0&&parts.size()!=columns)){error="Headphone magnitude needs Hz,leftDb[,rightDb] with consistent columns; third column is RIGHT dB, not phase.";return false;}
+        if((parts.size()!=2&&parts.size()!=3)||(columns!=0&&parts.size()!=columns)||(parts.size()==3&&!header))
+        {error=juce::String::fromUTF8("양귀는 frequencyHz,leftDb,rightDb 제목을 사용하세요. REW는 위상을 빼고 주파수와 음압 두 열로 저장하세요.");return false;}
         columns=parts.size();double hz=0,left=0,right=0;
-        if(!parse(parts[0],hz)||!parse(parts[1],left)||(columns==3&&!parse(parts[2],right))||!within(hz,.01,24000)||!within(left,-240,240)||!within(right,-240,240)||(!curves[0].hz.empty()&&hz<=curves[0].hz.back())||curves[0].hz.size()>=16384)
+        if(!parse(parts[0],hz)||!parse(parts[1],left)||(columns==3&&!parse(parts[2],right))||!within(hz,.01,24000)||!within(left,-240,240)||(!phase&&!within(right,-240,240))||(!curves[0].hz.empty()&&hz<=curves[0].hz.back())||curves[0].hz.size()>=16384)
         {error="Headphone magnitude requires strictly increasing finite Hz and finite dB (no duplicate rows).";return false;}
-        if(columns==2)right=left;
+        if(columns==2||phase)right=left;
         curves[0].hz.push_back(hz);curves[1].hz.push_back(hz);curves[0].db.push_back(left);curves[1].db.push_back(right);
     }
     if(curves[0].hz.size()<2){error="Headphone magnitude requires at least two rows.";return false;}
@@ -233,9 +248,9 @@ std::vector<PeqBandConfig> fit (const std::vector<double>& frequency, const std:
         for (auto i : order)
         {
             if (frequency[i] < settings.lowHz || frequency[i] > settings.highHz || std::abs (desired[i]-current[i]) < .15) continue;
-            bool near = false;
-            for (auto old : centres) near |= std::abs (std::log2 (frequency[i]/frequency[old])) < 1.0/6.0;
-            if (! near) centres.push_back (i);
+            bool close = false;
+            for (auto old : centres) close |= std::abs (std::log2 (frequency[i]/frequency[old])) < 1.0/6.0;
+            if (! close) centres.push_back (i);
             if (centres.size() == 4) break;
         }
         PeqBandConfig best; bool found = false; auto bestScore = score;

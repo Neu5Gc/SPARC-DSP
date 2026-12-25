@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "SpatialMessageText.h"
 #include "Spatialization/SpatialPreparationAnalysis.h"
 #include "UiTheme.h"
 #include "ResponsePlotFrame.h"
@@ -75,7 +76,7 @@ public:
         g.drawText("dB",(int)plot.getX()-48,(int)plot.getY()-20,44,18,juce::Justification::right);
         g.drawText("ms",(int)plot.getRight()+4,(int)plot.getBottom()+5,28,18,juce::Justification::left);
         if(!data||!*data)
-        {g.drawFittedText(data?data->error:juce::String::fromUTF8("표시할 적용 필터가 없습니다."),plot.toNearestInt(),juce::Justification::centred,3);return;}
+        {g.drawFittedText(data?spatial::spatialErrorText(data->error,"FL 응답을 표시할 수 없습니다."):juce::String::fromUTF8("표시할 적용 필터가 없습니다."),plot.toNearestInt(),juce::Justification::centred,3);return;}
     }
 private:
     void setTooltipText()

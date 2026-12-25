@@ -5,6 +5,7 @@
 #include "RetargetableBrirConvolver.h"
 #include "ItdGeometryEstimate.h"
 #include <atomic>
+#include <functional>
 #include <thread>
 #include <mutex>
 
@@ -55,9 +56,11 @@ private:
 class TrackedStereoXtc final
 {
 public:
+    using PoseWork = std::function<TrackedStereoXtcDesign::Snapshot(const ListenerPose&,const std::function<bool()>&)>;
     ~TrackedStereoXtc();
+    bool prepareWithWorker(std::shared_ptr<const TrackedStereoXtcDesign>,int,juce::String&,PoseWork);
     bool prepare(std::shared_ptr<const TrackedStereoXtcDesign>,int,juce::String&);
-    bool enqueue(const ListenerPose&)noexcept; // one control producer, bounded queue
+    bool enqueue(const ListenerPose&)noexcept; // one control producer, latest pose only
     bool process(const float*const*,float*const*,int)noexcept;
     void reset()noexcept{convolver.reset();}
     int latencySamples()const noexcept{return convolver.latencySamples();} // Reference delay belongs to the graph.
@@ -69,9 +72,14 @@ public:
 private:
     std::shared_ptr<const TrackedStereoXtcDesign> design;
     RetargetableBrirConvolver convolver;
-    std::array<ListenerPose,64> poses{};
-    std::array<std::uint64_t,64> poseGenerations{};
-    std::atomic<unsigned> read{0},write{0};
+    struct Request { ListenerPose pose; std::uint64_t generation=0; };
+    // Producer and worker each own a slot. Only the middle slot is exchanged.
+    static constexpr unsigned pendingBit=4;
+    std::array<Request,3> poses{};
+    std::atomic<unsigned> middle{1};
+    unsigned producer=0;
+    ListenerPose lastRequested{};
+    std::atomic<std::uint64_t> failedGeneration{0},appliedGeneration{0};
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> requested{0},prepared{0},applied{0},rejected{0},failures{0};
     std::atomic<double> workerMs{0};

@@ -46,7 +46,7 @@ public:
                 auto& b=buttons[i];
                 b.setButtonText(juce::String::fromUTF8(names[i]));
                 b.setTitle(juce::String::fromUTF8(hints[i]));
-                b.setTooltip(b.getTitle()+juce::String::fromUTF8(". Windows 입력은 유지합니다. 선택 후 적용 상태를 확인하세요."));
+                b.setTooltip(b.getTitle()+juce::String::fromUTF8(". 입력 형식은 유지됩니다. 선택 후 적용 상태를 확인하세요."));
             }
         }
         for(int i=0;i<4;++i)

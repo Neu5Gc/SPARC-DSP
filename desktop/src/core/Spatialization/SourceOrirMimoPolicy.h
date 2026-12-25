@@ -36,7 +36,7 @@ inline juce::String effectiveBrirSourceIdentity(const SpatialConfiguration& c,
 {
     if(cancel&&cancel())return {};
     auto* value=new juce::DynamicObject;juce::var recipe(value);
-    auto upstream=c;upstream.rawBrirPlayback=true;upstream.destination=RenderDestination::headphones;
+    auto upstream=c;upstream.brirPreparation=effectiveBrirPreparation(c);upstream.rawBrirPlayback=true;upstream.destination=RenderDestination::headphones;
     const auto saved=serialise(upstream);
     value->setProperty("stage","effective-original-v1-prefix-align-bass-etc");
     value->setProperty("brirPlaybackTaps",c.brirPlaybackTaps);
@@ -198,7 +198,7 @@ inline BrirSourcePreparationResult prepareEffectiveBrirSource(const std::vector<
     const SpatialConfiguration& c,const std::vector<float>& target,juce::String& report,
     const std::function<bool()>& cancel={},bool processOmnidirectional=true)
 {
-    auto result=prepareBrirSource(source,c.brirPreparation,target,cancel,{},processOmnidirectional);
+    auto result=prepareBrirSource(source,effectiveBrirPreparation(c),target,cancel,{},processOmnidirectional);
     if(!result)return result;
     if(c.headphoneRoom.decayEnabled)
     {

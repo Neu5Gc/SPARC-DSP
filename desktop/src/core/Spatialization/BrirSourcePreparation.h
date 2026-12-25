@@ -36,6 +36,7 @@ struct BrirSourcePreparationResult
     double bassBridgeGainDb = 0.0, crossoverMaximumWeightError = 0.0;
     double worstCancellationDb = 0.0, worstCancellationFrequencyHz = 0.0;
     int delaySamples = 0;
+    int commonLeadSamples = 0; // Direct reference already in the BRIR, before bass and MIMO delays.
     juce::String report, error;
     explicit operator bool() const noexcept { return error.isEmpty() && ! responses.empty(); }
 };

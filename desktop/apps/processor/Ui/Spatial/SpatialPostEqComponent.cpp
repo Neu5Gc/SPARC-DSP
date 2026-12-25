@@ -1,5 +1,6 @@
 #include "Persistence/AppPaths.h"
 #include "SpatialPostEqComponent.h"
+#include "SpatialMessageText.h"
 #include "UiTheme.h"
 
 #include "Spatialization/SquigLinkImport.h"
@@ -80,7 +81,7 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     squigStatus.setJustificationType (juce::Justification::topLeft);
     squigUrl.setTextToShowWhenEmpty ("https://earphonesarchive.squig.link/?share=...", ui::textColour());
     squigUrl.setTooltip (juce::String::fromUTF8("Squiglink 공유 URL을 붙여넣으세요. 목록 조회는 EQ를 변경하지 않습니다. 그래프 표시 보상·목표 기울기를 제외한 원본 측정을 가져옵니다."));
-    squigTarget.setTooltip ("Import this target's shape as relative dB: subtract its median level over the current Low/High correction range. Graph tilt and compensation are not applied.");
+    squigTarget.setTooltip (juce::String::fromUTF8("목표 곡선의 모양만 상대 dB로 가져옵니다. 현재 보정 범위(‘자동 설정 사용’이면 20 Hz–20 kHz)의 중앙값을 뺍니다. 사이트 그래프의 기울기와 보상은 적용하지 않습니다."));
     squigUrl.onTextChange = [this] { invalidateSquig(); squigCatalog.reset(); squigSelection.clear (juce::dontSendNotification); updateSquigControls(); };
     squigFetch.onClick = [this] { fetchSquigLink(); };
     squigUrl.onReturnKey = [this] { if (! squigBusy) fetchSquigLink(); };
@@ -132,7 +133,6 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     {content.addAndMakeVisible(*c);c->setVisible(headphones);}
     for(auto* button:{&frontalImport,&frontalHeadphoneImport,&frontalGenerate,&frontalDisable,&frontalCancelImport})ui::styleSecondaryButton(*button);
     for(auto* label:{&frontalHelp,&frontalStatus}){label->setColour(juce::Label::textColourId,ui::textColour());label->setJustificationType(juce::Justification::topLeft);}
-    frontalHelp.setText(juce::String::fromUTF8("Personal frontal reference — ordinary stereo with Spatial Bypass only. Import matching acoustic ear-probe measurements of a flat frontal source and your headphones. BRIR/HRTF playback is not supported. Your source declaration does not verify the incoming audio."),juce::dontSendNotification);
     identify(frontalImport,"postEq.frontalImport");identify(frontalHeadphoneImport,"postEq.frontalHeadphoneImport");identify(frontalGenerate,"postEq.frontalGenerate");
     identify(frontalDisable,"postEq.frontalDisable");identify(frontalCancelImport,"postEq.frontalCancel");identify(ordinaryStereoInput,"postEq.ordinaryStereo");identify(frontalStatus,"postEq.frontalStatus");
     frontalImport.onClick=[this]{chooseFrontalMeasurement(true);};frontalHeadphoneImport.onClick=[this]{chooseFrontalMeasurement(false);};
@@ -145,7 +145,7 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     for(auto* c:std::initializer_list<juce::Label*>{&sourceLabel,&roleLabel,&policySummary,&pairSummary,&identityLabel,&siteLabel})
     {c->setColour(juce::Label::textColourId,ui::textColour());c->setFont(juce::FontOptions(16.0f));}
     policySummary.setJustificationType(juce::Justification::topLeft);pairSummary.setJustificationType(juce::Justification::topLeft);
-    responseSource.addItem("File",1);responseSource.addItem("Squiglink",2);responseSource.setSelectedId(1,juce::dontSendNotification);
+    responseSource.addItem(juce::String::fromUTF8("파일"),1);responseSource.addItem("Squiglink",2);responseSource.setSelectedId(1,juce::dontSendNotification);
     responseRole.addItem(juce::String::fromUTF8("재생 헤드폰 / IEM"),1);responseRole.addItem(juce::String::fromUTF8("기준 헤드폰 · 같은 측정 사이트"),2);responseRole.addItem(juce::String::fromUTF8("동일 기준 헤드폰 · 내 측정"),3);responseRole.setSelectedId(1,juce::dontSendNotification);
     identify(responseSource,"postEq.responseSource");identify(responseRole,"postEq.responseRole");identify(managedPolicy,"postEq.managedPolicy");
     identify(conservativeTreble,"postEq.conservativeTreble");identify(referencePair,"postEq.referencePair");identify(referenceIdentity,"postEq.referenceIdentity");identify(referenceSite,"postEq.referenceSite");identify(policySummary,"postEq.policySummary");identify(pairSummary,"postEq.pairSummary");
@@ -161,9 +161,9 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     referenceIdentity.onFocusLost=identityChanged;referenceIdentity.onReturnKey=identityChanged;
     referenceSite.onFocusLost=identityChanged;referenceSite.onReturnKey=identityChanged;
     referencePair.onClick=[this]{settings.headphone.referencePairEnabled=referencePair.getToggleState();refreshControls();edited();};
-    managedPolicy.setTooltip("Explicitly apply bounded automatic correction and the selected treble policy. Saved legacy limits remain stored; opening this page does not change them.");
+    managedPolicy.setTooltip(juce::String::fromUTF8("자동 보정을 20 Hz–20 kHz, 최대 +6 / −18 dB, 24밴드로 제한하고 선택한 고역 평활화를 적용합니다. 예전에 저장한 한도는 그대로 남으며 이 화면을 열어도 바뀌지 않습니다."));
     managedPolicy.onClick=[this]{settings.headphone.managedPolicy=true;settings.headphone.conservativeTreble=conservativeTreble.getToggleState();refreshControls();edited();};
-    conservativeTreble.setTooltip("Keep automatic correction through 20 kHz, with Gaussian smoothing widening from 4 to 8 kHz to at least 2/3 octave (1/3 octave when off). Wider design smoothing is retained. Manual EQ is unchanged.");
+    conservativeTreble.setTooltip(juce::String::fromUTF8("자동 보정은 20 kHz까지 유지하고 4–8 kHz에서 평활화 폭을 점차 넓혀 최소 2/3옥타브로 만듭니다(끄면 1/3옥타브). 이미 더 넓게 설정한 평활화는 그대로 씁니다. 수동 EQ는 바뀌지 않습니다."));
     conservativeTreble.onClick=[this]{if(settings.headphone.managedPolicy){settings.headphone.conservativeTreble=conservativeTreble.getToggleState();refreshControls();edited();}};
     ui::styleSecondaryButton(managedPolicy);
     advanced.onClick = [this] { refreshControls(); };
@@ -223,7 +223,9 @@ void SpatialPostEqComponent::refreshControls()
     const bool csv=juce::File::isAbsolutePath(h.impulseFile)&&juce::File(h.impulseFile).hasFileExtension("csv;txt");
     const bool inverseActive = settings.enabled && h.enabled;
     leftChannel.setEnabled(inverseActive && !csv);rightChannel.setEnabled(inverseActive && !csv);
-    impulse.setTooltip("WAV: selected ear channels. CSV/TXT: frequencyHz,leftDb[,rightDb]; no phase column. Mono dB is shared by both ears. Final IIR correction remains separate from BRIR.");
+    impulse.setTooltip(juce::String::fromUTF8("WAV는 귀 채널을 선택하세요. 양귀 표는 frequencyHz,leftDb,rightDb 제목을 쓰세요. REW의 주파수·음압·위상 표는 음압만 양귀에 적용합니다."));
+    targetFile.setTooltip(juce::String::fromUTF8("주파수(Hz)와 레벨(dB) 표를 선택하세요. FRD의 위상 열은 제외합니다."));
+    transferFile.setTooltip(targetFile.getTooltip());
     fileLabel(impulseLabel,h.impulseFile,juce::String::fromUTF8("헤드폰 WAV / 크기 응답 CSV 없음"));fileLabel(targetLabel,h.targetCurveFile,juce::String::fromUTF8("평탄 목표 (대응 기준만)"));fileLabel(transferLabel,h.transferCurveFile,juce::String::fromUTF8("기준 변환 없음"));
     for(auto* c:std::initializer_list<juce::Component*>{&inverseEnabled,&impulse,&targetFile,&transferFile,&clearImpulse,&clearTarget,&clearTransfer,&impulseLabel,&targetLabel,&transferLabel,&leftChannel,&rightChannel,&leftLabel,&rightLabel,&low,&high,&boost,&cut,&lowLabel,&highLabel,&boostLabel,&cutLabel,&smoothing,&smoothingLabel,&maximumBands,&maximumBandsLabel,&referenceNote})c->setVisible(headphones);
     const bool showAdvanced = headphones && advanced.getToggleState();
@@ -232,11 +234,11 @@ void SpatialPostEqComponent::refreshControls()
         c->setVisible (showAdvanced);
     advanced.setVisible (headphones); advancedSummary.setVisible (headphones);
     juce::String summary;
-    if (h.targetCurveFile.isNotEmpty()) summary += "Target: " + juce::File (h.targetCurveFile).getFileName();
+    if (h.targetCurveFile.isNotEmpty()) summary += juce::String::fromUTF8("목표: ") + juce::File (h.targetCurveFile).getFileName();
     if (h.transferCurveFile.isNotEmpty()) summary += (summary.isEmpty() ? "" : " | ")
-        + juce::String ("Reference: ") + juce::File (h.transferCurveFile).getFileName();
+        + juce::String::fromUTF8("기준 변환: ") + juce::File (h.transferCurveFile).getFileName();
     advancedSummary.setText (summary.isEmpty() ? juce::String::fromUTF8("선택 목표·기준 변환 없음.")
-        : (inverseActive ? "Configured: " : "Retained (inverse bypassed): ") + summary, juce::dontSendNotification);
+        : juce::String::fromUTF8 (inverseActive ? "설정됨 · " : "저장만 됨 (보정 꺼짐) · ") + summary, juce::dontSendNotification);
     advancedSummary.setTooltip (summary);
     for (auto* c : std::initializer_list<juce::Component*> { &impulse, &targetFile, &transferFile,
         &clearImpulse, &clearTarget, &clearTransfer, &low, &high, &boost, &cut, &smoothing, &maximumBands })
@@ -274,14 +276,17 @@ void SpatialPostEqComponent::refreshControls()
     managedPolicy.setVisible(headphones&&!h.managedPolicy);
     for(auto* c:std::initializer_list<juce::Component*>{&low,&high,&boost,&cut,&lowLabel,&highLabel,&boostLabel,&cutLabel,&maximumBands,&maximumBandsLabel})c->setVisible(false);
     for(auto* c:std::initializer_list<juce::Component*>{&leftChannel,&rightChannel,&leftLabel,&rightLabel})c->setVisible(headphones&&responseKind()==0&&waveChannelsVisible&&!csv);
-    updateSquigControls();resized();
+    updateSquigControls();
     mode.setEnabled(!h.frontalReferenceEnabled);
+    frontalHelp.setText(juce::String::fromUTF8("개인 정면 기준은 외부 귀 프로브로 측정한 정면 스피커와 착용 헤드폰의 JSON 한 쌍이 필요합니다. 이 앱은 해당 JSON을 만들지 않습니다. 공간 처리를 우회한 일반 스테레오 재생에만 적용합니다."),juce::dontSendNotification);
+    frontalHelp.setTooltip("sparc.frontal-headphone-measurement v1, frontal-flat-direct / worn-headphone");
+    resized();
     frontalDisable.setEnabled(h.frontalReferenceEnabled);
     frontalGenerate.setEnabled(frontalDraft.has_value()&&frontalHeadphoneDraft.has_value()&&!squigBusy);
     if(frontalDraft||frontalHeadphoneDraft)
-        frontalStatus.setText("Frontal: "+(frontalDraft?frontalDraft->measurementId:juce::String("not selected"))+" | Headphone: "+(frontalHeadphoneDraft?frontalHeadphoneDraft->measurementId:juce::String("not selected"))
-            +"\n"+(frontalDraft?"Listener: "+frontalDraft->listenerId+" | Evidence: "+frontalDraft->evidence:juce::String{})
-            +"\nMagnitude shape only; one common level per pair retains L/R differences. Generation uses separate manual banks; all banks stay saved.",juce::dontSendNotification);
+        frontalStatus.setText(juce::String::fromUTF8("정면: ")+(frontalDraft?frontalDraft->measurementId:juce::String::fromUTF8("선택 안 함"))+juce::String::fromUTF8(" | 헤드폰: ")+(frontalHeadphoneDraft?frontalHeadphoneDraft->measurementId:juce::String::fromUTF8("선택 안 함"))
+            +"\n"+(frontalDraft?juce::String::fromUTF8("청취자: ")+frontalDraft->listenerId+juce::String::fromUTF8(frontalDraft->evidence=="synthetic"?" | 측정 근거: 합성 데이터":" | 측정 근거: 실측"):juce::String{})
+            +juce::String::fromUTF8("\n크기 응답의 모양만 사용합니다. 측정마다 좌우 공통 레벨 하나로 맞춰 좌우 차이를 유지합니다. 생성에는 별도 수동 뱅크를 쓰며 모든 뱅크는 저장된 채 남습니다."),juce::dontSendNotification);
     else frontalStatus.setText(juce::String::fromUTF8("기준 JSON 측정 두 개를 선택하세요. 가져오기는 초안만 준비합니다. 생성·적용은 직접 실행해야 합니다. 합성 데이터는 개인 실측 근거가 아닙니다."),juce::dontSendNotification);
 }
 void SpatialPostEqComponent::edited()
@@ -324,14 +329,17 @@ void SpatialPostEqComponent::timerCallback()
                 const auto cancelled=[state,id=request->generation]{return !state->alive||state->generation.load()!=id;};
                 auto result=std::make_shared<spatial::SpatialPostEqDesign>();
                 try{*result=spatial::designSpatialPostEq(request->settings,request->headphones,cancelled,spatial::PostEqSourceContext::offlineFrontalStereoAuthoring);}
-                catch(const std::exception& e){result->error=e.what();}catch(...){result->error="Unexpected preview error.";}
+                catch(const std::exception& e){result->error=juce::String::fromUTF8(e.what());}catch(...){result->error=juce::String::fromUTF8("미리 보기를 계산하는 중 오류가 생겼습니다.");}
                 if(!cancelled())juce::MessageManager::callAsync([safe,state,id=request->generation,result]
                 {
                     if(!state->alive||state->generation.load()!=id||!safe)return;
                     safe->preview=result;safe->updatePreviewPlot();
                     if(safe->frontalApplyPending)safe->apply.setEnabled(result->error.isEmpty());
-                    safe->status.setText(result->error.isNotEmpty()?"Preview: "+result->error
-                        :(safe->settings.enabled?result->report:juce::String(safe->headphones?juce::String::fromUTF8("헤드폰 EQ 우회 중. "):juce::String::fromUTF8("후단 EQ 우회 중. "))+result->report),juce::dontSendNotification);
+                    const auto error=spatial::spatialErrorText(result->error,"측정 파일의 귀 채널과 주파수·레벨 열을 확인하세요.");
+                    const auto report=spatial::spatialReportText(result->report);
+                    safe->status.setTooltip(error);
+                    safe->status.setText(error.isNotEmpty()?juce::String::fromUTF8("EQ 미리 보기 실패 · ")+error.upToFirstOccurrenceOf("\n",false,false)
+                        :(safe->settings.enabled?report:juce::String(safe->headphones?juce::String::fromUTF8("헤드폰 EQ 우회 중. "):juce::String::fromUTF8("후단 EQ 우회 중. "))+report),juce::dontSendNotification);
                 });
             }
         }).detach();
@@ -350,12 +358,12 @@ void SpatialPostEqComponent::updatePreviewPlot()
         && settings.enabled && headphones && settings.headphone.enabled
             ? preview->automaticBands[(size_t) bankIndex()] : std::vector<PeqBandConfig> {});
     manualEditor->setPreviewNotice (preview && preview->error.isNotEmpty()
-        ? "Preview failed; see details below. Not the installed response."
-        : ! preview ? "Updating draft; generated correction pending."
+        ? juce::String::fromUTF8("미리 보기 실패. 아래 내용을 확인하세요. 현재 적용된 응답이 아닙니다.")
+        : ! preview ? juce::String::fromUTF8("초안을 갱신하는 중입니다. 자동 보정은 아직 계산되지 않았습니다.")
         : ! settings.enabled ? juce::String::fromUTF8("EQ 우회 중. 편집 가능한 초안입니다.")
         : headphones && settings.headphone.enabled
-            ? "Manual + inverse + gain. Not the installed response."
-            : "Manual EQ + gain. Not the installed response.");
+            ? juce::String::fromUTF8("수동 EQ + 역보정 + 게인. 현재 적용된 응답이 아닙니다.")
+            : juce::String::fromUTF8("수동 EQ + 게인. 현재 적용된 응답이 아닙니다."));
 }
 void SpatialPostEqComponent::invalidateSquig()
 {
@@ -420,7 +428,7 @@ void SpatialPostEqComponent::fetchSquigLink()
     {
         auto catalog = std::make_shared<spatial::squig::Catalog>();
         try { *catalog = spatial::squig::catalogue (link, cancel); }
-        catch (...) { catalog->error = "Unable to read the Squiglink curve list."; }
+        catch (...) { catalog->error = juce::String::fromUTF8("Squiglink 곡선 목록을 읽지 못했습니다."); }
         if (cancel()) return;
         juce::MessageManager::callAsync ([state, generation, safe, catalog]
         { if (state->alive && state->generation.load() == generation && safe) safe->installSquigCatalog (catalog, generation); });
@@ -436,13 +444,13 @@ void SpatialPostEqComponent::installSquigCatalog (std::shared_ptr<const spatial:
         for (size_t i = 0; i < squigCatalog->items.size(); ++i)
         {
             const auto& item = squigCatalog->items[i];
-            squigSelection.addItem (item.name + (item.target ? " [Target]" : " [Response]"), (int) i + 1);
+            squigSelection.addItem (item.name + juce::String::fromUTF8 (item.target ? " [목표]" : " [응답]"), (int) i + 1);
             if (initial == 1 && squigCatalog->items[0].target && ! item.target) initial = (int) i + 1;
         }
         squigSelection.setSelectedId (initial, juce::dontSendNotification);
-        squigStatus.setText ("Choose a response or target, then import it. Source curves are used; displayed target tilt / compensation is not included.", juce::dontSendNotification);
+        squigStatus.setText (juce::String::fromUTF8("응답이나 목표를 고른 뒤 가져오세요. 원본 곡선을 쓰며 사이트에 표시되는 목표 기울기·보상은 포함하지 않습니다."), juce::dontSendNotification);
     }
-    else squigStatus.setText (squigCatalog->error, juce::dontSendNotification);
+    else squigStatus.setText (spatial::spatialErrorText (squigCatalog->error, "Squiglink 곡선 목록을 읽지 못했습니다."), juce::dontSendNotification);
     updateSquigControls();
 }
 void SpatialPostEqComponent::importSquigSelection (bool asTarget)
@@ -453,7 +461,7 @@ void SpatialPostEqComponent::importSquigSelection (bool asTarget)
     if (item.target != asTarget || responseKind()==4 || (asTarget&&(settings.headphone.referencePairEnabled||responseKind()!=0))) return;
     const int kind=responseKind();
     invalidateSquig(); squigBusy = true; updateSquigControls();
-    squigStatus.setText ("Downloading " + item.name + "...", juce::dontSendNotification);
+    squigStatus.setText (item.name + juce::String::fromUTF8(" 다운로드 중..."), juce::dontSendNotification);
     const auto state = squigState; const auto generation = state->generation.load();
     const auto directory = app_paths::getSharedDataDirectory().getChildFile ("Squiglink");
     const auto lowHz = settings.headphone.managedPolicy ? 20.0 : settings.headphone.lowHz;
@@ -468,13 +476,13 @@ void SpatialPostEqComponent::importSquigSelection (bool asTarget)
             error = result.error; report = result.report;
             if (result) file = spatial::squig::save (*catalog, item, result, directory, error, cancel);
         }
-        catch (...) { error = "Unexpected Squiglink import error."; }
+        catch (...) { error = juce::String::fromUTF8("가져오는 중 오류가 생겼습니다."); }
         if (cancel()) return;
         juce::MessageManager::callAsync ([state, generation, safe, file, error, report, asTarget, kind]
         {
             if (! state->alive || state->generation.load() != generation || ! safe || safe->accepted) return;
             if (error.isNotEmpty())
-            { safe->squigBusy = false; safe->updateSquigControls(); safe->squigStatus.setText (error + " Existing EQ retained.", juce::dontSendNotification); return; }
+            { safe->squigBusy = false; safe->updateSquigControls(); safe->squigStatus.setText (spatial::spatialFailureText ("곡선을 가져오지 못했습니다. 기존 EQ는 그대로 유지됩니다.", error), juce::dontSendNotification); return; }
             safe->installSquigFile (file, asTarget, report, generation, kind);
         });
     });
@@ -486,7 +494,7 @@ void SpatialPostEqComponent::installSquigFile (const juce::File& file, bool asTa
     if(asTarget&&settings.headphone.referencePairEnabled)return;
     installResponseFile(file,asTarget?1:kind);
     updateSquigControls();
-    squigStatus.setText (report + " Saved and selected.", juce::dontSendNotification);
+    squigStatus.setText (spatial::spatialReportText (report) + juce::String::fromUTF8(" 저장하고 선택했습니다."), juce::dontSendNotification);
 }
 int SpatialPostEqComponent::responseKind() const noexcept
 {return responseRole.getSelectedId()==2?3:responseRole.getSelectedId()==3?4:0;}
@@ -511,7 +519,7 @@ void SpatialPostEqComponent::chooseFile(int kind)
 {
     if(chooser)return;
     invalidateSquig();
-    chooser=std::make_unique<juce::FileChooser>(kind==0||kind==4?"Measured response: WAV or Hz,leftDb[,rightDb] CSV":"Frequency response: Hz and dB",juce::File{},kind==0||kind==4?"*.wav;*.csv;*.txt":"*.txt;*.csv;*.frd");
+    chooser=std::make_unique<juce::FileChooser>(kind==0||kind==4?impulse.getTooltip():targetFile.getTooltip(),juce::File{},kind==0||kind==4?"*.wav;*.csv;*.txt":"*.txt;*.csv;*.frd");
     juce::Component::SafePointer<SpatialPostEqComponent> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,kind](const juce::FileChooser& f)
     {
@@ -551,7 +559,7 @@ void SpatialPostEqComponent::loadFrontalMeasurement(const juce::File& file,bool 
     queueSquigWork([state,generation,safe,file,frontal](const auto& cancel)
     {
         spatial::FrontalReferenceMeasurement measurement;juce::String error;
-        try{spatial::readFrontalMeasurement(file,measurement,error,cancel);}catch(...){error="Personal reference import failed.";}
+        try{spatial::readFrontalMeasurement(file,measurement,error,cancel);}catch(...){error=juce::String::fromUTF8("개인 측정 파일을 읽는 중 오류가 생겼습니다.");}
         if(cancel())return;
         juce::MessageManager::callAsync([state,generation,safe,measurement=std::move(measurement),error,frontal]()mutable
         {if(state->alive&&state->generation.load()==generation&&safe)safe->installFrontalMeasurement(std::move(measurement),frontal,generation,error);});
@@ -561,7 +569,7 @@ void SpatialPostEqComponent::installFrontalMeasurement(spatial::FrontalReference
 {
     if(accepted||squigState->generation.load()!=generation)return;
     squigBusy=false;updateSquigControls();
-    if(error.isNotEmpty()){refreshControls();frontalStatus.setText(error,juce::dontSendNotification);return;}
+    if(error.isNotEmpty()){refreshControls();frontalStatus.setText(spatial::spatialErrorText(error,"개인 측정 파일을 가져오지 못했습니다."),juce::dontSendNotification);return;}
     if(measurement.role!=(frontal?"frontal-flat-direct":"worn-headphone"))
     {refreshControls();frontalStatus.setText(juce::String::fromUTF8("측정 용도가 다릅니다. 정면 또는 헤드폰으로 명시된 파일을 선택하세요."),juce::dontSendNotification);return;}
     (frontal?frontalDraft:frontalHeadphoneDraft)=std::move(measurement);
@@ -572,7 +580,7 @@ void SpatialPostEqComponent::generateFrontalReference()
 {
     if(accepted||!frontalDraft||!frontalHeadphoneDraft||squigBusy)return;
     spatial::FrontalHeadphoneReference pair{*frontalDraft,*frontalHeadphoneDraft};juce::String error;
-    if(!spatial::validateFrontalReference(pair,error)){frontalStatus.setText(error,juce::dontSendNotification);return;}
+    if(!spatial::validateFrontalReference(pair,error)){frontalStatus.setText(spatial::spatialErrorText(error,"두 측정으로 보정을 만들 수 없습니다."),juce::dontSendNotification);return;}
     auto& h=settings.headphone;
     if(!ordinaryStereoInput.getToggleState()||h.referencePairEnabled||h.targetCurveFile.isNotEmpty()||h.transferCurveFile.isNotEmpty())
     {frontalStatus.setText(juce::String::fromUTF8("먼저 일반 스테레오 입력을 확인하고 사이트 기준 추정을 끄거나 공통 목표·기존 전달 응답을 해제하세요. 저장값은 덮어쓰지 않습니다."),juce::dontSendNotification);return;}
@@ -589,7 +597,7 @@ bool SpatialPostEqComponent::flushPendingLiveEdits(juce::String& error)
     const auto value=settings;const auto callback=commitCallback;
     const juce::Component::SafePointer<SpatialPostEqComponent> safe(this);
     if(callback)callback(value);
-    if(!safe){error="The correction editor closed while saving pending changes.";return false;}
+    if(!safe){error=juce::String::fromUTF8("변경을 저장하는 중에 헤드폰 보정 창이 닫혔습니다.");return false;}
     return true;
 }
 void SpatialPostEqComponent::accept()

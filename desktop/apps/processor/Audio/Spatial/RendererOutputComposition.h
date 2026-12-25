@@ -6,6 +6,11 @@
 
 namespace xtc::spatial
 {
+inline juce::String composedFirLengthError()
+{
+    return juce::String::fromUTF8("합성한 FIR이 ")+juce::String(MimoConvolver::maxTapsPerPath)
+        +juce::String::fromUTF8("샘플을 초과했습니다. 연결한 필터의 길이를 줄이세요.");
+}
 // Control/worker only. Preserve D*C and complete FIR support.
 // PreparedOutputMatrices retains the legacy partition delay separately.
 // Archive coefficients remain separate for exact migration.
@@ -21,12 +26,12 @@ inline bool composeRendererOutputs(const OutputMatrixFilters& filters,
         if(cancelled&&cancelled()){error="Renderer output composition superseded.";return false;}
         const auto full=c.taps.size()+d.taps.size()-1;
         const auto size=full;
-        if(size>MimoConvolver::maxTapsPerPath){error="Composed room/output response exceeds 131072 samples; no coefficients were truncated.";return false;}
+        if(size>MimoConvolver::maxTapsPerPath){error=composedFirLengthError();return false;}
         auto& sum=sums[{d.output,c.input}];
         if(size>sum.size())
         {
             bytes+=(size-sum.size())*sizeof(float);
-            if(bytes>64u*1024u*1024u){error="Composed room/output response exceeds 64 MiB.";return false;}
+            if(bytes>64u*1024u*1024u){error=juce::String::fromUTF8("합성 FIR 메모리 한도(64 MiB)를 초과했습니다. 필터 길이나 연결 수를 줄이세요.");return false;}
             sum.resize(size,0.f);
         }
         if(c.taps.size()==1||d.taps.size()==1)
@@ -64,7 +69,7 @@ inline bool composeModelledStage(const OutputMatrixFilters& filters,std::vector<
     using Z=std::complex<float>;using Key=std::pair<int,int>;
     size_t maximum=0,pairs=0;bool allScalar=true;std::map<Key,size_t> lengths;
     for(const auto& c:filters.c)for(const auto& d:filters.d)if(c.output==d.input&&!c.taps.empty()&&!d.taps.empty())
-    {const auto length=c.taps.size()+d.taps.size()-1;if(length>(size_t)MimoConvolver::maxTapsPerPath){error="Modelled transfer exceeds full FIR capacity.";return false;}
+    {const auto length=c.taps.size()+d.taps.size()-1;if(length>(size_t)MimoConvolver::maxTapsPerPath){error=composedFirLengthError();return false;}
         maximum=std::max(maximum,length);++pairs;allScalar&=c.taps.size()==1||d.taps.size()==1;auto& used=lengths[{d.output,c.input}];used=std::max(used,length);}
     if(pairs<16||allScalar)return composeRendererOutputs(filters,result,error,cancel);
     int order=0,n=1;while((size_t)n<maximum){n*=2;++order;}
