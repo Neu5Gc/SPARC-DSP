@@ -47,7 +47,8 @@ inline File read(const std::filesystem::path& path, bool filter = false, bool co
         const auto id = word(in,4);
         const auto size = word(in,4);
         pos += 8;
-        check(pos + size + (size & 1) <= end, "WAV chunk exceeds container");
+        // Some writers leave out the pad byte after an odd last chunk.
+        check(pos + size <= end, "WAV chunk exceeds container");
         if (id == 0x20746d66)
         {
             check(!code && size >= 16, "Invalid fmt chunk");
@@ -78,7 +79,9 @@ inline File read(const std::filesystem::path& path, bool filter = false, bool co
         }
         pos += size + (size & 1);
     }
-    check(code && count && count <= (filter ? 32u : 16u) && rate >= 32000 && rate <= 96000
+    if (code && (rate < 32000 || rate > 96000))
+        throw std::runtime_error("Unsupported sample rate " + std::to_string(rate) + " Hz. Use 32000 to 96000 Hz");
+    check(code && count && count <= (filter ? 32u : 16u)
           && stride == bits/8 * count && bytes && bytes % stride == 0, "Invalid WAV geometry");
     // Validate the entire RIFF structure, then decode just the preview.
     // Ordinary exports and FIRs retain their original size limits.

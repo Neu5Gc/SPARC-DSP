@@ -665,6 +665,67 @@ void reconstruct(const Channels& channels, const std::vector<size_t>& active, Re
         }
     }
 }
+
+bool excessiveLateEnergy(const BinauralMimoChannel& before, const BinauralMimoChannel& after,
+                         const Source& source, double rate, const Settings& s, const Cancel& cancel) {
+    const double direct = std::max(before.directSamples[0], before.directSamples[1]);
+    const auto start = size_t(std::ceil(direct + .080*rate));
+    const auto support = std::max(after.ears[0].size(), after.ears[1].size());
+    const double horizon = rate*s.analysisHorizonMs/1000;
+    auto filtered = [&](const std::vector<float>& input, size_t length) {
+        Vec padded(length);
+        std::copy_n(input.begin(), std::min(input.size(), length), padded.begin());
+        return band(std::move(padded), rate, s.lowHz, s.highHz);
+    };
+    const auto late = [start](const Vec& v) {
+        return std::inner_product(v.begin()+start, v.end(), v.begin()+start, 0.);
+    };
+    for (int ear = 0; ear < 2; ++ear) {
+        poll(cancel);
+        // Respect an explicit prefix of a longer decay. If data ran out first,
+        // include the entire synthesized tail, even beyond the last nonzero sample.
+        const bool prefix = source.end[ear] == int(std::floor(before.directSamples[ear]+horizon));
+        const auto end = prefix ? std::min(support, size_t(std::ceil(direct+horizon))) : support;
+        if (start >= end) continue;
+        const auto x = filtered(before.ears[ear], end);
+        const double original = late(x), corrected = late(filtered(after.ears[ear], end));
+        // Require both a 1 dB increase and excess above -80 dB of the original band energy.
+        if (corrected > original*std::pow(10., .1) && corrected-original > 1e-8*dot(x, x))
+            return true;
+    }
+    return false;
+}
+
+void assessCorrection(const Channels& channels, const std::vector<Source>& sources,
+                      const std::vector<size_t>& active, Result& out,
+                      double rate, const Settings& s, const Cancel& cancel) {
+    using Outcome = BinauralMimoOutcome;
+    for (auto p : active) {
+        auto& fit = out.fits[p];
+        if (!fit.rows) {
+            fit.outcome = Outcome::nothingToFit;
+            continue;
+        }
+        if (out.outcome == Outcome::nothingToFit) out.outcome = Outcome::identity;
+        const bool changed = std::any_of(active.begin(), active.end(),
+            [&](size_t j){ return !out.deltaFilters[j][p].empty(); });
+        fit.outcome = changed ? Outcome::corrected : Outcome::identity;
+        if (!changed) continue;
+        if (excessiveLateEnergy(channels[p], out.responses[p], sources[p], rate, s, cancel)) {
+            // Dropping just one column would invalidate the joint determinant certificate.
+            out.outcome = Outcome::lateEnergyFallback;
+            out.responses = channels;
+            for (auto& row : out.deltaFilters) for (auto& filter : row) filter.clear();
+            out.maxCoherentRowDriveDb = out.maxEqualPhaseRowDriveDb = out.maxRssRowDriveDb = 0;
+            out.minDiagonalModulus = out.minDeterminantModulus = 1;
+            for (auto j : active)
+                out.fits[j].outcome = out.fits[j].rows ? Outcome::lateEnergyFallback : Outcome::nothingToFit;
+            break;
+        }
+        out.outcome = Outcome::corrected;
+    }
+    if (out.outcome != Outcome::corrected) out.appliedAlpha = 0;
+}
 }
 
 Result designBinauralLowBandMimo(const Channels& channels, double rate, const Settings& s,
@@ -714,11 +775,19 @@ Result designBinauralLowBandMimo(const Channels& channels, double rate, const Se
         }
         makeFilters(trains, active, out, rate, s, cancel);
         reconstruct(channels, active, out, rate, s, cancel);
+        assessCorrection(channels, sources, active, out, rate, s, cancel);
+        poll(cancel);
         std::ostringstream report;
         report << "Direct binaural 2 x " << active.size() << ", " << s.lowHz << ".." << s.highHz
                << " Hz, stride " << out.stride << ", zero bulk delay, alpha " << out.appliedAlpha
                << ", peak coherent/RSS " << out.maxCoherentRowDriveDb << "/"
                << out.maxRssRowDriveDb << " dB.";
+        if (out.outcome == BinauralMimoOutcome::lateEnergyFallback)
+            report << " Identity retained: correction increased late low-band energy.";
+        else if (out.outcome == BinauralMimoOutcome::nothingToFit)
+            report << " Identity retained: no decay samples to fit.";
+        else if (out.outcome == BinauralMimoOutcome::identity)
+            report << " Identity retained: no correction applied.";
         out.report = report.str();
     } catch (const std::exception& e) {
         out = {};
