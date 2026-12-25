@@ -393,7 +393,7 @@ RoutingPresetCardComponent::RoutingPresetCardComponent (RoutingComponent& ownerT
     validationConsole.setColour (juce::TextEditor::highlightColourId, ui::selectionColour());
     validationConsole.setColour (juce::TextEditor::highlightedTextColourId, ui::textColour());
     validationConsole.setColour (juce::CaretComponent::caretColourId, juce::Colours::transparentBlack);
-    ui::restyleEditorContent (validationConsole, juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+    ui::restyleEditorContent (validationConsole, ui::consoleFont());
 }
 
 void RoutingPresetCardComponent::refreshFromState()
@@ -418,7 +418,7 @@ void RoutingPresetCardComponent::refreshValidationLog (const juce::String& text,
     validationConsole.setColour (juce::TextEditor::textColourId, consoleTextColour);
     validationConsole.setColour (juce::TextEditor::highlightedTextColourId, consoleTextColour);
     validationConsole.setText (text, juce::dontSendNotification);
-    ui::restyleEditorContent (validationConsole, juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+    ui::restyleEditorContent (validationConsole, ui::consoleFont());
 }
 
 juce::String RoutingPresetCardComponent::getSelectedPresetName() const

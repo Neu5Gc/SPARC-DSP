@@ -12,4 +12,7 @@ void createLinkGroup (std::vector<LinkGroup>& groups, ChannelLayer layer, int ho
 void removeLinkGroup (std::vector<LinkGroup>& groups, int groupIndex);
 void addChannelToLinkGroup (std::vector<LinkGroup>& groups, int groupIndex, int channelIndex);
 void removeChannelFromLinkGroup (std::vector<LinkGroup>& groups, int groupIndex, int channelIndex);
+// Copies the host's correction to its members. A member keeps its own role,
+// position and signal source: a linked SUB still plays the SUB feed.
+void copyLinkedChannelSettings (RoutingState&, ChannelLayer layer, int hostChannel);
 } // namespace xtc

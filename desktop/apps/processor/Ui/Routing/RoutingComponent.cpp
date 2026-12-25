@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 namespace xtc
 {
@@ -155,13 +156,21 @@ private:
         stopTimer();
         if (! dirty) return true;
         juce::String error;
-        if (! validInputToneConfig (draft)) error = "Invalid content EQ settings; the current sound is retained.";
+        if (! validInputToneConfig (draft)) error = juce::String::fromUTF8("음원 EQ 값이 잘못되었습니다. 현재 소리를 유지합니다.");
         const juce::Component::SafePointer<InputToneEditor> safe(this);
         const bool installed = error.isEmpty() && applyConfig && applyConfig (draft, error);
-        if (!safe) {if(failure)*failure="The content EQ editor closed while saving changes.";return false;}
+        if (!safe) {if(failure)*failure=juce::String::fromUTF8("변경을 저장하는 동안 음원 EQ 편집기가 닫혔습니다.");return false;}
+        if (! installed && liveMode && failure == nullptr && isTransientRoutingError (error))
+        {
+            // An earlier change is still fading in. Keep this one and try again.
+            pendingInstallDeadlineMs = juce::Time::getMillisecondCounterHiRes();
+            startTimer (30);
+            return false;
+        }
         if (! installed)
         {
-            if(error.isEmpty())error="The content EQ change could not be installed.";
+            closeWhenInstalled = false;
+            if(error.isEmpty())error=juce::String::fromUTF8("음원 EQ를 설치하지 못했습니다.");
             if(failure)*failure=error;
             status.setText(juce::String::fromUTF8("마지막 변경을 반영하지 못했습니다. 재시도하거나 대기 변경을 버리고 다시 여세요."),juce::dontSendNotification);
             status.setTooltip(juce::String::fromUTF8("상세 원인: ")+error);
@@ -176,11 +185,15 @@ private:
         status.setText (juce::String::fromUTF8("음원 EQ 변경을 반영했습니다."), juce::dontSendNotification);
         if(liveMode){apply.setVisible(false);discard.setVisible(false);cancel.setButtonText(juce::String::fromUTF8("닫기"));}
         resized();
+        if (std::exchange (closeWhenInstalled, false)) close();
         return true;
     }
     void requestClose()
     {
-        if (liveMode && !flushPending()) return;
+        const juce::Component::SafePointer<InputToneEditor> safe (this);
+        closeWhenInstalled = liveMode && dirty;
+        const bool closing = closeWhenInstalled;
+        if ((liveMode && !flushPending()) || closing || !safe) return;
         close();
     }
     void close()
@@ -192,7 +205,7 @@ private:
     const juce::String fullDescription=juce::String::fromUTF8("공간·장치 보정 전 모든 음원과 SUB/TR에 공통 적용됩니다. 측정 신호는 제외하며 출력 전환에도 유지됩니다. 증폭해도 음량이 자동으로 낮아지지 않으니 출력 피크를 확인하세요.");
     InputToneConfig draft;
     std::function<bool(const InputToneConfig&, juce::String&)> applyConfig;
-    bool liveMode=false, dirty=false;
+    bool liveMode=false, dirty=false, closeWhenInstalled=false;
     double pendingInstallDeadlineMs=0.0;
     std::function<void()> dismissEditor;
     juce::ToggleButton enabled;
@@ -393,7 +406,7 @@ RoutingComponent::RoutingComponent (AppStateStore& stateStore, AudioEngine& engi
     playbackStatus=std::make_unique<PlaybackStatusComponent>(audioEngine);
     playbackStatus->readMeasurementOwner=[this]{return readMeasurementOwner?readMeasurementOwner():PlaybackMeasurementOwner::none;};
     playbackStatus->readOutputRecovery=[this](PlaybackRecoveryAction current)
-    {return playbackOutputs?playbackOutputRecoveryAction(current,playbackOutputs->state(),(int)playbackOutputs->outputLabels().size(),playbackOutputs->rendererRetryAvailable()):current;};
+    {return playbackOutputs?playbackOutputRecoveryAction(current,playbackOutputs->state(),(int)playbackOutputs->outputLabels().size(),playbackOutputs->rendererRetryAvailable(),audioEngine.getOutputTopologyIdentifier()):current;};
     playbackStatus->onPreferredHeightChanged=[this]
     {resized();if(preferredContentSizeChangedCallback)preferredContentSizeChangedCallback();};
     playbackStatus->onRecovery=[this](PlaybackRecoveryAction action)
@@ -676,14 +689,17 @@ bool RoutingComponent::featureContextCurrent(std::uint64_t token,std::uint64_t r
 }
 bool RoutingComponent::hasPendingLiveEdits() const noexcept
 {
+    if(interactionController&&interactionController->hasPendingEdits())return true;
     if(auto* editor=dynamic_cast<ui::InlineFeatureEditor*>(activeFeatureEditor.getComponent()))return editor->hasPendingLiveEdits();
     return false;
 }
 bool RoutingComponent::flushPendingLiveEdits(juce::String& error)
 {
+    if(interactionController&&!interactionController->flushPendingEdits(error))return false;
     if(auto* editor=dynamic_cast<ui::InlineFeatureEditor*>(activeFeatureEditor.getComponent()))return editor->flushPendingLiveEdits(error);
     return true;
 }
+void RoutingComponent::settlePendingLiveEdits(){if(interactionController)interactionController->settlePendingEdits();}
 void RoutingComponent::invalidateFeatureEditors()
 {
     ++featureGeneration;
@@ -713,15 +729,18 @@ void RoutingComponent::attachPlaybackOutputs(PlaybackOutputController& controlle
 {playbackOutputs=&controller;playbackSettings->attachOutputs(controller);resized();}
 void RoutingComponent::detachPlaybackOutputs(){playbackOutputs=nullptr;playbackSettings->detachOutputs();}
 OutputRole RoutingComponent::getLayoutOutputRole(int index) const noexcept
-{if(playbackOutputs&&juce::isPositiveAndBelow(index,(int)playbackOutputs->state().layout.outputChannels.size()))return playbackOutputs->state().layout.outputChannels[(size_t)index].role;return getHardwareOutputRole(index);}
+{
+    if(playbackOutputs)if(const auto roles=playbackOutputs->layoutRoles();juce::isPositiveAndBelow(index,(int)roles.size()))return roles[(size_t)index];
+    return getHardwareOutputRole(index);
+}
 bool RoutingComponent::setSpeakerLayout (const std::vector<juce::String>& positions, juce::String& error,bool usePlaybackLayout,
                                          const RoutingState* assignmentBaseline)
 {
     if(usePlaybackLayout&&playbackOutputs)return playbackOutputs->setLayout(positions,error);
     if (positions.size() != routingState.outputChannels.size())
-    { error = "Output count changed. Reload the speaker layout."; return false; }
+    { error = juce::String::fromUTF8 ("출력 수가 바뀌었습니다. 스피커 배치를 다시 불러오세요."); return false; }
     if(assignmentBaseline&&assignmentBaseline->outputChannels.size()!=positions.size())
-    {error="Shared output count changed. Reload the speaker layout.";return false;}
+    {error=juce::String::fromUTF8 ("출력 수가 바뀌었습니다. 스피커 배치를 다시 불러오세요.");return false;}
     juce::StringArray used;
     auto candidate = routingState;
     // Managed playback may currently have the other environment's physical
@@ -744,7 +763,7 @@ bool RoutingComponent::setSpeakerLayout (const std::vector<juce::String>& positi
             && name == "SUB" + juce::String (name.substring (3).getIntValue());
         if ((! speaker && ! sub && !headphone && name != "None" && name != "Custom" && name != "TR")
             || ((speaker || sub || headphone) && used.contains (name)))
-        { error = "Every speaker and SUB position must be unique and valid."; return false; }
+        { error = juce::String::fromUTF8 ("스피커·SUB 식별자는 유효하고 중복되지 않아야 합니다."); return false; }
         if (speaker || sub || headphone) used.add (name);
         candidate.outputChannels[i].speakerPosition = name;
         auto& output=candidate.outputChannels[i];
@@ -759,7 +778,7 @@ bool RoutingComponent::setSpeakerLayout (const std::vector<juce::String>& positi
         if(headphone)output.source=name=="HPL"?OutputSourceSelect::programBusLeft:OutputSourceSelect::programBusRight;
     }
     if(used.contains("HPL")!=used.contains("HPR"))
-    {error="Assign both Headphone L and Headphone R.";return false;}
+    {error=juce::String::fromUTF8 ("헤드폰 왼쪽과 오른쪽을 모두 지정하세요.");return false;}
     const auto previous = routingState;
     routingState = std::move (candidate);
     if (! syncEngineToState (&error)) { routingState = previous; return false; }
@@ -830,7 +849,7 @@ bool RoutingComponent::setRoomCorrectionDelays (const std::vector<std::pair<int,
     {
         if (! juce::isPositiveAndBelow (index, (int) candidate.outputChannels.size())
             || ! std::isfinite (delay) || delay < 0.0 || delay > 999.0)
-        { error = "Calculated Output delay is outside the supported 0-999 ms range."; return false; }
+        { error = juce::String::fromUTF8 ("계산한 출력 지연이 0~999 ms 범위를 벗어났습니다. 측정과 거리를 확인하세요."); return false; }
         candidate.outputChannels[(size_t) index].dsp.delayMs = delay;
     }
     const auto previous = routingState; routingState = std::move (candidate);
@@ -858,7 +877,7 @@ OutputRole RoutingComponent::getHardwareOutputRole (int outputIndex) const noexc
 juce::String RoutingComponent::getHardwareOutputConvolutionStatus (int outputIndex) const
 {
     if (! juce::isPositiveAndBelow (outputIndex, (int) routingState.outputChannels.size()))
-        return "Unavailable";
+        return juce::String::fromUTF8 ("사용할 수 없음");
 
     return buildConvolutionStatusText (ChannelLayer::hardwareOutput, outputIndex);
 }
@@ -870,8 +889,8 @@ RoutingComponent::getHardwareOutputFirStatus (int outputIndex) const
     if (! juce::isPositiveAndBelow (
             outputIndex, (int) routingState.outputChannels.size()))
     {
-        presentation.sourceText = "Unavailable";
-        presentation.stateText = "Output is not active";
+        presentation.sourceText = juce::String::fromUTF8 ("사용할 수 없음");
+        presentation.stateText = juce::String::fromUTF8 ("이 출력이 켜져 있지 않습니다.");
         presentation.phase = measurements::RoomCorrectionApplyPhase::rejected;
         return presentation;
     }
@@ -891,11 +910,12 @@ RoutingComponent::getHardwareOutputFirStatus (int outputIndex) const
         && correction->installedFilterFilePath == loaded->filePath
         && correction->installedMeasurementDisplayName.isNotEmpty();
 
+    presentation.hasFilter = configured || runtimeInstalled;
     if (correctionInstalled)
         presentation.sourceText =
-            "Room Correction: " + correction->installedMeasurementDisplayName;
+            juce::String::fromUTF8 ("실내 보정: ") + correction->installedMeasurementDisplayName;
     else
-        presentation.sourceText = configured || runtimeInstalled ? "Manual FIR" : "No channel FIR";
+        presentation.sourceText = presentation.hasFilter ? juce::String::fromUTF8 ("직접 지정한 FIR") : juce::String::fromUTF8 ("개별 FIR 없음");
 
     if (hasPendingConvolutionRestore (ChannelLayer::hardwareOutput, outputIndex))
     {
@@ -910,33 +930,31 @@ RoutingComponent::getHardwareOutputFirStatus (int outputIndex) const
     {
         presentation.phase = measurements::RoomCorrectionApplyPhase::pending;
         presentation.stateText =
-            "Request pending: " + correction->latestMeasurementDisplayName;
+            juce::String::fromUTF8 ("적용 대기 중: ") + correction->latestMeasurementDisplayName;
     }
     else if (correction != nullptr
              && correction->latestPhase
                     == measurements::RoomCorrectionApplyPhase::rejected)
     {
         presentation.phase = measurements::RoomCorrectionApplyPhase::rejected;
-        presentation.stateText = "Rejected: " + correction->latestReason;
+        presentation.stateText = juce::String::fromUTF8 ("적용하지 못함: ") + correction->latestReason;
     }
     else if (runtimeInstalled)
     {
         presentation.phase = measurements::RoomCorrectionApplyPhase::applied;
-        presentation.stateText = "Applied";
+        presentation.stateText = juce::String::fromUTF8 ("적용됨");
     }
     else if (configured)
     {
         presentation.phase = measurements::RoomCorrectionApplyPhase::rejected;
         presentation.stateText =
-            "Rejected: " + (runtimeError.isNotEmpty()
-                                ? runtimeError
-                                : juce::String (
-                                      "The FIR is not active in the audio runtime."));
+            juce::String::fromUTF8 ("적용하지 못함: ") + (runtimeError.isNotEmpty()
+                ? runtimeError : juce::String::fromUTF8 ("FIR가 재생 처리에 설치되지 않았습니다."));
     }
     else
     {
         presentation.phase = measurements::RoomCorrectionApplyPhase::none;
-        presentation.stateText = "Not applied";
+        presentation.stateText = juce::String::fromUTF8 ("적용 안 됨");
     }
     return presentation;
 }
@@ -984,7 +1002,7 @@ void RoutingComponent::openHardwareOutputEq (int outputIndex)
 bool RoutingComponent::setInputTone (const InputToneConfig& config, juce::String& error)
 {
     if (! validInputToneConfig (config))
-    { error = "Invalid content EQ settings; the current sound is retained."; return false; }
+    { error = juce::String::fromUTF8 ("음원 EQ 값이 잘못되었습니다. 현재 소리를 유지합니다."); return false; }
     if (routingState.inputTone == config) { error.clear(); return true; }
     routingState.inputTone = config;
     if (! syncEngineToState (&error)) return false;
@@ -1003,9 +1021,10 @@ void RoutingComponent::openInputToneEditor()
         expectedRevision=audioEngine.getRoutingRevision(),originalGeneration,token,bank,topology]
         (const InputToneConfig& config,juce::String& error) mutable
     {
-        if(!safe){error="Playback has closed.";return false;}
+        if(!safe){error=juce::String::fromUTF8("재생 화면이 닫혔습니다.");return false;}
+        if(safe->canonicalNavigation)expectedRevision=safe->featureRoutingRevision;
         if(!safe->featureContextCurrent(token,expectedRevision,originalGeneration,bank,topology)||!(safe->routingState.inputTone==expected))
-        {error="Playback setup changed or editing is locked. Reopen the editor before changing content EQ.";return false;}
+        {error=juce::String::fromUTF8("재생 설정이 바뀌었거나 편집이 잠겼습니다. 음원 EQ를 다시 여세요.");return false;}
         if(!safe->setInputTone(config,error))return false;
         expected=safe->routingState.inputTone;expectedRevision=safe->audioEngine.getRoutingRevision();safe->featureRoutingRevision=expectedRevision;return true;
     };
@@ -1051,8 +1070,15 @@ bool RoutingComponent::setDeviceResponse (int index, bool tactile, const OutputR
         error = juce::String::fromUTF8 ("이 출력에 적용할 수 없는 보정입니다.");
         return false;
     }
-    (tactile ? output.trCalibration : output.speakerCalibration) = calibration;
-    return syncEngineToState (&error);
+    interactionController->submitEdit (RoutingInteractionController::EditKind::calibration, ChannelLayer::hardwareOutput, index,
+        [index, tactile, calibration] (RoutingState& state)
+        {
+            auto& edited = state.outputChannels[(size_t) index];
+            (tactile ? edited.trCalibration : edited.speakerCalibration) = calibration;
+        });
+    if (interactionController->flushPendingEdits (error)) return true;
+    interactionController->cancelEdit (RoutingInteractionController::EditKind::calibration, ChannelLayer::hardwareOutput, index);
+    return false;
 }
 
 void RoutingComponent::chooseHardwareOutputConvolution (int outputIndex)
@@ -1072,10 +1098,12 @@ void RoutingComponent::clearHardwareOutputConvolution (int outputIndex)
     if (! juce::isPositiveAndBelow (outputIndex, (int) routingState.outputChannels.size()))
         return;
 
-    clearConvolutionAssignment (routingState, ChannelLayer::hardwareOutput, outputIndex);
-    applyLinkedChannelCopies (ChannelLayer::hardwareOutput, outputIndex);
-    syncEngineToState();
-    refreshLinkState();
+    interactionController->submitEdit (RoutingInteractionController::EditKind::filter, ChannelLayer::hardwareOutput, outputIndex,
+        [outputIndex] (RoutingState& state)
+        {
+            clearConvolutionAssignment (state, ChannelLayer::hardwareOutput, outputIndex);
+            copyLinkedChannelSettings (state, ChannelLayer::hardwareOutput, outputIndex);
+        });
 }
 
 void RoutingComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -1171,7 +1199,7 @@ RoutingComponent::OutputIdentity RoutingComponent::describeOutputIdentity(const 
     return result;
 }
 RoutingComponent::OutputIdentity RoutingComponent::getHardwareOutputIdentity(int index)const
-{return describeOutputIdentity(routingState,index,playbackOutputs?&playbackOutputs->state().layout:nullptr);}
+{return describeOutputIdentity(editedRoutingState(),index,playbackOutputs?&playbackOutputs->state().layout:nullptr);}
 bool RoutingComponent::isHardwareOutputMatrixOwned(int index)const
 {return playbackOutputs&&playbackOutputs->matrixOwnsOutput(index);}
 
@@ -1192,33 +1220,36 @@ RoutingComponent::OutputProcessingStatus RoutingComponent::getHardwareOutputProc
     {
         const auto graph = audioEngine.getSpatialGraph();
         if (!graph || audioEngine.getSpatialFault() != 0)
-            return { "Spatial fault", "The Renderer is enabled but its runtime graph is unavailable or reports a fault." };
+            return { juce::String::fromUTF8 ("공간 처리 오류"), juce::String::fromUTF8 ("공간 처리가 켜져 있지만 렌더러가 없거나 오류 상태입니다. 재생 상태에서 원인을 확인하세요.") };
         if (!graph->matchesOutputs (routingState.outputChannels))
-            return { "Spatial mismatch", "The installed Renderer graph does not match the current output layout." };
+            return { juce::String::fromUTF8 ("공간 처리 배치 다름"), juce::String::fromUTF8 ("설치된 렌더러가 현재 출력 배치와 다릅니다. 현재 배치로 다시 준비되면 바뀝니다.") };
         if (output.role == OutputRole::lfe || output.role == OutputRole::tr)
-            return { "Renderer feed", "This SUB/TR output uses its independent auxiliary feed and output EQ/FIR, not the Renderer BRIR/XTC path." };
+            return { juce::String::fromUTF8 ("SUB·TR 신호"), juce::String::fromUTF8 ("이 SUB·TR 출력은 별도 신호와 자체 EQ·FIR를 씁니다. BRIR·XTC는 거치지 않습니다.") };
         const auto& design = graph->design();
         const auto mapped = std::any_of (design.outputs.begin(), design.outputs.end(),
             [index] (const auto& path) { return path.output == index; });
         if (!mapped)
-            return { "No spatial route", "The installed Renderer graph has no signal route to this output." };
+            return { juce::String::fromUTF8 ("공간 신호 없음"), juce::String::fromUTF8 ("설치된 렌더러가 이 출력으로 보내는 신호가 없습니다.") };
         if(design.configuration.field.enabled)
-            return {"Common field",design.configuration.destination==spatial::RenderDestination::headphones
-                ? "Scene field and headphone correction feed the retained C/D and hardware output processing."
-                : "Scene field feeds the existing physical Stereo XTC, then retained C/D and hardware output correction. Check XTC activation in Renderer."};
+            return {juce::String::fromUTF8 ("공통 음장"),design.configuration.destination==spatial::RenderDestination::headphones
+                ? juce::String::fromUTF8 ("공통 음장과 헤드폰 보정을 거친 신호에 이 출력의 개별 처리를 더합니다.")
+                : juce::String::fromUTF8 ("공통 음장과 스피커 XTC를 거친 신호에 이 출력의 개별 처리를 더합니다. XTC 사용 여부는 재생 화면에서 확인하세요.")};
+        const auto xtc = installedSceneUsesXtc (design);
+        const auto label = xtc ? juce::String::fromUTF8 ("공간 FIR + XTC") : juce::String::fromUTF8 ("공간 FIR");
         if (design.configuration.rawBrirPlayback)
-            return { audioEngine.hasActiveFilters() && !audioEngine.isXtcBypassed() ? "Spatial FIR + XTC" : "Spatial FIR",
-                     "Raw BRIR feeds the independent Stereo XTC stage, then this output's RC/EQ/FIR. Renderer performs no BRIR correction or ITD alignment." };
+            return { label, juce::String::fromUTF8 (xtc ? "측정한 BRIR 원본이 XTC를 거쳐 이 출력의 개별 처리로 들어갑니다. "
+                                                       : "측정한 BRIR 원본이 이 출력의 개별 처리로 들어갑니다. ")
+                         + juce::String::fromUTF8 ("렌더러는 BRIR를 보정하거나 시간차를 맞추지 않습니다.") };
         if (design.configuration.destination == spatial::RenderDestination::speakers
             && !design.configuration.speakerXtcEnabled)
-            return { "Spatial downmix", "The installed Renderer uses speaker downmix with spatial XTC disabled. The extra FIR slot below is separate." };
-        return { "Spatial FIR", "The installed Renderer FIR graph feeds this output. The extra FIR slot below is separate; an empty slot does not disable Renderer FIR." };
+            return { juce::String::fromUTF8 ("공간 다운믹스"), juce::String::fromUTF8 ("렌더러가 XTC 없이 스피커용으로 다운믹스합니다. 아래 개별 FIR는 별도입니다.") };
+        return { label, juce::String::fromUTF8 ("렌더러의 공간 FIR가 이 출력에 적용됩니다. 아래 개별 FIR는 별도이며, 비어 있어도 공간 FIR는 꺼지지 않습니다.") };
     }
     const auto usesXtc = outputSourceIncludesProgramBus (output.source, 0)
                      || outputSourceIncludesProgramBus (output.source, 1);
     if (usesXtc && audioEngine.hasActiveFilters() && !audioEngine.isXtcBypassed())
-        return { "XTC FIR", "The stereo XTC FIR feeds this output. The extra output FIR slot below is separate." };
-    return { "Renderer feed", "This output uses its configured route. Output gain, delay, EQ and any assigned correction FIR remain active." };
+        return { "XTC FIR", juce::String::fromUTF8 ("스테레오 XTC FIR가 이 출력에 적용됩니다. 아래 개별 FIR는 별도입니다.") };
+    return { juce::String::fromUTF8 ("직접 출력"), juce::String::fromUTF8 ("공간 처리 없이 이 출력으로 보냅니다. 개별 게인·지연·EQ·FIR는 적용됩니다.") };
 }
 
 void RoutingComponent::timerCallback()
@@ -1398,7 +1429,7 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
     const auto currentTopology = getCurrentRoomCorrectionTargetSnapshot();
     if (! currentTopology)
     {
-        rejectRequest ("The current processor output topology is unavailable.");
+        rejectRequest (juce::String::fromUTF8 ("지금 출력 장치를 쓸 수 없습니다. 장치 설정에서 출력 장치를 확인하세요."));
         return;
     }
     if (! measurements::roomCorrectionApplyRequestMatchesTopology (
@@ -1409,34 +1440,34 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
     }
 
     if(request.expectedOutputPlantIdentifier.isNotEmpty() && request.expectedOutputPlantIdentifier != roomCorrectionPlantSignature(routingState))
-    { rejectRequest("Output correction settings changed after the set was submitted. Preview again."); return; }
+    { rejectRequest(juce::String::fromUTF8("적용하는 사이에 출력 보정 설정이 바뀌었습니다. 보정을 다시 생성하세요.")); return; }
     auto candidate = routingState;
     std::set<int> assignedChannels;
     for (const auto& channel : request.channels)
     {
         if (! juce::isPositiveAndBelow (channel.outputChannel, (int) candidate.outputChannels.size()))
         {
-            rejectRequest ("Output " + juce::String (channel.outputChannel + 1) + " is not active in the processor.");
+            rejectRequest (juce::String::fromUTF8 ("출력 ") + juce::String (channel.outputChannel + 1)
+                           + juce::String::fromUTF8 ("이 켜져 있지 않습니다. 장치 설정에서 출력 채널을 확인하세요."));
             return;
         }
         if (! assignedChannels.insert (channel.outputChannel).second)
         {
-            rejectRequest ("The request assigns one output more than once.");
+            rejectRequest (juce::String::fromUTF8 ("같은 출력에 보정이 두 번 지정되었습니다. 보정을 다시 생성하세요."));
             return;
         }
         const auto activeRole = candidate.outputChannels[(size_t) channel.outputChannel].role;
         if (activeRole != channel.expectedOutputRole)
         {
-            rejectRequest ("Output " + juce::String (channel.outputChannel + 1)
-                           + " role changed after filter design.");
+            rejectRequest (juce::String::fromUTF8 ("출력 ") + juce::String (channel.outputChannel + 1)
+                           + juce::String::fromUTF8 ("의 역할이 바뀌었습니다. 보정을 다시 생성하세요."));
             return;
         }
         if (measurements::isRestrictedRoomCorrectionRole (activeRole)
             && ! channel.restrictedRoleExplicitlyAuthorised)
         {
-            rejectRequest ("Output " + juce::String (channel.outputChannel + 1)
-                           + " is a restricted " + toDisplayString (activeRole)
-                           + " output and was not explicitly authorised for correction.");
+            rejectRequest (juce::String::fromUTF8 ("출력 ") + juce::String (channel.outputChannel + 1)
+                           + juce::String::fromUTF8 ("은 SUB·TR 출력입니다. 이 출력의 보정을 허용한 뒤 다시 적용하세요."));
             return;
         }
         const juce::File filterFile (channel.filterFilePath);
@@ -1444,8 +1475,8 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
         if (reader == nullptr || reader->numChannels != 1 || reader->lengthInSamples <= 0
             || std::abs (reader->sampleRate - request.sampleRate) > 0.5)
         {
-            rejectRequest ("Output " + juce::String (channel.outputChannel + 1)
-                           + " does not reference a valid mono FIR at the active sample rate.");
+            rejectRequest (juce::String::fromUTF8 ("출력 ") + juce::String (channel.outputChannel + 1)
+                           + juce::String::fromUTF8 ("의 보정 파일을 쓸 수 없습니다. 보정을 다시 생성하세요."));
             return;
         }
         assignCustomConvolutionFile (candidate,
@@ -1466,11 +1497,7 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
         if (! syncEngineToState (&installError))
         {
             refreshChannelPanelsAfterStateChange();
-            const auto retryableInstall =
-                installError.containsIgnoreCase ("hardware-output transition")
-                || installError.containsIgnoreCase ("audio device changed")
-                || installError.containsIgnoreCase ("routing state changed");
-            if (retryableInstall)
+            if (isTransientRoutingError (installError))
             {
                 // Keep the claimed request and its Pending state intact. The
                 // next timer pass recovers the same in-flight file and retries
@@ -1485,10 +1512,7 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
                 return;
             }
             rejectRequest (
-                "FIR runtime preparation failed: "
-                + (installError.isNotEmpty()
-                       ? installError
-                       : juce::String ("unknown runtime error")));
+                juce::String::fromUTF8 ("보정 FIR를 준비하지 못했습니다. ") + installError);
             return;
         }
 
@@ -1507,18 +1531,11 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
                     syncEngineToState (&rollbackError);
                 refreshChannelPanelsAfterStateChange();
                 rejectRequest (
-                    "Output " + juce::String (channel.outputChannel + 1)
-                    + " FIR runtime install failed: "
-                    + (installError.isNotEmpty()
-                           ? installError
-                           : juce::String ("unknown runtime error"))
+                    juce::String::fromUTF8 ("출력 ") + juce::String (channel.outputChannel + 1)
+                    + juce::String::fromUTF8 ("에 보정 FIR를 설치하지 못했습니다. ") + installError
                     + (rollbackSucceeded
                            ? juce::String()
-                           : " Rollback failed: "
-                                 + (rollbackError.isNotEmpty()
-                                        ? rollbackError
-                                        : juce::String (
-                                              "unknown rollback error"))));
+                           : juce::String::fromUTF8 (" 이전 설정으로 되돌리지도 못했습니다. ") + rollbackError));
                 return;
             }
         }
@@ -1783,7 +1800,7 @@ void RoutingComponent::tryRestoreSavedRouting()
     if (! audioEngine.isRoutingRestoreReady()
         || audioEngine.getMeasurementSession().isMeasurementWorkflowBusy())
     {
-        const juce::String waiting = "Saved routing is waiting for audio preparation. The saved configuration is retained.";
+        const juce::String waiting = juce::String::fromUTF8 ("저장된 출력 설정이 장치 준비를 기다리는 중입니다. 저장된 설정은 그대로 있습니다.");
         if (! savedRoutingRestoreFailed && savedRoutingRestoreStatus != waiting)
         {
             savedRoutingRestoreStatus = waiting;
@@ -1806,7 +1823,7 @@ void RoutingComponent::tryRestoreSavedRouting()
     juce::String error;
     if (! audioEngine.setRoutingState (*pendingSavedRouting, error))
     {
-        savedRoutingRestoreStatus = "Saved routing could not be applied; the saved configuration is retained. " + error;
+        savedRoutingRestoreStatus = juce::String::fromUTF8 ("저장된 출력 설정을 적용하지 못했습니다. 저장된 설정은 그대로 있습니다. ") + error;
         savedRoutingRestoreFailed = true;
         refreshChannelPanelsAfterStateChange();
         refreshRoutingValidationConsole();
@@ -1854,10 +1871,10 @@ bool RoutingComponent::syncEngineToState (juce::String* failureReason)
                 const auto& a=routingState.outputChannels[i];const auto& b=previous.outputChannels[i];
                 matrixEdit=matrixEdit||!(a.dsp==b.dsp)||!(a.convolution==b.convolution);
             }
-    if(matrixEdit)error="Matrix correction owns these outputs. Disable it in Playback before editing mono EQ, delay or FIR.";
+    if(matrixEdit)error=juce::String::fromUTF8 ("물리 출력 MIMO가 이 출력을 제어합니다. 개별 게인·지연·EQ·FIR를 편집하려면 먼저 MIMO 룸 보정에서 '물리 출력 MIMO 사용'을 끄세요.");
     const auto waitingForSavedDevices = pendingSavedRouting && ! audioEngine.isRoutingRestoreReady();
     if (waitingForSavedDevices)
-        error = "Saved routing is waiting for the selected audio devices; the pending configuration is retained.";
+        error = juce::String::fromUTF8 ("저장된 출력 설정이 선택한 장치를 기다리는 중입니다. 장치가 준비되면 다시 편집하세요.");
     if (matrixEdit || waitingForSavedDevices || ! audioEngine.setRoutingState (routingState, error))
     {
         routingState = previous;
@@ -1946,131 +1963,93 @@ void RoutingComponent::refreshLinkState()
 
 }
 
-void RoutingComponent::applyLinkedChannelCopies (ChannelLayer layer, int hostChannel)
+RoutingState RoutingComponent::editedRoutingState() const
 {
-    const auto groupIndex = findLinkGroupIndex (layer, hostChannel);
-    if (! isLinkGroupHost (groupIndex, hostChannel))
+    if (playbackOutputs != nullptr && playbackOutputs->showsStoredRouting())
+        return playbackOutputRouting (playbackOutputs->state(), routingState);
+    auto state = routingState;
+    applyPendingEditsTo (state);
+    return state;
+}
+
+void RoutingComponent::applyPendingEditsTo (RoutingState& state) const
+{
+    if (interactionController != nullptr)
+        interactionController->applyPendingEdits (state);
+}
+
+void RoutingComponent::editOutputLive (int outputIndex, bool delay, double value)
+{
+    if (interactionController == nullptr || ! juce::isPositiveAndBelow (outputIndex, (int) routingState.outputChannels.size()))
         return;
-
-    const auto hostConfig = getChannelConfig (layer, hostChannel);
-
-    for (const auto member : routingState.linkGroups[(size_t) groupIndex].memberChannels)
-    {
-        if (member == hostChannel)
-            continue;
-
-        getMutableChannelConfig (layer, member) = hostConfig;
-
-        if (layer == ChannelLayer::inputSource)
-            routingState.inputChannels[(size_t) member].convolution = routingState.inputChannels[(size_t) hostChannel].convolution;
-        else if (layer == ChannelLayer::hardwareOutput)
+    using Kind = RoutingInteractionController::EditKind;
+    interactionController->submitEdit (delay ? Kind::delay : Kind::gain, ChannelLayer::hardwareOutput, outputIndex,
+        [outputIndex, delay, value] (RoutingState& state)
         {
-            routingState.outputChannels[(size_t) member].source = routingState.outputChannels[(size_t) hostChannel].source;
-            routingState.outputChannels[(size_t) member].role = routingState.outputChannels[(size_t) hostChannel].role;
-            routingState.outputChannels[(size_t) member].convolution = routingState.outputChannels[(size_t) hostChannel].convolution;
-        }
-    }
-
-    refreshLinkState();
-}
-
-int RoutingComponent::findLinkGroupIndex (ChannelLayer layer, int channelIndex) const
-{
-    return xtc::findLinkGroupIndex (routingState.linkGroups, layer, channelIndex);
-}
-
-bool RoutingComponent::isLinkGroupHost (int groupIndex, int channelIndex) const
-{
-    return xtc::isLinkGroupHost (routingState.linkGroups, groupIndex, channelIndex);
-}
-
-bool RoutingComponent::isLinkGroupSlave (int groupIndex, int channelIndex) const
-{
-    return xtc::isLinkGroupSlave (routingState.linkGroups, groupIndex, channelIndex);
+            auto& dsp = state.outputChannels[(size_t) outputIndex].dsp;
+            (delay ? dsp.delayMs : dsp.gainDb) = value;
+            copyLinkedChannelSettings (state, ChannelLayer::hardwareOutput, outputIndex);
+        });
 }
 
 void RoutingComponent::handleLinkButtonPressed (ChannelLayer layer, int channelIndex, juce::Component& targetComponent)
 {
-    const auto groupIndex = findLinkGroupIndex (layer, channelIndex);
-
-    if (isLinkGroupHost (groupIndex, channelIndex))
+    // The strip shows the stored output while playback is held, so the button edits that one.
+    const auto links = editedRoutingState().linkGroups;
+    const auto groupIndex = xtc::findLinkGroupIndex (links, layer, channelIndex);
+    const auto submit = [layer, channelIndex] (RoutingComponent& target, RoutingInteractionController::Edit edit)
     {
-        removeLinkGroup (groupIndex);
-        syncEngineToState();
+        if (target.interactionController != nullptr)
+            target.interactionController->submitEdit (RoutingInteractionController::EditKind::links, layer, channelIndex, std::move (edit));
+    };
+
+    if (xtc::isLinkGroupHost (links, groupIndex, channelIndex))
+    {
+        submit (*this, [layer, channelIndex] (RoutingState& state)
+        {
+            const auto group = xtc::findLinkGroupIndex (state.linkGroups, layer, channelIndex);
+            if (xtc::isLinkGroupHost (state.linkGroups, group, channelIndex)) xtc::removeLinkGroup (state.linkGroups, group);
+        });
         return;
     }
 
     juce::PopupMenu menu;
-
     if (groupIndex < 0)
-        menu.addItem (1, "Create Group");
+        menu.addItem (1, juce::String::fromUTF8 ("새 연결 그룹 만들기"));
+    if (xtc::isLinkGroupSlave (links, groupIndex, channelIndex))
+        menu.addItem (2, juce::String::fromUTF8 ("연결 그룹에서 나가기"));
 
-    if (isLinkGroupSlave (groupIndex, channelIndex))
-        menu.addItem (2, "Leave Group");
-
-    int itemId = 10;
-    for (size_t index = 0; index < routingState.linkGroups.size(); ++index)
+    std::vector<int> hosts;
+    for (const auto& group : links)
     {
-        const auto& group = routingState.linkGroups[index];
         if (group.layer != layer || group.hostChannel == channelIndex)
             continue;
-
-        menu.addItem (itemId++, "Join Host " + juce::String (group.hostChannel + 1));
+        hosts.push_back (group.hostChannel);
+        auto name = juce::String::fromUTF8 ("출력 ") + juce::String (group.hostChannel + 1);
+        if (layer == ChannelLayer::hardwareOutput)
+            name = getHardwareOutputIdentity (group.hostChannel).target + " (" + name + ")";
+        menu.addItem (9 + (int) hosts.size(), name + juce::String::fromUTF8 (" 그룹에 연결"));
     }
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&targetComponent),
-                        [this, layer, channelIndex, groupIndex] (int result)
-                        {
-                            if (result == 1)
-                                createLinkGroup (layer, channelIndex);
-                            else if (result == 2 && groupIndex >= 0)
-                                removeChannelFromLinkGroup (groupIndex, channelIndex);
-                            else if (result >= 10)
-                            {
-                                int seen = 10;
-                                for (size_t index = 0; index < routingState.linkGroups.size(); ++index)
-                                {
-                                    if (routingState.linkGroups[index].layer != layer
-                                        || routingState.linkGroups[index].hostChannel == channelIndex)
-                                        continue;
-
-                                    if (seen++ == result)
-                                    {
-                                        addChannelToLinkGroup ((int) index, channelIndex);
-                                        break;
-                                    }
-                                }
-                            }
-
-                            refreshLinkState();
-                            syncEngineToState();
-                        });
-}
-
-void RoutingComponent::createLinkGroup (ChannelLayer layer, int hostChannel)
-{
-    xtc::createLinkGroup (routingState.linkGroups, layer, hostChannel);
-}
-
-void RoutingComponent::removeLinkGroup (int groupIndex)
-{
-    xtc::removeLinkGroup (routingState.linkGroups, groupIndex);
-}
-
-void RoutingComponent::addChannelToLinkGroup (int groupIndex, int channelIndex)
-{
-    if (! juce::isPositiveAndBelow (groupIndex, (int) routingState.linkGroups.size()))
-        return;
-
-    const auto layer = routingState.linkGroups[(size_t) groupIndex].layer;
-    const auto hostChannel = routingState.linkGroups[(size_t) groupIndex].hostChannel;
-    xtc::addChannelToLinkGroup (routingState.linkGroups, groupIndex, channelIndex);
-    applyLinkedChannelCopies (layer, hostChannel);
-}
-
-void RoutingComponent::removeChannelFromLinkGroup (int groupIndex, int channelIndex)
-{
-    xtc::removeChannelFromLinkGroup (routingState.linkGroups, groupIndex, channelIndex);
+        [safe = juce::Component::SafePointer<RoutingComponent> (this), layer, channelIndex, hosts, submit] (int result)
+        {
+            if (! safe || result == 0)
+                return;
+            const int host = result >= 10 ? hosts[(size_t) (result - 10)] : -1;
+            submit (*safe, [layer, channelIndex, result, host] (RoutingState& state)
+            {
+                const auto own = xtc::findLinkGroupIndex (state.linkGroups, layer, channelIndex);
+                if (result == 1 && own < 0) xtc::createLinkGroup (state.linkGroups, layer, channelIndex);
+                else if (result == 2) xtc::removeChannelFromLinkGroup (state.linkGroups, own, channelIndex);
+                else if (const auto target = xtc::findLinkGroupIndex (state.linkGroups, layer, host);
+                         xtc::isLinkGroupHost (state.linkGroups, target, host))
+                {
+                    xtc::addChannelToLinkGroup (state.linkGroups, target, channelIndex);
+                    copyLinkedChannelSettings (state, layer, host);
+                }
+            });
+        });
 }
 
 void RoutingComponent::chooseConvolutionFile (ChannelLayer layer, int channelIndex)
@@ -2081,6 +2060,15 @@ void RoutingComponent::chooseConvolutionFile (ChannelLayer layer, int channelInd
 
 juce::String RoutingComponent::buildConvolutionStatusText (ChannelLayer layer, int channelIndex) const
 {
+    // A stored output is not installed yet. What the engine still plays belongs to the previous one.
+    if (layer == ChannelLayer::hardwareOutput && playbackOutputs != nullptr && playbackOutputs->showsStoredRouting())
+    {
+        const auto stored = editedRoutingState();
+        const auto* assigned = convolutionAssignment (stored, layer, channelIndex);
+        if (! hasAssignedConvolution (assigned))
+            return xtc::buildConvolutionStatusText (stored, layer, channelIndex);
+        return juce::File (assigned->filePath).existsAsFile() ? juce::String::fromUTF8 ("FIR 적용 대기") : juce::String::fromUTF8 ("FIR 파일 없음");
+    }
     if (layer == ChannelLayer::hardwareOutput)
     {
         if (const auto loaded = audioEngine.getActiveHardwareOutputConvolution (channelIndex))
@@ -2088,19 +2076,20 @@ juce::String RoutingComponent::buildConvolutionStatusText (ChannelLayer layer, i
             const auto* rc = findRoomCorrectionOutputState (channelIndex);
             if (rc != nullptr && rc->installedFilterFilePath == loaded->filePath
                 && rc->installedMeasurementDisplayName.isNotEmpty())
-                return "RC FIR applied";
+                return juce::String::fromUTF8 ("실내 보정 FIR");
             return loaded->sourceChannelIndex >= 0
-                ? "Shared FIR ch " + juce::String (loaded->sourceChannelIndex + 1) : "Custom FIR";
+                ? juce::String::fromUTF8 ("다채널 FIR의 ") + juce::String (loaded->sourceChannelIndex + 1) + juce::String::fromUTF8 ("번") : juce::String::fromUTF8 ("직접 지정한 FIR");
         }
     }
     // The engine snapshot describes what is installed. A saved assignment that
     // has not restored yet must not look absent, nor claim to be audible.
     if (hasPendingConvolutionRestore (layer, channelIndex)
         && ! hasAssignedConvolution (convolutionAssignment (routingState, layer, channelIndex)))
-        return savedRoutingRestoreFailed ? "FIR restore failed" : "FIR restore pending";
+        return savedRoutingRestoreFailed ? juce::String::fromUTF8 ("FIR 복원 실패") : juce::String::fromUTF8 ("FIR 복원 대기");
+    const auto shown = editedRoutingState();
     if (layer == ChannelLayer::hardwareOutput
-        && hasAssignedConvolution (convolutionAssignment (routingState, layer, channelIndex)))
-        return "FIR not loaded";
+        && hasAssignedConvolution (convolutionAssignment (shown, layer, channelIndex)))
+        return juce::String::fromUTF8 ("FIR 불러오지 못함");
     return xtc::buildConvolutionStatusText (routingState, layer, channelIndex);
 }
 
@@ -2116,33 +2105,41 @@ bool RoutingComponent::hasPendingConvolutionRestore (ChannelLayer layer, int cha
 juce::String RoutingComponent::buildConvolutionStatusTooltip (ChannelLayer layer, int channelIndex) const
 {
     juce::String text =
-        "FIR assigned to this hardware channel only. XTC and Renderer BRIR filters "
-        "are separate processing stages; no channel FIR does not mean the full signal is dry.";
+        juce::String::fromUTF8 ("이 채널에만 지정한 FIR입니다. XTC와 공간 처리의 FIR는 별도 단계이므로, 개별 FIR가 없어도 그 처리는 적용됩니다.");
     if (layer == ChannelLayer::hardwareOutput)
     {
-        text = "Speaker/SUB output FIR, including filters applied by Room Correction.";
+        text = juce::String::fromUTF8 ("이 출력의 개별 FIR입니다. 실내 보정이 적용한 필터도 여기에 표시됩니다.");
+        if (playbackOutputs != nullptr && playbackOutputs->showsStoredRouting())
+        {
+            const auto stored = editedRoutingState();
+            if (const auto* assigned = convolutionAssignment (stored, layer, channelIndex); hasAssignedConvolution (assigned))
+                text << juce::String::fromUTF8 ("\n지정한 FIR: ") << assigned->filePath
+                     << (juce::File (assigned->filePath).existsAsFile() ? juce::String::fromUTF8 ("\n선택한 출력의 준비가 끝나면 적용합니다.")
+                                                                        : juce::String::fromUTF8 ("\n파일을 찾을 수 없습니다. 원래 폴더에 되돌리거나 지우고 다시 불러오세요."));
+            return text;
+        }
         if (const auto loaded = audioEngine.getActiveHardwareOutputConvolution (channelIndex))
         {
             text << "\n" << getHardwareOutputFirStatus (channelIndex).sourceText
-                 << "\nLoaded FIR: " << loaded->filePath;
+                 << juce::String::fromUTF8 ("\n재생 중인 FIR: ") << loaded->filePath;
         }
         else
         {
-            text << "\nNo output FIR is loaded in the audio runtime.";
+            text << juce::String::fromUTF8 ("\n지금 재생에 쓰는 개별 FIR가 없습니다.");
             if (const auto* configured = convolutionAssignment (routingState, layer, channelIndex);
                 hasAssignedConvolution (configured))
             {
                 juce::String reason;
                 audioEngine.isHardwareOutputConvolutionInstalled (channelIndex, *configured, reason);
-                text << "\nConfigured FIR: " << configured->filePath << "\n" << reason;
+                text << juce::String::fromUTF8 ("\n지정한 FIR: ") << configured->filePath << "\n" << reason;
             }
         }
     }
     if (hasPendingConvolutionRestore (layer, channelIndex))
     {
         text << "\n" << savedRoutingRestoreStatus
-             << "\nSaved FIR: " << convolutionAssignment (*pendingSavedRouting, layer, channelIndex)->filePath
-             << "\nCurrent channel: " << xtc::buildConvolutionStatusText (routingState, layer, channelIndex);
+             << juce::String::fromUTF8 ("\n저장된 FIR: ") << convolutionAssignment (*pendingSavedRouting, layer, channelIndex)->filePath
+             << juce::String::fromUTF8 ("\n현재 채널: ") << xtc::buildConvolutionStatusText (routingState, layer, channelIndex);
     }
     return text;
 }
@@ -2166,7 +2163,7 @@ void RoutingComponent::setInputPreampDb (double inputPreampDb)
 bool RoutingComponent::setAtmosGainDb(double db,juce::String& error)
 {
     if(pendingSavedRouting&&!audioEngine.isRoutingRestoreReady())
-    {error="Wait for the saved output state to restore.";return false;}
+    {error=juce::String::fromUTF8 ("저장된 출력 설정을 복원하는 중입니다. 잠시 뒤 다시 시도하세요.");return false;}
     if(!audioEngine.setAtmosProgrammeGainDb(db,error))return false;
     inputVolumeSavePending|=routingState.atmosGainDb!=db;
     routingState.atmosGainDb=db;observedRoutingRevision=audioEngine.getRoutingRevision();
@@ -2178,13 +2175,6 @@ void RoutingComponent::openPeqEditor (ChannelLayer layer, int channelIndex)
 {
     if (interactionController != nullptr)
         interactionController->openPeqEditor (layer, channelIndex);
-}
-
-ChannelDspConfig& RoutingComponent::getMutableChannelConfig (ChannelLayer layer, int channelIndex)
-{
-    if (layer == ChannelLayer::inputSource)
-        return routingState.inputChannels[(size_t) channelIndex].dsp;
-    return routingState.outputChannels[(size_t) channelIndex].dsp;
 }
 
 const ChannelDspConfig& RoutingComponent::getChannelConfig (ChannelLayer layer, int channelIndex) const

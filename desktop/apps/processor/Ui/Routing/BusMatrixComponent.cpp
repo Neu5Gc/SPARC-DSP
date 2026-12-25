@@ -1,5 +1,6 @@
 #include "BusMatrixComponent.h"
 
+#include "DecibelText.h"
 #include "UiTheme.h"
 
 #include <algorithm>
@@ -47,6 +48,28 @@ const BusMatrixCellSnapshot* BusMatrixViewSnapshot::cellAt (int source, int dest
 BusMatrixCellSnapshot* BusMatrixViewSnapshot::cellAt (int source, int destination) noexcept
 {
     return const_cast<BusMatrixCellSnapshot*> (std::as_const (*this).cellAt (source, destination));
+}
+
+std::vector<BusMatrixEditKind> busMatrixCellActions (const BusMatrixCellSnapshot& cell)
+{
+    if (! cell.connected || ! cell.editable) return {};
+    std::vector<BusMatrixEditKind> actions { BusMatrixEditKind::setGain };
+    if (cell.firEditable)
+    {
+        actions.push_back (BusMatrixEditKind::chooseFir);
+        if (cell.firDescription.isNotEmpty()) actions.push_back (BusMatrixEditKind::clearFir);
+    }
+    return actions;
+}
+
+bool parseBusMatrixGainDb (const juce::String& text, double& gain)
+{
+    const auto number = text.trim().trimCharactersAtEnd ("dDbB ");
+    if (number.isEmpty() || ! number.containsOnly ("0123456789.+-") || ! number.containsAnyOf ("0123456789")) return false;
+    const auto db = number.getDoubleValue();
+    if (! std::isfinite (db) || db < -60.0 || db > 12.0) return false;
+    gain = juce::Decibels::decibelsToGain (db, -100.0);
+    return true;
 }
 
 class BusMatrixComponent::MatrixView final : public juce::Component,
@@ -182,6 +205,7 @@ public:
         const auto indices = cellIndices (event.getPosition());
         if (indices.x < 0 || indices.y < 0) return;
         owner.selectCell (side, indices.x, indices.y, ! event.mods.isPopupMenu());
+        if (event.mods.isPopupMenu()) owner.showCellMenu();
     }
 
     void mouseMove (const juce::MouseEvent& event) override
@@ -212,12 +236,13 @@ public:
         }
         auto tooltip = view.sourceLabels[(size_t) indices.x] + " -> "
             + view.destinationLabels[(size_t) indices.y]
-            + (cell->connected ? " | " + juce::String (cell->gain, 3) + "x" : juce::String::fromUTF8(" | 연결 안 됨"));
+            + (cell->connected ? " | " + ui::decibelText (juce::Decibels::gainToDecibels (std::abs (cell->gain), -100.0f)) + " dB" : juce::String::fromUTF8(" | 연결 안 됨"));
         if (cell->firOwner.isNotEmpty()) tooltip += juce::String::fromUTF8(" | 담당: ") + cell->firOwner;
         if (cell->firDescription.isNotEmpty()) tooltip += " | FIR: " + cell->firDescription;
         tooltip += ! cell->editable || owner.stages[(size_t) owner.selectedStage].bypassed
             ? juce::String::fromUTF8(" | 읽기 전용 배분.")
-            : (cell->connected ? juce::String::fromUTF8(" | 클릭하면 연결을 해제합니다.") : juce::String::fromUTF8(" | 클릭하면 연결합니다."));
+            : (cell->connected ? juce::String::fromUTF8(" | 클릭하면 연결을 해제합니다. 오른쪽 클릭으로 음량")
+                                + (cell->firEditable ? juce::String::fromUTF8("과 FIR") : juce::String()) + juce::String::fromUTF8("를 설정합니다.") : juce::String::fromUTF8(" | 클릭하면 연결합니다."));
         setTooltip (tooltip);
     }
 
@@ -318,13 +343,15 @@ void BusMatrixComponent::updateInputMeters (const InputPeaks& peaks, std::uint32
     {
         const auto& peak = peaks[i];
         InputMeter next;
-        next.active = peak.hasData && std::uint32_t (nowMs - peak.updatedMs) < 500;
+        // The audio thread may publish after the caller sampled the clock.
+        const auto age = (std::int32_t) (nowMs - peak.updatedMs);
+        next.active = peak.hasData && age >= -100 && age < 500;
         if (next.active)
         {
             next.db = std::round (peak.peakDb * 10) / 10;
             if (next.db == 0.0f) next.db = 0.0f; // Do not format rounded negative zero as -0.0.
             next.clip = (peak.clippedSamples != 0 || peak.nonFiniteSamples != 0)
-                && std::uint32_t (nowMs - peak.lastClipMs) < 1000;
+                && (std::int32_t) (nowMs - peak.lastClipMs) < 1000;
             next.text = next.clip ? "CLIP" : next.db <= -160 ? "-inf" : juce::String (next.db, 1);
         }
         auto& current = inputMeters[i];
@@ -364,7 +391,10 @@ void BusMatrixComponent::setStages (std::array<BusMatrixStageSnapshot, 3> update
     // silently attach that selection to a different channel at the same index.
     if (oldView.sourceLabels != nextView.sourceLabels
         || oldView.destinationLabels != nextView.destinationLabels)
+    {
         selectedSource = selectedDestination = -1;
+        clearRememberedGains();
+    }
     for (auto& stage : updated)
         for (auto* view : { &stage.direct, &stage.beforeVst, &stage.afterVst })
         {
@@ -457,8 +487,66 @@ void BusMatrixComponent::selectCell (BusMatrixSide side, int source, int destina
     afterView->repaint();
 }
 
+void BusMatrixComponent::showCellMenu()
+{
+    const auto& view = viewFor (selectedSide);
+    const auto* cell = view.cellAt (selectedSource, selectedDestination);
+    if (cell == nullptr || stages[(size_t) selectedStage].bypassed) return;
+    const auto actions = busMatrixCellActions (*cell);
+    if (actions.empty()) return;
+    BusMatrixEdit edit;
+    edit.stage = selectedStage; edit.side = selectedSide;
+    edit.source = selectedSource; edit.destination = selectedDestination;
+    edit.connected = true; edit.gain = cell->gain; edit.firOwner = cell->firOwner;
+    juce::PopupMenu menu;
+    menu.addSectionHeader (view.sourceLabels[(size_t) selectedSource] + " -> " + view.destinationLabels[(size_t) selectedDestination]);
+    for (const auto action : actions)
+        menu.addItem ((int) action + 1, action == BusMatrixEditKind::setGain
+            ? juce::String::fromUTF8 ("음량... (") + ui::decibelText (juce::Decibels::gainToDecibels (std::abs (cell->gain), -100.0f)) + " dB)"
+            : action == BusMatrixEditKind::chooseFir ? juce::String::fromUTF8 ("FIR 불러오기...") : juce::String::fromUTF8 ("FIR 지우기"));
+    menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition(),
+        [safe = juce::Component::SafePointer<BusMatrixComponent> (this), edit, sources = view.sourceLabels, destinations = view.destinationLabels] (int result) mutable
+        {
+            if (safe == nullptr || result == 0 || safe->selectedStage != edit.stage) return;
+            const auto& current = safe->viewFor (edit.side);
+            if (current.sourceLabels != sources || current.destinationLabels != destinations) return;
+            edit.kind = (BusMatrixEditKind) (result - 1);
+            if (edit.kind == BusMatrixEditKind::setGain) safe->askForGain (edit);
+            else if (safe->onEdit) safe->onEdit (edit);
+        });
+}
+
+void BusMatrixComponent::askForGain (BusMatrixEdit edit)
+{
+    const auto& view = viewFor (edit.side);
+    auto* window = new juce::AlertWindow (juce::String::fromUTF8 ("경로 음량"),
+        view.sourceLabels[(size_t) edit.source] + " -> " + view.destinationLabels[(size_t) edit.destination]
+            + juce::String::fromUTF8 ("\n-60~+12 dB를 입력하세요."), juce::MessageBoxIconType::NoIcon, this);
+    window->addTextEditor ("gain", ui::decibelText (juce::Decibels::gainToDecibels (std::abs (edit.gain), -100.0f)), "dB");
+    window->addButton (juce::String::fromUTF8 ("적용"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton (juce::String::fromUTF8 ("취소"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    window->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe = juce::Component::SafePointer<BusMatrixComponent> (this), window, edit, sources = view.sourceLabels, destinations = view.destinationLabels] (int result) mutable
+        {
+            double gain = 0;
+            if (result == 0 || safe == nullptr || ! safe->onEdit || safe->selectedStage != edit.stage
+                || safe->viewFor (edit.side).sourceLabels != sources || safe->viewFor (edit.side).destinationLabels != destinations) return;
+            if (! parseBusMatrixGainDb (window->getTextEditorContents ("gain"), gain))
+            { safe->askForGain (edit); return; }
+            edit.gain = (float) (edit.gain < 0 ? -gain : gain);
+            safe->onEdit (edit);
+        }), true);
+}
+
+void BusMatrixComponent::clearRememberedGains()
+{
+    for (int i = getProperties().size(); --i >= 0;)
+        if (const auto name = getProperties().getName (i); name.toString().startsWith ("busMatrix.gain.")) getProperties().remove (name);
+}
+
 void BusMatrixComponent::toggleSelectedConnection()
 {
+    if (std::exchange (rememberedGeneration, gainGeneration) != gainGeneration) clearRememberedGains();
     auto* cell = viewFor (selectedSide).cellAt (selectedSource, selectedDestination);
     if (cell == nullptr || ! cell->editable || stages[(size_t) selectedStage].bypassed) return;
     BusMatrixEdit edit;
@@ -468,7 +556,11 @@ void BusMatrixComponent::toggleSelectedConnection()
     edit.source = selectedSource;
     edit.destination = selectedDestination;
     edit.connected = ! cell->connected;
-    edit.gain = cell->connected ? cell->gain : 1.0f;
+    // A click that disconnects a path by mistake must not lose its volume.
+    const juce::Identifier remembered ("busMatrix.gain." + juce::String (selectedStage) + "." + juce::String ((int) selectedSide)
+                                       + "." + juce::String (selectedSource) + "." + juce::String (selectedDestination));
+    if (cell->connected) getProperties().set (remembered, cell->gain);
+    edit.gain = cell->connected ? cell->gain : (float) getProperties().getWithDefault (remembered, 1.0f);
     edit.firOwner = cell->firOwner;
     cell->connected = edit.connected;
     if (edit.connected) cell->gain = edit.gain;

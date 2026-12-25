@@ -1,8 +1,11 @@
 #include "PlaybackOutputController.h"
 #include "InlineFeatureHost.h"
-#include "Ui/Mimo/MimoDesigner.h"
+#include "OutputMatrixPage.h"
 #include "RoutingComponent.h"
+#include "RoutingInteractionController.h"
 #include "Ui/Spatial/SpatialSession.h"
+#include "Routing/CorrectionRows.h"
+#include "Routing/LinkGroupOperations.h"
 #include "Persistence/SystemPresetSerializer.h"
 #include "Persistence/PlaybackOutputStateSerializer.h"
 #include "Persistence/LowbandMimoSerializer.h"
@@ -42,6 +45,36 @@ void retainDeclaredOptionalCounts(PlaybackOutputState& state,bool authoredAdmiss
         }
     }
 }
+// The engine knows only the connected outputs. Members and groups on the other
+// rows stay as they are stored, unless the group itself was dissolved.
+std::vector<LinkGroup> withDisconnectedLinks(std::vector<LinkGroup> links,const std::vector<LinkGroup>& stored,int connected)
+{
+    for(const auto& group:stored)
+    {
+        if(group.layer!=ChannelLayer::hardwareOutput)continue;
+        std::vector<int> gone;std::copy_if(group.memberChannels.begin(),group.memberChannels.end(),std::back_inserter(gone),[&](int i){return i>=connected;});
+        if(gone.empty())continue;
+        const int at=findLinkGroupIndex(links,ChannelLayer::hardwareOutput,group.hostChannel);
+        if(at>=0&&links[(size_t)at].hostChannel==group.hostChannel)
+        {auto& members=links[(size_t)at].memberChannels;members.insert(members.end(),gone.begin(),gone.end());continue;}
+        const bool hidden=group.hostChannel>=connected||group.memberChannels.size()-gone.size()<2;
+        if(!hidden||at>=0)continue;
+        auto kept=group;std::erase_if(kept.memberChannels,[&](int i){return i!=kept.hostChannel&&findLinkGroupIndex(links,ChannelLayer::hardwareOutput,i)>=0;});
+        links.push_back(std::move(kept));
+    }
+    return links;
+}
+juce::String missingFilterText(const RoutingState& route)
+{
+    for(size_t i=0;i<route.outputChannels.size();++i)
+    {
+        const auto& output=route.outputChannels[i];const juce::File file(output.convolution.filePath);
+        if(output.role==OutputRole::none||output.convolution.mode==InputConvolutionMode::off||output.convolution.filePath.isEmpty()||file.existsAsFile())continue;
+        return juce::String::fromUTF8("재생 보류: 출력 ")+juce::String((int)i+1)+(output.speakerPosition.isNotEmpty()?" ("+output.speakerPosition+")":juce::String())
+            +juce::String::fromUTF8("의 FIR 파일 \"")+file.getFileName()+juce::String::fromUTF8("\"을 찾을 수 없습니다. 파일을 원래 폴더에 되돌리거나, 이 출력의 개별 필터에서 FIR를 지우거나 다시 불러오세요.");
+    }
+    return {};
+}
 }
 PlaybackOutputController::PlaybackOutputController(AppStateStore& s,AudioEngine& e,RoutingComponent& r,SpatialSession& p,std::shared_ptr<measurements::RoomCorrectionWorkspace> w)
     :store(s),engine(e),routing(r),session(p),workspace(std::move(w))
@@ -77,7 +110,7 @@ bool PlaybackOutputController::rendererRetryAvailable() const
 {
     // Unconfigured channels, topology and invalid correction still need review.
     return (destinationRequestFailed||(waiting&&session.getPreparationStatus().retryAvailable))
-        &&playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier()).isEmpty();
+        &&connectionError().isEmpty();
 }
 void PlaybackOutputController::syncEditDestination()
 {if(onEditDestination)onEditDestination(data.selected);}
@@ -147,21 +180,33 @@ void PlaybackOutputController::migrate()
     if(data.selected==PlaybackOutputType::headphones)
     {bank.includedSubCount=bank.includedTrCount=0;engine.setPlaybackOutputHeld(true);pending=true;bankInstalled=false;}
     retainDeclaredOptionalCounts(data);
+    adoptOutputPorts(data,engine.getOutputTopologyIdentifier(),customRoutesStartAtOutput());
     engine.setPlaybackOutputGains(playbackOutputGains(data));
     retainedRouting=engine.getRoutingState();retainedType=data.selected;
 }
 void PlaybackOutputController::captureActive()
 {
-    if(installing||!bankInstalled||waiting)return;
+    if(installing)return;
+    // Measurements belong to the selected output from the moment it is selected,
+    // also while its playback is still being prepared.
+    if(!bankInstalled)
+    {
+        const auto room=workspace->changeRevision();
+        captureRoom();
+        if(room!=observedRoom){observedRoom=room;++editRevision;sendChangeMessage();}
+        return;
+    }
     retainDeclaredOptionalCounts(data);
     const auto revision=engine.getRoutingRevision(),room=workspace->changeRevision();
     // Engine lifecycle revisions include identical route reinstalls. Preserve
     // their stale-job guards, but count an output document edit only when the
     // captured authored output values actually change. RC edits remain guarded
     // by their own revision, including measurement content outside this summary.
-    const bool routeChanged=revision!=observedRoute;
+    const bool routeChanged=revision!=observedRoute||routing.hasPendingLiveEdits();
     const auto before=routeChanged?juce::JSON::toString(persistence::serialisePlaybackOutputs(data)):juce::String{};
-    const auto route=engine.getRoutingState();auto& bank=data.active();
+    auto route=engine.getRoutingState();routing.applyPendingEditsTo(route);auto& bank=data.active();
+    if(!waiting)
+    {
     if(data.selected==PlaybackOutputType::speakers)bank.speakerXtc=readSpeakerXtc?readSpeakerXtc():session.configuration().speakerXtcEnabled;
     // Preserve authored routes for temporarily disabled endpoints. Edits to
     // currently active Custom endpoints replace only those endpoints' routes.
@@ -169,10 +214,16 @@ void PlaybackOutputController::captureActive()
     const auto editable=[&](const auto& r){return juce::isPositiveAndBelow(r.output,(int)route.outputChannels.size())&&route.outputChannels[(size_t)r.output].role==OutputRole::custom&&std::find(active.begin(),active.end(),r.input)!=active.end();};
     std::erase_if(bank.customRoutes,editable);
     for(const auto& r:session.configuration().customOutputRoutes)if(editable(r))bank.customRoutes.push_back(r);
+    }
+    const auto expected=playbackOutputRouting(data,route);bool refilled=false;
     if(bank.routing.outputChannels.size()>=route.outputChannels.size())
         for(size_t i=0;i<route.outputChannels.size();++i)
         {
             auto& stored=bank.routing.outputChannels[i];const auto& actual=route.outputChannels[i];
+            // After a device had fewer outputs, the engine refills the missing
+            // ones with defaults. Those are no edits of the stored correction.
+            const auto known=i<expected.outputChannels.size()?expected.outputChannels[i]:OutputChannelConfig{};
+            if(actual.speakerPosition.isEmpty()&&(known.speakerPosition.isNotEmpty()||known.role!=actual.role)){refilled=true;continue;}
             const bool replaced=bank.mimoEnabled&&std::find(bank.mimoOutputIds.begin(),bank.mimoOutputIds.end(),actual.speakerPosition)!=bank.mimoOutputIds.end();
             if(!replaced){stored.dsp=actual.dsp;stored.convolution=actual.convolution;}
             if(actual.role==OutputRole::speaker||actual.role==OutputRole::lfe)stored.speakerCalibration=actual.speakerCalibration;
@@ -182,9 +233,10 @@ void PlaybackOutputController::captureActive()
             if(i<data.layout.outputChannels.size()&&actual.role==data.layout.outputChannels[i].role&&actual.role!=OutputRole::none)
             {auto& e=data.layout.outputChannels[i].endpoint;e.id=actual.endpoint.id;e.positioned=actual.endpoint.positioned;e.azimuth=actual.endpoint.azimuth;e.elevation=actual.endpoint.elevation;e.distance=actual.endpoint.distance;}
         }
-    if(bank.routing.outputChannels.size()==route.outputChannels.size())bank.routing.linkGroups=route.linkGroups;
-    bank.room=workspace->snapshot();bank.applied=workspace->appliedSnapshot();bank.verification=workspace->verificationSnapshot();bank.appliedRevision=workspace->appliedRevision();
-    if(!pending)
+    if(!refilled&&bank.routing.outputChannels.size()>=route.outputChannels.size())
+        bank.routing.linkGroups=withDisconnectedLinks(route.linkGroups,bank.routing.linkGroups,(int)route.outputChannels.size());
+    captureRoom();
+    if(!pending&&!waiting)
     {
         const auto accepted=engine.getAcceptedSpatialState();bool matches=!accepted.graph;
         if(accepted.graph)
@@ -202,16 +254,110 @@ void PlaybackOutputController::captureActive()
     observedRoute=revision;observedRoom=room;
     if(edited){++editRevision;sendChangeMessage();}
 }
-PlaybackOutputState PlaybackOutputController::capture(){captureActive();return data;}
-bool PlaybackOutputController::captureProject(persistence::SystemPresetSnapshot& snapshot,juce::String& error)
+void PlaybackOutputController::captureRoom()
 {
+    auto& bank=data.active();
+    bank.room=workspace->snapshot();bank.applied=workspace->appliedSnapshot();bank.verification=workspace->verificationSnapshot();bank.appliedRevision=workspace->appliedRevision();
+}
+bool PlaybackOutputController::connectionReviewNeeded() const
+{
+    const auto& bank=data.active();const auto topology=engine.getOutputTopologyIdentifier();
+    return engine.getActiveOutputChannelCount()>0&&(bank.topology!=topology||!bank.configured||!bank.correctionReviewed);
+}
+bool PlaybackOutputController::editStoredRouting(const std::function<void(RoutingState&)>& edit)
+{
+    if(!showsStoredRouting()||editsLocked())return false;
+    edit(data.active().routing);changed(true);return true;
+}
+OutputPortOrder PlaybackOutputController::outputOrder() const
+{return orderOutputs(data,engine.getOutputTopologyIdentifier());}
+bool PlaybackOutputController::customRoutesStartAtOutput() const
+{return customRouteStartsAtOutput(session.configuration().rendererMode);}
+juce::String PlaybackOutputController::portName(const OutputPortOrder& order,int row) const
+{
+    if(!juce::isPositiveAndBelow(row,(int)order.source.size()))return {};
+    juce::String port=row<order.connected?order.to[row]:juce::String();
+    if(port.isEmpty())
+    {
+        const auto ports=storedOutputPorts(data,engine.getOutputTopologyIdentifier());const auto& known=ports[(size_t)order.source[(size_t)row]];
+        for(const auto& p:known)if(port.isEmpty()||std::any_of(order.to.begin(),order.to.end(),[&](const auto& t){return outputPortDevice(t)==outputPortDevice(p);}))port=p;
+        if(port.isEmpty())return {};
+    }
+    const auto device=outputPortDevice(port);const int channel=port.fromLastOccurrenceOf("|",false,false).getIntValue();
+    const int extra=engine.getAuxOutputDeviceCount();
+    for(int i=-1;i<extra;++i)
+    {
+        auto& manager=i<0?engine.getDeviceManager():engine.getAuxOutputDeviceManager(i);
+        if(auto* open=manager.getCurrentAudioDevice();open&&manager.getCurrentAudioDeviceType()+"|"+open->getName()==device)
+            if(const auto names=open->getOutputChannelNames();juce::isPositiveAndBelow(channel,names.size()))
+                return extra>0?open->getName()+" / "+names[channel]:names[channel];
+    }
+    return device.fromFirstOccurrenceOf("|",false,false)+juce::String::fromUTF8(" / 채널 ")+juce::String(channel+1);
+}
+int PlaybackOutputController::headphoneOutput(bool right) const
+{const auto& bank=data.banks[1];return outputOrder().find(right?bank.headphoneRight:bank.headphoneLeft);}
+juce::String PlaybackOutputController::missingPortText(const std::vector<juce::String>& positions,int subs,int tr,int left,int right) const
+{
+    const bool phones=data.selected==PlaybackOutputType::headphones;const auto order=outputOrder();juce::StringArray gone;int sub=0,tactile=0;
+    if(order.to.isEmpty())return {};
+    for(int i=0;i<(int)positions.size();++i)
+    {
+        const auto& name=positions[(size_t)i];const bool isSub=name.startsWith("SUB"),isTr=name=="TR";
+        const bool used=isSub?++sub<=subs:isTr?++tactile<=tr:!phones&&name!="None";
+        const auto label=phones&&i==left?juce::String::fromUTF8("헤드폰 왼쪽"):phones&&i==right?juce::String::fromUTF8("헤드폰 오른쪽")
+            :used?(name=="Custom"?juce::String::fromUTF8("사용자 지정"):name):juce::String();
+        if(i>=order.connected&&label.isNotEmpty()){const auto port=portName(order,i);gone.add(label+(port.isNotEmpty()?" ("+port+")":juce::String()));}
+    }
+    return gone.isEmpty()?juce::String():juce::String::fromUTF8("사용하던 출력이 현재 장치에 없습니다: ")+gone.joinIntoString(", ")
+        +juce::String::fromUTF8(". 장치 설정에서 그 채널을 다시 켜거나 다른 출력을 배정해 적용하세요.");
+}
+juce::String PlaybackOutputController::missingHeadphonePorts(int left,int right) const
+{return missingPortText(layoutPositions(),playbackOptionalCount(data,OutputRole::lfe),playbackOptionalCount(data,OutputRole::tr),left,right);}
+HeadphoneOptionals PlaybackOutputController::headphoneOptionalChange(int left,int right) const
+{return headphoneOptionals(data,outputOrder(),left,right);}
+juce::String PlaybackOutputController::outputNames(const std::vector<int>& outputs) const
+{
+    const auto order=outputOrder();const auto positions=layoutPositions();juce::StringArray names;
+    for(const int i:outputs)
+    {const auto port=portName(order,i);const auto name=juce::isPositiveAndBelow(i,(int)positions.size())?positions[(size_t)i]:juce::String();names.add(name+(port.isNotEmpty()?" ("+port+")":juce::String()));}
+    return names.joinIntoString(", ");
+}
+juce::String PlaybackOutputController::connectionError() const
+{
+    const auto error=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    if(error.isEmpty()||engine.getActiveOutputChannelCount()<=0)return error;
+    const auto missing=missingHeadphonePorts(headphoneOutput(false),headphoneOutput(true));
+    return missing.isNotEmpty()?missing:error;
+}
+// An older project that was opened without a device gets its ports with the first one.
+void PlaybackOutputController::adoptOldPorts()
+{
+    const auto topology=engine.getOutputTopologyIdentifier();
+    if(!data.ports.empty()||data.layout.outputChannels.empty()||outputDevicePorts(topology).isEmpty())return;
+    captureActive();auto next=data;adoptOutputPorts(next,topology,customRoutesStartAtOutput());
+    const auto confirmed=[&](size_t bank){return next.banks[bank].topology==data.banks[bank].topology;};
+    const bool moved=next.layout.outputChannels.size()!=data.layout.outputChannels.size()||!confirmed(0)||!confirmed(1);
+    data=std::move(next);if(moved){routing.settlePendingLiveEdits();changed(true);}
+}
+// The rows move to the connected channels. Whatever still refers to a position
+// in the old order has to go first; the caller installs the routing again.
+bool PlaybackOutputController::adoptOutputOrder(PlaybackOutputState aligned)
+{
+    const bool moved=outputOrder().changes(data.layout.outputChannels.size());
+    data=std::move(aligned);if(moved)routing.settlePendingLiveEdits();
+    return moved;
+}
+PlaybackOutputState PlaybackOutputController::capture(){captureActive();return data;}
+bool PlaybackOutputController::captureProject(persistence::SystemPresetSnapshot& snapshot,juce::String& error,bool* busy)
+{
+    if(busy)*busy=false;
     snapshot.playbackOutputs=capture();retainDeclaredOptionalCounts(*snapshot.playbackOutputs,true);const auto accepted=engine.getAcceptedSpatialState();
     const auto matches=[&](const RoutingState& route)
     {if(!accepted.graph)return true;const auto& bindings=accepted.graph->design().outputBindings;if(bindings.size()!=route.outputChannels.size())return false;
         for(size_t i=0;i<bindings.size();++i)if(!sameRenderedEndpoint(bindings[i],route.outputChannels[i]))return false;return true;};
     const auto destination=data.selected==PlaybackOutputType::headphones?spatial::RenderDestination::headphones:spatial::RenderDestination::speakers;
     if(matches(snapshot.routing)&&(!accepted.graph||accepted.graph->design().configuration.destination==destination))return true;
-    if(!matches(retainedRouting)){error="Wait for the output transition to finish before saving its exact playback graph.";return false;}
+    if(!matches(retainedRouting)){if(busy)*busy=true;error=juce::String::fromUTF8("출력을 전환하고 있습니다.");return false;}
     // The requested output can remain unconfigured in the document. Its last
     // accepted graph must retain the routing/correction with which it ran.
     snapshot.routing.outputChannels=retainedRouting.outputChannels;
@@ -223,8 +369,10 @@ void PlaybackOutputController::restore(const persistence::SystemPresetSnapshot& 
     invalidateMimoEditor();++matrixImportGeneration;cancelMatrixPreparation();
     destinationRequestFailed=destinationRequestWasBusy=false;
     installing=true;
+    BusMatrixComponent::forgetDisconnectedGains();
     if(snapshot.playbackOutputs)data=*snapshot.playbackOutputs;else migrate();
     retainDeclaredOptionalCounts(data,true);
+    adoptOutputPorts(data,engine.getOutputTopologyIdentifier(),customRoutesStartAtOutput());
     retainedRouting=engine.getRoutingState();const auto accepted=engine.getAcceptedSpatialState();
     retainedType=accepted.graph&&accepted.graph->design().configuration.destination==spatial::RenderDestination::headphones?PlaybackOutputType::headphones:PlaybackOutputType::speakers;
     if(snapshot.playbackOutputs){juce::String why;workspace->replaceSnapshot(data.active().room,why);workspace->restoreRuntimeSnapshots(data.active().applied,data.active().verification,data.active().appliedRevision);}
@@ -232,15 +380,20 @@ void PlaybackOutputController::restore(const persistence::SystemPresetSnapshot& 
     const bool matches=(!accepted.graph||retainedType==data.selected)&&(!snapshot.playbackOutputs||persistence::serialiseRoutingState(actual)==persistence::serialiseRoutingState(desired));
     installing=false;pending=!matches||data.active().mimoEnabled||engine.matrixCorrectionStatus().active;waiting=false;bankInstalled=matches;observedRoute=engine.getRoutingRevision();observedRoom=workspace->changeRevision();
     engine.setPlaybackOutputGains(playbackOutputGains(data));
-    const auto error=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    const auto error=connectionError();
     engine.setPlaybackOutputHeld(error.isNotEmpty()||pending);syncEditDestination();setMessage(error);++editRevision;sendChangeMessage();
 }
-void PlaybackOutputController::setMessage(juce::String text)
-{if(message!=text){message=std::move(text);sendChangeMessage();}}
+void PlaybackOutputController::setMessage(juce::String text,bool fileMissing)
+{missingFile=fileMissing;if(message!=text){message=std::move(text);sendChangeMessage();}}
 void PlaybackOutputController::changed(bool route)
 {
     ++editRevision;engine.setPlaybackOutputGains(playbackOutputGains(data));
-    if(route){cancelMatrixPreparation();destinationRequestFailed=destinationRequestWasBusy=false;engine.setPlaybackOutputHeld(true);pending=true;waiting=false;bankInstalled=false;}
+    if(route)
+    {
+        BusMatrixComponent::forgetDisconnectedGains();
+        cancelMatrixPreparation();destinationRequestFailed=destinationRequestWasBusy=false;engine.setPlaybackOutputHeld(true);pending=true;waiting=false;bankInstalled=false;
+        routing.sendChangeMessage(); // The per-output strips now show the stored bank.
+    }
     sendChangeMessage();
 }
 void PlaybackOutputController::select(PlaybackOutputType type)
@@ -255,7 +408,7 @@ void PlaybackOutputController::select(PlaybackOutputType type)
     workspace->replaceSnapshot(data.active().room,error);
     workspace->restoreRuntimeSnapshots(data.active().applied,data.active().verification,data.active().appliedRevision);
     installing=false;observedRoom=workspace->changeRevision();changed(true);syncEditDestination();
-    const auto setup=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    const auto setup=connectionError();
     setMessage(setup.isNotEmpty()?setup:playbackOutputName(data.selected)+juce::String::fromUTF8(" 선택됨. 선택한 출력 준비가 끝날 때까지 재생을 보류합니다."));
 }
 void PlaybackOutputController::holdForIncompatibleRenderer(const juce::String& reason)
@@ -280,31 +433,32 @@ void PlaybackOutputController::setLevel(int kind,double value,int output)
 bool PlaybackOutputController::configureHeadphoneChannels(int left,int right)
 {
     if(editsLocked())return false;
-    auto& headphones=data.banks[1];
-    if(headphones.headphoneLeft==left&&headphones.headphoneRight==right&&headphones.configured&&headphones.correctionReviewed
-        &&headphones.topology==engine.getOutputTopologyIdentifier())return true;
-    auto validation=data;validation.selected=PlaybackOutputType::headphones;
-    auto& proposed=validation.active();proposed.headphoneLeft=left;proposed.headphoneRight=right;
-    proposed.configured=proposed.correctionReviewed=true;proposed.legacyBindings=false;proposed.topology=engine.getOutputTopologyIdentifier();
-    const auto why=playbackOutputSetupError(validation,engine.getActiveOutputChannelCount(),proposed.topology);
-    if(why.isNotEmpty()){setMessage(why);return false;}
-    headphones.headphoneLeft=left;headphones.headphoneRight=right;
-    headphones.configured=headphones.correctionReviewed=true;headphones.topology=engine.getOutputTopologyIdentifier();headphones.legacyBindings=false;
-    changed(data.selected==PlaybackOutputType::headphones);
-    setMessage(juce::String::fromUTF8("헤드폰 물리 출력을 적용했습니다. 선택한 출력의 준비가 끝나면 재생합니다."));
+    const auto topology=engine.getOutputTopologyIdentifier();
+    adoptOldPorts();
+    const auto optional=headphoneOptionalChange(left,right);const auto off=outputNames(optional.off);
+    const auto unchanged=[&]{const auto& h=data.banks[1];return h.headphoneLeft==left&&h.headphoneRight==right&&h.configured&&h.correctionReviewed&&h.topology==topology&&!optional.changes;};
+    if(unchanged())return true;
+    captureActive();
+    auto next=data;
+    if(const auto why=applyHeadphoneOutputs(next,topology,left,right,customRoutesStartAtOutput());why.isNotEmpty()){setMessage(why);return false;}
+    const bool moved=adoptOutputOrder(std::move(next));
+    changed(moved||data.selected==PlaybackOutputType::headphones);
+    setMessage(juce::String::fromUTF8("헤드폰 물리 출력을 적용했습니다. 선택한 출력의 준비가 끝나면 재생합니다.")
+        +(off.isNotEmpty()?juce::String::fromUTF8(" 헤드폰에서 끈 출력: ")+off+".":juce::String()));
     return true;
 }
-void PlaybackOutputController::review(PlaybackOutputType type,int left,int right)
-{
-    if(locked||engine.getMeasurementSession().isMeasurementWorkflowBusy())return;
-    captureActive();auto& bank=data.banks[(size_t)type];
-    if(bank.routing.outputChannels.size()!=data.layout.outputChannels.size())bank.routing.outputChannels.resize(data.layout.outputChannels.size());
-    if(type==PlaybackOutputType::headphones){bank.headphoneLeft=left;bank.headphoneRight=right;}
-    bank.topology=engine.getOutputTopologyIdentifier();bank.configured=bank.correctionReviewed=true;bank.legacyBindings=false;
-    changed(type==data.selected);
-}
 std::vector<juce::String> PlaybackOutputController::layoutPositions() const
-{std::vector<juce::String> p;for(const auto& o:data.layout.outputChannels)p.push_back(o.speakerPosition.isNotEmpty()?o.speakerPosition:o.role==OutputRole::tr?"TR":o.role==OutputRole::custom?"Custom":"None");return p;}
+{
+    std::vector<juce::String> p;
+    for(const int row:outputOrder().source)
+    {
+        if(row<0){p.push_back("None");continue;}
+        const auto& o=data.layout.outputChannels[(size_t)row];p.push_back(o.speakerPosition.isNotEmpty()?o.speakerPosition:o.role==OutputRole::tr?"TR":o.role==OutputRole::custom?"Custom":"None");
+    }
+    return p;
+}
+std::vector<OutputRole> PlaybackOutputController::layoutRoles() const
+{std::vector<OutputRole> roles;for(const int row:outputOrder().source)roles.push_back(row<0?OutputRole::none:data.layout.outputChannels[(size_t)row].role);return roles;}
 void PlaybackOutputController::importSpeakerGeometry(const juce::File& file,std::function<void(bool,juce::String)> completion,std::function<bool()> stillCurrent)
 {
     if(editsLocked()||busy()||!bankInstalled)
@@ -340,7 +494,8 @@ void PlaybackOutputController::importSpeakerGeometry(const juce::File& file,std:
 std::vector<juce::String> PlaybackOutputController::outputLabels() const{return cachedOutputLabels;}
 void PlaybackOutputController::refreshOutputLabels()
 {
-    const auto topology=engine.getOutputTopologyIdentifier();if(topology==labelTopology&&!cachedOutputLabels.empty())return;labelTopology=topology;
+    const auto topology=engine.getOutputTopologyIdentifier();const bool sameTopology=topology==labelTopology;
+    if(sameTopology&&!cachedOutputLabels.empty())return;labelTopology=topology;
     std::vector<juce::String> labels;
     const auto append=[&](juce::AudioDeviceManager& manager,int count)
     {
@@ -352,14 +507,18 @@ void PlaybackOutputController::refreshOutputLabels()
     };
     const auto primary=engine.getDeviceManager().getCurrentAudioDevice();append(engine.getDeviceManager(),primary?primary->getActiveOutputChannels().countNumberOfSetBits():0);
     for(int i=0;i<engine.getAuxOutputDeviceCount();++i){const auto d=engine.getAuxOutputDeviceDiagnostics(i);append(engine.getAuxOutputDeviceManager(i),d.sourceChannels);}
+    // Without a device the labels stay empty; do not announce that at every tick.
+    if(sameTopology&&labels==cachedOutputLabels)return;
     cachedOutputLabels=std::move(labels);sendChangeMessage();
 }
 bool PlaybackOutputController::setLayout(const std::vector<juce::String>& positions,juce::String& error,int subs,int tr)
 {
     if(locked||engine.getMeasurementSession().isMeasurementWorkflowBusy()){error=juce::String::fromUTF8("배치를 변경하기 전에 진행 중인 작업을 마치세요.");return false;}
-    if(positions.size()!=data.layout.outputChannels.size()||positions.size()>32)
+    adoptOldPorts();captureActive();const auto topology=engine.getOutputTopologyIdentifier();
+    auto aligned=data;alignOutputs(aligned,topology,customRoutesStartAtOutput());
+    if(positions.size()!=aligned.layout.outputChannels.size()||positions.size()>32)
     {error=juce::String::fromUTF8("장치 출력 수가 변경되었습니다. 자동으로 갱신된 배정에서 실제 채널을 지정하세요.");return false;}
-    captureActive();auto candidate=data.layout;juce::StringArray used;
+    auto candidate=aligned.layout;juce::StringArray used;
     for(size_t i=0;i<positions.size();++i)
     {
         const auto& name=positions[i];const bool free=name.startsWith("SPK")&&name.substring(3).getIntValue()>0;
@@ -379,12 +538,14 @@ bool PlaybackOutputController::setLayout(const std::vector<juce::String>& positi
     if(subs<0)subs=availableSubs;if(tr<0)tr=availableTr;
     if(subs<0||subs>availableSubs||tr<0||tr>availableTr)
     {error=juce::String::fromUTF8("요청한 SUB·TR 개수에 필요한 출력 배정이 없습니다.");return false;}
-    auto validation=data;validation.layout=candidate;validation.active().legacyBindings=false;
+    if(error=missingPortText(positions,subs,tr,-1,-1);error.isNotEmpty())return false;
+    auto validation=aligned;validation.layout=candidate;validation.active().legacyBindings=false;
     validation.active().includeSubs=subs>0;validation.active().includeTr=tr>0;
     validation.active().includedSubCount=subs;validation.active().includedTrCount=tr;
-    validation.active().configured=validation.active().correctionReviewed=true;validation.active().topology=engine.getOutputTopologyIdentifier();
-    const auto setup=playbackOutputSetupError(validation,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    validation.active().configured=validation.active().correctionReviewed=true;validation.active().topology=topology;
+    const auto setup=playbackOutputSetupError(validation,engine.getActiveOutputChannelCount(),topology,false);
     if(setup.isNotEmpty()){error=setup;return false;}
+    adoptOutputOrder(std::move(aligned));
     const auto previousLayout=data.layout;
     data.layout=std::move(candidate);
     for(auto& o:data.layout.outputChannels){o.dsp={};o.convolution={};o.speakerCalibration={};o.trCalibration={};}
@@ -409,8 +570,12 @@ bool PlaybackOutputController::setLayout(const std::vector<juce::String>& positi
         b.legacyBindings=false;
     }
     auto& active=data.active();active.includeSubs=subs>0;active.includeTr=tr>0;active.includedSubCount=subs;active.includedTrCount=tr;
-    active.configured=active.correctionReviewed=true;active.topology=engine.getOutputTopologyIdentifier();
-    changed(true);setMessage(playbackOutputName(data.selected)+juce::String::fromUTF8(" 출력 배정을 적용했습니다. 출력 보정과 렌더러를 준비 중입니다."));error.clear();return true;
+    active.configured=active.correctionReviewed=true;active.topology=topology;
+    limitOptionalCounts(data);
+    changed(true);
+    // The ears can still be missing. The page of the headphones repairs that.
+    const auto open=connectionError();
+    setMessage(open.isNotEmpty()?open:playbackOutputName(data.selected)+juce::String::fromUTF8(" 출력 배정을 적용했습니다. 출력 보정과 렌더러를 준비 중입니다."));error.clear();return true;
 }
 bool PlaybackOutputController::setSceneEndpoints(const std::vector<OutputChannelConfig>& outputs,std::uint64_t expectedRevision,juce::String& error)
 {
@@ -449,9 +614,24 @@ void PlaybackOutputController::install()
     {
         if(engine.getActiveOutputChannelCount()<=0){setMessage(juce::String::fromUTF8("재생 보류: 환경 설정에서 출력 장치를 선택하세요."));return;}
         const auto route=playbackOutputRouting(data,engine.getRoutingState());
+        // Loading every filter only to find one missing would stall the window.
+        // The check itself is cheap, so playback returns together with the file.
+        if(const auto missing=missingFilterText(route);missing.isNotEmpty()){setMessage(missing,true);return;}
+        if(installFailedRevision==editRevision&&juce::Time::getMillisecondCounterHiRes()<installRetryMs)return;
+        // A matrix is bound to its outputs. With another assignment it stops the
+        // output stage, and the crossfade of this installation would never end.
+        if(engine.matrixCorrectionStatus().active)
+        {
+            std::unique_ptr<OutputMimoRuntime> none;
+            if(!engine.installMatrixCorrection(none,{},engine.getRoutingRevision(),error)){setMessage(juce::String::fromUTF8("재생 보류: ")+error);return;}
+        }
         installing=true;const bool ok=engine.setRoutingState(route,error);
         if(ok)routing.adoptSystemPresetRouting();installing=false;
-        if(!ok){setMessage(juce::String::fromUTF8("재생 보류: ")+error);return;}
+        if(!ok)
+        {
+            if(!isTransientRoutingError(error)){installFailedRevision=editRevision;installRetryMs=juce::Time::getMillisecondCounterHiRes()+2000.0;}
+            setMessage(juce::String::fromUTF8("재생 보류: ")+error);return;
+        }
         if(onRuntimeRoutingInstalled)onRuntimeRoutingInstalled();
         bankInstalled=true;observedRoute=engine.getRoutingRevision();sendChangeMessage();
     }
@@ -460,7 +640,7 @@ void PlaybackOutputController::install()
     auto outputConfiguration=session.configuration();outputConfiguration.customOutputRoutes=data.active().customRoutes;
     outputConfiguration.destination=data.selected==PlaybackOutputType::headphones?spatial::RenderDestination::headphones:spatial::RenderDestination::speakers;
     spatial::updateRoleManagedOutputs(outputConfiguration,engine.getRoutingState());session.configuration().customOutputRoutes=std::move(outputConfiguration.customOutputRoutes);
-    error=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    error=connectionError();
     if(error.isNotEmpty()){engine.setPlaybackOutputHeld(true);setMessage(error);return;}
     if(!prepareSelectedMatrix())return;
     if(requestDestination&&!requestDestination(data.selected,error))
@@ -491,6 +671,7 @@ void PlaybackOutputController::timerCallback()
         for(auto& bank:data.banks){bank.routing.outputChannels.resize((size_t)outputs);for(size_t i=old;i<bank.routing.outputChannels.size();++i)bank.routing.outputChannels[i].role=OutputRole::none;}
         ++editRevision;sendChangeMessage();
     }
+    adoptOldPorts();
     if(destinationRequestFailed)
     {
         const auto preparation=session.getPreparationStatus();
@@ -504,6 +685,7 @@ void PlaybackOutputController::timerCallback()
         {destinationRequestFailed=destinationRequestWasBusy=false;pending=true;waiting=false;}
         else{destinationRequestWasBusy|=preparing;return;}
     }
+    if((pending||waiting)&&(workspace->changeRevision()!=observedRoom||(bankInstalled&&engine.getRoutingRevision()!=observedRoute)))captureActive();
     if(pending){install();return;}
     if(waiting)
     {
@@ -528,14 +710,14 @@ void PlaybackOutputController::timerCallback()
         const auto matrix=engine.matrixCorrectionStatus();
         if(matrix.fault){setMessage(juce::String::fromUTF8("재생 보류: 행렬 보정 오류입니다. 행렬을 다시 불러오거나 끄세요."));return;}
         if(matrix.warmup>0){setMessage(juce::String::fromUTF8("출력 보정 이력을 초기화하는 동안 음원 재생이 보류됩니다."));return;}
-        const auto setup=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+        const auto setup=connectionError();
         if(setup.isNotEmpty()){engine.setPlaybackOutputHeld(true);setMessage(setup);return;}
         waiting=false;engine.acknowledgePlaybackOutputRevalidation();engine.setPlaybackOutputHeld(false);setMessage(playbackOutputName(data.selected)+juce::String::fromUTF8(" 출력 설정 준비 완료.")+(matrix.active?juce::String::fromUTF8(" 행렬 보정이 지정된 출력의 모노 EQ/FIR를 대체합니다."):""));
     }
     const auto revision=engine.getRoutingRevision(),room=workspace->changeRevision();
     if(revision!=observedRoute||room!=observedRoom)
     {captureActive();}
-    const auto setupError=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
+    const auto setupError=connectionError();
     if(setupError.isNotEmpty()){engine.setPlaybackOutputHeld(true);setMessage(setupError);}
     else if(engine.needsPlaybackOutputRevalidation()&&engine.isRoutingRestoreReady()&&!engine.isSpatialModeTransitionActive())
     {engine.setPlaybackOutputHeld(true);pending=true;bankInstalled=false;cancelMatrixPreparation();}
@@ -563,6 +745,12 @@ bool PlaybackOutputController::prepareSelectedMatrix()
             &&std::find(bank.mimoOutputIds.begin(),bank.mimoOutputIds.end(),bank.routing.outputChannels[(size_t)route.output].speakerPosition)!=bank.mimoOutputIds.end())
         {setMessage(juce::String::fromUTF8("재생 보류: 보정 중복을 피하도록 행렬 출력의 사용자 경로 FIR를 제거하세요."));return false;}
     if(current.active&&!current.fault&&current.hash==bank.mimoSha256)return true;
+    if(const juce::File file(bank.mimoFile);!file.existsAsFile())
+    {
+        // Preparation starts again as soon as the file is back.
+        cancelMatrixPreparation();
+        setMessage(juce::String::fromUTF8("재생 보류: MIMO 필터 파일 \"")+file.getFileName()+juce::String::fromUTF8("\"을 찾을 수 없습니다. 파일을 원래 폴더에 되돌리거나, MIMO 룸 보정에서 '물리 출력 MIMO 사용'을 끄거나 필터를 다시 생성해 적용하세요."),true);return false;
+    }
     const auto revision=engine.getRoutingRevision();
     if(matrixPending&&(matrixPending->routeRevision!=revision||matrixPending->type!=data.selected||matrixPending->hash!=bank.mimoSha256))cancelMatrixPreparation();
     if(!matrixPending)
@@ -652,11 +840,15 @@ void PlaybackOutputController::importMatrixFile(const juce::File& file,bool revi
 void PlaybackOutputController::exportCorrection(const juce::File& file)
 {
     if(!allowCorrectionTransfer(false))return;
-    captureActive();persistence::SystemPresetSnapshot snapshot;snapshot.name=playbackOutputName(data.selected)+" output correction";
-    snapshot.routing=data.active().routing;snapshot.roomCorrection=data.active().room;snapshot.appliedRoomCorrection=data.active().applied;snapshot.verificationRoomCorrection=data.active().verification;
+    captureActive();persistence::SystemPresetSnapshot snapshot;snapshot.name=data.selected==PlaybackOutputType::headphones?"Headphones output correction":"Speakers output correction";
+    snapshot.routing=data.active().routing;snapshot.routing.outputChannels=correctionOutputs(data,data.selected);snapshot.roomCorrection=data.active().room;snapshot.appliedRoomCorrection=data.active().applied;snapshot.verificationRoomCorrection=data.active().verification;
     if(data.active().mimoFile.isNotEmpty())
     {snapshot.playbackOutputs.emplace();snapshot.playbackOutputs->selected=data.selected;snapshot.playbackOutputs->layout=data.layout;snapshot.playbackOutputs->active()=data.active();}
     snapshot.metadata.getDynamicObject()->setProperty("kind","playback-output-correction");
+    juce::Array<juce::var> ports;for(const auto& row:data.ports){juce::Array<juce::var> names;for(const auto& name:row)names.add(name);ports.add(names);}
+    snapshot.metadata.getDynamicObject()->setProperty("outputPorts",ports);
+    juce::Array<juce::var> used;for(int i=0;i<(int)snapshot.routing.outputChannels.size();++i)used.add(playbackRowUsed(data,data.selected,i));
+    snapshot.metadata.getDynamicObject()->setProperty("outputsUsed",used);
     const juce::WeakReference<PlaybackOutputController> weak(this);
     files.addJob(new FileJob([snapshot=std::move(snapshot),file,weak]{juce::String error;const bool ok=persistence::SystemPresetSerializer::save(file,snapshot,error);
         juce::MessageManager::callAsync([weak,ok,error]{if(weak)weak->setMessage(ok?juce::String::fromUTF8("출력 보정을 내보냈습니다."):juce::String::fromUTF8("내보내기 실패: ")+error);});}),true);
@@ -674,34 +866,66 @@ void PlaybackOutputController::importCorrection(const juce::File& file)
             if(!weak)return;
             if(!ok){weak->setMessage(juce::String::fromUTF8("불러오기 실패: ")+error);return;}
             if(weak->editRevision!=revision||weak->engine.getRoutingRevision()!=routingRevision||weak->workspace->changeRevision()!=roomRevision||weak->data.selected!=type||weak->locked||!weak->bankInstalled||weak->waiting||weak->engine.getMeasurementSession().isMeasurementWorkflowBusy()){weak->setMessage(juce::String::fromUTF8("출력 설정이 바뀌어 불러오기를 취소했습니다."));return;}
-            if(snapshot->metadata.getProperty("kind",{}).toString()!="playback-output-correction"||snapshot->routing.outputChannels.size()!=weak->data.layout.outputChannels.size())
+            // Every version writes the type into the name.
+            if(snapshot->metadata.getProperty("kind",{}).toString()!="playback-output-correction"||snapshot->name.startsWith(type==PlaybackOutputType::headphones?"Speakers":"Headphones"))
             {weak->setMessage(juce::String::fromUTF8("불러오기 거부: 현재 출력과 일치하는 출력 보정 파일을 선택하세요."));return;}
+            const auto& file=snapshot->routing.outputChannels;const auto now=correctionOutputs(weak->data,type);const auto order=weak->outputOrder();
+            std::vector<juce::StringArray> ports;std::vector<bool> connected;
+            if(const auto* rows=snapshot->metadata.getProperty("outputPorts",{}).getArray())
+                for(const auto& row:*rows){auto& names=ports.emplace_back();if(const auto* list=row.getArray())for(const auto& name:*list)names.add(name.toString());}
+            std::vector<bool> used;
+            if(const auto* rows=snapshot->metadata.getProperty("outputsUsed",{}).getArray())for(const auto& row:*rows)used.push_back((bool)row);
+            for(int i=0;i<(int)now.size();++i){const int at=order.find(i);connected.push_back(at>=0&&at<order.connected);}
+            const auto rows=matchCorrection(file,ports,now,weak->data.ports,connected,type,used);
+            const auto label=[](const OutputChannelConfig& o)
+            {return o.role==OutputRole::headphone?juce::String::fromUTF8(o.speakerPosition=="HPR"?"헤드폰 오른쪽":"헤드폰 왼쪽"):o.role==OutputRole::custom?juce::String::fromUTF8("사용자 지정")
+                :o.speakerPosition.isNotEmpty()?o.speakerPosition:o.role==OutputRole::tr?juce::String("TR"):juce::String::fromUTF8("위치 미지정 스피커");};
+            if(!rows.open.empty())
+            {
+                juce::StringArray names;for(const int i:rows.open)
+                    names.addIfNotAlreadyThere(i>=0?label(file[(size_t)i]):juce::String::fromUTF8(i==-2?"헤드폰 오른쪽":"헤드폰 왼쪽"));
+                const bool pairs=std::any_of(rows.open.begin(),rows.open.end(),[&](int i){return i<0&&std::any_of(file.begin(),file.end(),[&](const auto& o)
+                    {return o.source==(i==-2?OutputSourceSelect::programBusRight:OutputSourceSelect::programBusLeft);});});
+                weak->setMessage(juce::String::fromUTF8("불러오기 거부: 파일의 보정을 받을 출력을 현재 배정에서 정할 수 없습니다: ")+names.joinIntoString(", ")
+                    +juce::String::fromUTF8(pairs?". 파일에 헤드폰 출력이 여러 쌍 있습니다. 파일을 저장할 때 쓰던 출력 번호로 헤드폰 L/R을 적용한 뒤 다시 불러오세요."
+                        :". 파일과 같은 역할의 출력을 배정한 뒤 다시 불러오세요."));return;
+            }
+            juce::StringArray skipped;for(const int i:rows.skipped)
+                skipped.addIfNotAlreadyThere(i>=0?label(file[(size_t)i]):juce::String::fromUTF8(i==-2?"헤드폰 오른쪽(다른 출력)":"헤드폰 왼쪽(다른 출력)"));
+            juce::StringArray untouched;
+            for(size_t i=0;i<now.size();++i)if(rows.from[i]<0&&playbackRowUsed(weak->data,type,(int)i)&&hasCorrection(now[i]))untouched.add(label(now[i]));
             auto& b=weak->data.active();
             if(snapshot->playbackOutputs)
             {const auto& source=snapshot->playbackOutputs->active();b.mimoFile=source.mimoFile;b.mimoSha256=source.mimoSha256;b.mimoOutputIds=source.mimoOutputIds;b.mimoEnabled=type==PlaybackOutputType::speakers&&source.mimoEnabled;}
             else {b.mimoEnabled=false;b.mimoFile.clear();b.mimoSha256.clear();b.mimoOutputIds.clear();}
             for(size_t i=0;i<b.routing.outputChannels.size();++i)
-            {b.routing.outputChannels[i].dsp=snapshot->routing.outputChannels[i].dsp;b.routing.outputChannels[i].convolution=snapshot->routing.outputChannels[i].convolution;
-             if (b.routing.outputChannels[i].role == snapshot->routing.outputChannels[i].role
-                 && b.routing.outputChannels[i].speakerPosition == snapshot->routing.outputChannels[i].speakerPosition)
-             {
-                 b.routing.outputChannels[i].speakerCalibration = snapshot->routing.outputChannels[i].speakerCalibration;
-                 b.routing.outputChannels[i].trCalibration = snapshot->routing.outputChannels[i].trCalibration;
-             }}
+            {
+                if(rows.from[i]<0)continue;
+                const auto& source=file[(size_t)rows.from[i]];auto& output=b.routing.outputChannels[i];
+                output.dsp=source.dsp;output.convolution=source.convolution;
+                if(now[i].role!=OutputRole::headphone){output.speakerCalibration=source.speakerCalibration;output.trCalibration=source.trCalibration;}
+            }
             // Copy filters, never replace the destination's wearing-condition
             // measurements or claim the source's verification for this output.
             b.applied.reset();b.verification.reset();b.appliedRevision.clear();b.correctionReviewed=true;
             weak->installing=true;weak->workspace->clearDesignPreviews();weak->workspace->restoreRuntimeSnapshots({}, {}, {});b.room=weak->workspace->snapshot();weak->installing=false;
-            weak->changed(true);weak->setMessage(juce::String::fromUTF8("보정을 현재 출력에 적용하고 재생 경로를 준비합니다. 장치와 채널 배정은 유지됩니다."));
+            weak->changed(true);weak->setMessage(juce::String::fromUTF8("보정을 현재 출력에 적용하고 재생 경로를 준비합니다. 장치와 채널 배정은 유지됩니다.")
+                +(skipped.isEmpty()?juce::String():juce::String::fromUTF8(" 불러오지 않은 파일의 보정: ")+skipped.joinIntoString(", ")+".")
+                +(untouched.isEmpty()?juce::String():juce::String::fromUTF8(" 파일에 없어 그대로 둔 보정: ")+untouched.joinIntoString(", ")+"."));
         });}),true);
 }
 void PlaybackOutputController::chooseCorrectionFile(bool importing)
 {
-    if(!allowCorrectionTransfer(importing))return;
+    if(!allowCorrectionTransfer(importing)||chooser)return;
     chooser=std::make_unique<juce::FileChooser>(importing?juce::String::fromUTF8("출력 보정 불러오기"):juce::String::fromUTF8("출력 보정 내보내기"),juce::File(),"*.sparccorrection");
     const juce::WeakReference<PlaybackOutputController> weak(this);
     chooser->launchAsync((importing?juce::FileBrowserComponent::openMode:juce::FileBrowserComponent::saveMode)|juce::FileBrowserComponent::canSelectFiles,
-        [weak,importing](const juce::FileChooser& c){if(weak&&c.getResult()!=juce::File()){if(importing)weak->importCorrection(c.getResult());else weak->exportCorrection(c.getResult().withFileExtension("sparccorrection"));}});
+        [weak,importing](const juce::FileChooser& c)
+        {
+            if(!weak)return;const auto file=c.getResult();juce::MessageManager::callAsync([weak]{if(weak)weak->chooser.reset();});
+            if(file==juce::File())return;
+            if(importing)weak->importCorrection(file);else weak->exportCorrection(file.withFileExtension("sparccorrection"));
+        });
 }
 }
 
@@ -720,17 +944,24 @@ void PlaybackOutputController::showMimoDesigner()
     {
         explicit EditorSession(PlaybackOutputController& owner)
             :controller(&owner),token(++owner.mimoEditorGeneration),restore(owner.engine.getRoutingRestoreGeneration()),
-             routeRevision(owner.engine.getRoutingRevision()),topology(owner.engine.getOutputTopologyIdentifier()){}
-        bool current() const
+             topology(owner.engine.getOutputTopologyIdentifier()){}
+        // Applying the design installs it, which counts as a routing change. The
+        // editor stays valid for further edits once that installation finished.
+        void applied(){installing=true;}
+        bool current()
         {
+            if(installing&&controller&&!controller->busy()&&controller->bankInstalled)
+            {installing=false;routeRevision=controller->engine.getRoutingRevision();}
             return controller&&editor&&editor->isEnabled()&&controller->mimoEditorGeneration==token&&!controller->editsLocked()
                 &&controller->data.selected==PlaybackOutputType::speakers&&controller->engine.getRoutingRestoreGeneration()==restore
-                &&controller->engine.getRoutingRevision()==routeRevision&&controller->engine.getOutputTopologyIdentifier()==topology;
+                &&(installing||controller->engine.getRoutingRevision()==routeRevision)&&controller->engine.getOutputTopologyIdentifier()==topology;
         }
         juce::WeakReference<PlaybackOutputController> controller;
         juce::Component::SafePointer<MimoDesigner> editor;
-        const std::uint64_t token,restore,routeRevision;
+        const std::uint64_t token,restore;
         const juce::String topology;
+        std::uint64_t routeRevision=controller->engine.getRoutingRevision();
+        bool installing=false;
     };
     const auto session=std::make_shared<EditorSession>(*this);
     auto capture=[session]()->MimoDesigner::CaptureWork
@@ -747,7 +978,7 @@ void PlaybackOutputController::showMimoDesigner()
         // The original completion may refer to editor controls. Keep its exact
         // SafePointer guard across the asynchronous artifact preflight, and
         // separately require that editor before authoring the output bank.
-        auto completion=[session,done=std::move(done)](bool ok,juce::String error){if(session->editor)done(ok,std::move(error));};
+        auto completion=[session,done=std::move(done)](bool ok,juce::String error){if(ok)session->applied();if(session->editor)done(ok,std::move(error));};
         session->controller->importMatrixFile(file,true,std::move(completion),hash,[session]{return session->current();});
     };
     auto editor=std::make_unique<MimoDesigner>(recipe,std::move(capture),std::move(draft),std::move(apply));session->editor=editor.get();
@@ -755,8 +986,9 @@ void PlaybackOutputController::showMimoDesigner()
     {
         // The inline host treats this width as a minimum. Let the responsive
         // designer stack its fields inside the narrow playback pane.
-        editor->getProperties().set("sparc.inlineViewportMinimumHeight",220);
-        editor->setSize(420,820);mimoHost=host;mimoEditor=editor.get();host->push(std::move(editor),juce::String::fromUTF8("물리 출력 MIMO · 명시적 검토·적용"));return;
+        auto page=std::make_unique<OutputMatrixPage>(*this,std::move(editor),[session]{session->applied();});
+        page->getProperties().set("sparc.inlineViewportMinimumHeight",220);
+        page->setSize(420,820);mimoHost=host;mimoEditor=page.get();host->push(std::move(page),juce::String::fromUTF8("물리 출력 MIMO · 명시적 검토·적용"));return;
     }
     mimoWindow=makeMimoWindow(std::move(editor));
 }

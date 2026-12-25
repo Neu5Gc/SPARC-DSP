@@ -58,6 +58,7 @@ public:
         juce::String stateText;
         measurements::RoomCorrectionApplyPhase phase =
             measurements::RoomCorrectionApplyPhase::none;
+        bool hasFilter = false; // configured, or still running in the engine
     };
 
     RoutingComponent (AppStateStore&, AudioEngine&);
@@ -116,6 +117,7 @@ public:
     void invalidateFeatureEditors();
     bool hasPendingLiveEdits() const noexcept;
     bool flushPendingLiveEdits(juce::String& error);
+    void settlePendingLiveEdits();
     void enablementChanged() override;
     bool setInputTone (const InputToneConfig&, juce::String& error);
     bool setDeviceResponse (int output, bool tactile, const OutputResponseCalibration& calibration,
@@ -124,6 +126,10 @@ public:
     void chooseHardwareOutputConvolution (int outputIndex);
     void chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices);
     void clearHardwareOutputConvolution (int outputIndex);
+    // The installed routing plus edits that still wait for an output crossfade.
+    RoutingState editedRoutingState() const;
+    void applyPendingEditsTo (RoutingState&) const;
+    void editOutputLive (int outputIndex, bool delay, double value);
 
 private:
     friend struct RoutingRestoreTestAccess;
@@ -179,22 +185,13 @@ private:
     void refreshChannelPanelsAfterStateChange();
     RoutingLayoutInput makeLayoutInput (int width) const;
     void refreshLinkState();
-    void applyLinkedChannelCopies (ChannelLayer layer, int hostChannel);
-    int findLinkGroupIndex (ChannelLayer layer, int channelIndex) const;
-    bool isLinkGroupHost (int groupIndex, int channelIndex) const;
-    bool isLinkGroupSlave (int groupIndex, int channelIndex) const;
     void handleLinkButtonPressed (ChannelLayer layer, int channelIndex, juce::Component& targetComponent);
-    void createLinkGroup (ChannelLayer layer, int hostChannel);
-    void removeLinkGroup (int groupIndex);
-    void addChannelToLinkGroup (int groupIndex, int channelIndex);
-    void removeChannelFromLinkGroup (int groupIndex, int channelIndex);
     void chooseConvolutionFile (ChannelLayer layer, int channelIndex);
     juce::String buildConvolutionStatusText (ChannelLayer layer, int channelIndex) const;
     juce::String buildConvolutionStatusTooltip (ChannelLayer layer, int channelIndex) const;
     bool hasPendingConvolutionRestore (ChannelLayer layer, int channelIndex) const;
     void setInputPreampDb (double inputPreampDb);
     void openPeqEditor (ChannelLayer layer, int channelIndex);
-    ChannelDspConfig& getMutableChannelConfig (ChannelLayer layer, int channelIndex);
     const ChannelDspConfig& getChannelConfig (ChannelLayer layer, int channelIndex) const;
     void savePresetAsNew();
     void savePresetOverwrite();
