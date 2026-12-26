@@ -120,16 +120,19 @@ public:
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override { if (isShowing()) triggerAsyncUpdate(); }
     int currentBank() const { return routing.playbackOutputs ? (int) routing.playbackOutputs->state().selected : -1; }
+    bool editingStored() const { return routing.playbackOutputs && routing.playbackOutputs->showsStoredRouting(); }
+    RoutingState responseState() const { return editingStored() ? routing.editedRoutingState() : engine.getRoutingState(); }
     void handleAsyncUpdate() override
     {
-        if (isShowing() && (revision != engine.getRoutingRevision() || restore != engine.getRoutingRestoreGeneration() || bank != currentBank()))
+        if (isShowing() && (revision != engine.getRoutingRevision() || restore != engine.getRoutingRestoreGeneration()
+            || bank != currentBank() || storedBank != editingStored()))
             refreshTargets();
     }
     void refreshTargets()
     {
         const bool hadDraft = !(draft == stored);
         const int last = targets.getSelectedId();
-        const auto current=engine.getRoutingState();
+        const auto current = responseState();
         targets.clear (juce::dontSendNotification);
         for (int i = 0; i < (int)current.outputChannels.size(); ++i)
         {
@@ -148,7 +151,7 @@ private:
     void loadSelection()
     {
         ++selectionGeneration;
-        const auto state = engine.getRoutingState();
+        const auto state = responseState();
         const int index = targets.getSelectedId() - 1;
         stored = {};
         if (juce::isPositiveAndBelow (index, (int) state.outputChannels.size()))
@@ -159,6 +162,7 @@ private:
             revision = engine.getRoutingRevision();
             restore = engine.getRoutingRestoreGeneration();
             bank = currentBank();
+            storedBank = editingStored();
         }
         enabled.setToggleState (draft.enabled, juce::dontSendNotification);
         ChannelDspConfig eq;
@@ -196,6 +200,7 @@ private:
     std::function<void()> onHeight;
     std::uint64_t revision = UINT64_MAX, restore = UINT64_MAX, selectionGeneration = 0;
     int bank = -1;
+    bool storedBank = false;
 };
 }
 

@@ -8,6 +8,7 @@
 #include "Ui/Spatial/SpatialMessageText.h"
 #include "Ui/Spatial/SpatialPreparationAnalysisComponent.h"
 #include "Ui/Spatial/SpatialImpulseImportComponent.h"
+#include "Spatialization/SpatialImpulseImport.h"
 #include "Ui/Spatial/ListeningControls.h"
 #include "Ui/Spatial/ListeningShortcuts.h"
 #include "Ui/Spatial/RendererPackageRequest.h"
@@ -17,6 +18,8 @@
 #include "Persistence/SystemPresetSerializer.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -247,12 +250,13 @@ void dormantGain()
 // Sliders round to their steps. Applying a page nobody touched must not alter a stored value.
 void untouchedValues()
 {
-    for(int variant=0;variant<4;++variant)
+    for(int variant=0;variant<5;++variant)
     {
         Layout l;auto& f=l.c.field;
         if(variant==1){f.directDb=-1.3;f.earlyDb=-7.04;f.lateDb=-12.6;f.latePredelayMs=17.3;f.rtLowSeconds=.61;f.lateWidth=.9;}
         if(variant==2){f.room=perceptualRoomPreset(2);f.room.size=1.07;f.room.audience=.33;f.room.absorption[1][2]=.29;f.room.wallSplayDegrees=33.7;}
         if(variant==3){l.c.rendererMode=RendererMode::direct;l.c.stereoListening=true;l.c.destination=RenderDestination::speakers;f.enabled=false;}
+        if(variant==4){f.earlyLowpassHz=8000;f.earlyAllpass=.4;}
         const std::string what="Variant "+std::to_string(variant)+": ";
         l.r.refreshFromConfiguration();
         SpatialConfiguration sent;int count=0;l.r.onApplyPreset=[&](const auto& c){sent=c;++count;};
@@ -262,6 +266,8 @@ void untouchedValues()
         Access::early(l.r,-5.5);l.r.requestApply();
         check(count==2,what+"edit not applied");checkNear(sent.field.earlyDb,-5.5,1e-9,what+"moved slider");
         checkNear(sent.field.lateDb,l.c.field.lateDb,0,what+"its neighbour");
+        checkNear(sent.field.earlyLowpassHz,f.earlyLowpassHz,0,what+"stored early low-pass");
+        checkNear(sent.field.earlyAllpass,f.earlyAllpass,0,what+"stored early all-pass");
     }
 }
 void shortcut()
@@ -453,6 +459,70 @@ struct Playback
     }
     juce::String state(){return juce::JSON::toString(serialise(draft));}
 };
+void frdMagnitude()
+{
+    ScopedFolder dir;
+    const auto profile=dir.path.getChildFile("flat.csv"),curve=dir.path.getChildFile("target.frd");
+    check(profile.replaceWithText("20,0\n20000,0\n"),"Write flat measurement");
+    SpatialPostEqSettings s;s.enabled=s.headphone.enabled=true;
+    s.headphone.impulseFile=profile.getFullPathName();
+    s.headphone.targetCurveFile=curve.getFullPathName();
+    const auto design=[&](const char* rows)
+    {
+        check(curve.replaceWithText(rows),"Write target");
+        return designSpatialPostEq(s,true);
+    };
+    for(const auto* rows:{"20,,90\n20000,,90\n","20, \t ,0\n20000, ,0\n","20,0,\n20000,0,\n"})
+        check(!design(rows),"An empty FRD field was collapsed");
+    for(const auto* rows:{"20, 0, 90\n20000,0,-90\n","20  \t0 90\n20000 0 -90\n"})
+    {
+        const auto result=design(rows);
+        check(bool(result),result.error.toStdString());
+        checkNear(result.targetDb[0].at(0),0,0,"FRD phase became magnitude");
+    }
+}
+void manifestName()
+{
+    Playback p;ImpulseBatchOptions options;
+    options.brirFile=p.pair("take.wav",480);options.preferSweepMetadata=true;options.channelOrder="FL";
+    const auto sidecar=options.brirFile.getSiblingFile("layout-response.json");
+    const auto review=[&](const juce::String& name)
+    {
+        const juce::String json=R"({"format":"SPARC-layout-response-v1","purpose":"room-response",
+            "wavFile":"take.wav","wavChannels":2,"wavSamples":4096,"sampleRate":48000,"channels":[
+            {"directionId":"FL","wavChannel":2,"isLfe":false,"receiver":"leftEar"},
+            {"directionId":"FL","wavChannel":1,"isLfe":false,"receiver":"rightEar"}]})";
+        check(sidecar.replaceWithText(json.replace("take.wav",name)),"Write channel table");
+        return reviewImpulseBatch(options);
+    };
+    const auto verify=[&](const char* name,int left)
+    {
+        const auto result=review(name);
+        check(result&&result.assignments.size()==1,result.error.toStdString());
+        checkNear(result.assignments[0].leftChannel,left,0,name);
+        checkNear(result.assignments[0].rightChannel,1-left,0,name);
+    };
+    verify("take.wav",1);
+    verify("other.wav",0);
+    // Only take.wav has been created in this private folder. Probe the
+    // directory itself before creating a second file with identical dimensions.
+    if(options.brirFile.getSiblingFile("TAKE.WAV").existsAsFile())
+        verify("TAKE.WAV",1);
+    else
+    {
+        verify("TAKE.WAV",0);
+        const auto upper=p.pair("TAKE.WAV",900);
+        verify("take.wav",1);
+        verify("TAKE.WAV",0);
+        options.brirFile=upper;
+        verify("TAKE.WAV",1);
+        verify("take.wav",0);
+        options.useSweepMetadata=true;
+        check(!review("take.wav"),"Explicit mapping accepted a distinct case-only sibling");
+    }
+    options.useSweepMetadata=true;
+    check(!review("other.wav"),"Explicit mapping accepted another WAV");
+}
 void packagePlayback()
 {
     Playback p;const auto first=p.pair("first.wav",480),second=p.pair("second.wav",900);
@@ -561,7 +631,7 @@ void yawPlayback()
     check(single&&single!=turned&&!single->design().measuredYaw&&single->design().report.contains("Direct alignment ON"),"Single take lost its alignment");
 }
 // A set that is too large for its stored limit is shortened, says so and plays.
-void yawLength()
+template<bool cutPeak> void yawLength()
 {
     const auto text=[](const char* s){return juce::String::fromUTF8(s);};
     Playback p;auto& c=p.draft;c.filterLatency.mode=0;c.brirPreparation.bassEnabled=false;c.inputCount=2;
@@ -575,6 +645,18 @@ void yawLength()
                 .withChannelLayout(juce::AudioChannelSet::discreteChannels(10)).withBitsPerSample(32));
             juce::AudioBuffer<float> b(10,140000);b.clear();
             for(int ear=0;ear<10;++ear){b.setSample(ear,480+ear%2,.5f);for(int n=600;n<140000;n+=997)b.setSample(ear,n,.0005f*(float)(i+7));}
+            if(i==-6)
+            {
+                // A stronger late reflection alone must not prevent shortening.
+                b.setSample(1,100000,.8f);
+                if(cutPeak)
+                {
+                    // L is the last retained sample, R the first discarded one.
+                    // The quiet tail samples preceding R must not pass as a peak.
+                    b.setSample(0,480,0);b.setSample(1,481,0);
+                    b.setSample(0,65535,.5f);b.setSample(1,65536,.5f);
+                }
+            }
             check(writer&&writer->writeFromAudioSampleBuffer(b,0,140000),"Write take");
         }
         MeasuredYawPose pose;pose.yawDegrees=pose.targetYawDegrees=10*i;const auto hash=juce::SHA256(file).toHexString();int channel=0;
@@ -586,6 +668,13 @@ void yawLength()
         }
         if(i==0)c.virtualBrirs=pose.assignments;
         c.measuredYawPoses.push_back(pose);
+    }
+    if(cutPeak)
+    {
+        const auto graph=designSpatialGraph(c,p.test.engine->getRoutingState());
+        check(!graph&&graph.error.contains("FL R")&&graph.error.contains(text("직접음")),
+              "Head-turn cutoff lost one ear or rejected the retained peak: "+graph.error.toStdString());
+        return;
     }
     p.session.editedBrirSource();p.session.prepareBrirSource();
     p.wait([&]{return !p.session.getBrirSourcePreparationStatus().preparing;},"Source");
@@ -862,11 +951,64 @@ void koreanText()
     check(shown,"Squiglink target control was never shown");
     check(found.isEmpty(),"English text shown: "+found.joinIntoString("\n  ").toStdString());
 }
+void trackedPublishOverflow()
+{
+    auto model=std::make_shared<TrackedStereoXtcDesign>();
+    model->neutralTransfer.resize(2);
+    for(auto& input:model->neutralTransfer)for(auto& ear:input.ears)ear.resize(128);
+    model->neutralTransfer[0].ears[0][0]=.25f;
+    std::atomic<int> started{0},release{0};
+    TrackedStereoXtc player;juce::String error;
+    auto work=[&](const ListenerPose& pose,const std::function<bool()>& cancelled)
+    {
+        TrackedStereoXtcDesign::Snapshot s;s.transfer=model->neutralTransfer;
+        const int call=++started;
+        while(release.load()<call&&!cancelled())juce::Thread::yield();
+        if(pose.position[1]<0)
+        {
+            // Every tap passes finite validation, but the FFT's DC bin overflows.
+            auto& ear=s.transfer[1].ears[1];ear[0]=ear[1]=std::numeric_limits<float>::max();
+        }
+        else s.transfer[0].ears[0][0]=.75f;
+        return s;
+    };
+    check(player.prepareWithWorker(model,128,error,work),error.toStdString());
+    const auto wait=[](auto done)
+    {
+        const auto deadline=juce::Time::getMillisecondCounterHiRes()+5000;
+        while(!done())
+        {
+            check(juce::Time::getMillisecondCounterHiRes()<deadline,"Tracked worker stuck after FFT overflow");
+            juce::Thread::yield();
+        }
+    };
+    const auto render=[&]
+    {
+        std::array<float,128> x{},l{},r{};x.fill(1);
+        const float* in[]{x.data(),nullptr};float* out[]{l.data(),r.data()};
+        for(int i=0;i<3;++i)check(player.process(in,out,128),"Tracked playback failed");
+        return l.back();
+    };
+    ListenerPose pose;pose.position[1]=-.02;
+    check(player.enqueue(pose),"First pose rejected");
+    wait([&]{return started==1;});
+    pose.position[1]=.03;
+    check(player.enqueue(pose),"Pending pose rejected");
+    release=1;
+    wait([&]{return started==2;});
+    check(player.stats().failures==1&&!player.stats().prepared,"Invalid transfer published");
+    checkNear(render(),.25,1e-6,"Overflow replaced the active transfer");
+    release=2;
+    wait([&]{return player.stats().prepared==1;});
+    checkNear(render(),.75,1e-6,"Valid pose after overflow was not heard");
+}
 const Suite suite{"spatialui",{
     {"package-ui",[]{Layout l;l.c.continuousBrir=true;l.r.refreshFromConfiguration();Access::candidate(l.r);}},
-    {"project-once",completion},{"package",package},{"package-playback",packagePlayback},{"mimo-receipt",mimoReceipt},{"yaw-playback",yawPlayback},{"yaw-length",yawLength},{"source-advice",sourceAdvice},
+    {"project-once",completion},{"package",package},{"package-playback",packagePlayback},{"mimo-receipt",mimoReceipt},{"yaw-playback",yawPlayback},{"yaw-length",yawLength<false>},{"source-advice",sourceAdvice},
+    {"yaw-cut-peak",yawLength<true>},{"tracked-publish-overflow",trackedPublishOverflow},
     {"room",room},{"dormant-gain",dormantGain},{"untouched-values",untouchedValues},{"local-rejection",[]{Layout l;Access::reject(l.r);}},
     {"apply",[]{Layout l;Access::button(l.r);}},{"shortcut",shortcut},{"eq",eq},
+    {"frd-magnitude",frdMagnitude},{"manifest-name",manifestName},
     {"reset",resetScene},{"support",retainedSupport},{"system-pcm",pcm},{"bass",bass},{"drag",[]{Layout l;Access::drag(l.r);}},
     {"overlap",[]{Layout l;auto& e=Access::scene(l.r);Access::add(e);Access::selectNode(e,8);}},
     {"importer",[]{Layout l;Access::importer(l.r);}},{"decay",decay},{"yaw",yaw},{"lead",latency},{"korean-text",koreanText}

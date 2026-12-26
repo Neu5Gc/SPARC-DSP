@@ -476,6 +476,10 @@ Var evaluate (const Dataset& d, const Model& m, const Control& control)
     const bool partitioned = s.fir() && !s.source() && m.fir.cols() > 1
         && !m.fir.rightCols (m.fir.cols() - 1).isZero (0.);
     const int buffer = partitioned ? spatial::MimoConvolver::partitionSize : 0;
+    // Physical installation with no previous buffering credit is a separate
+    // check from offline coefficient qualification. Preserve both results.
+    if (! s.source())
+        put (gates, "processing_buffer_budget", buffer <= std::round (s.new_runtime_latency_ms * sr / 1000.));
     put (report, "additional_reference_delay_ms", (m.delay + buffer) * 1000. / sr);
     put (report, "reserved_delay_ms", s.reference_delay_ms + s.new_runtime_latency_ms);
     put (report, "processing_latency_samples", buffer);

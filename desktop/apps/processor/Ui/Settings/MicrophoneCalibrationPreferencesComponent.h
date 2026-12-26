@@ -4,7 +4,7 @@
 #include "Measurements/MicrophoneCalibrationProfile.h"
 #include "Measurements/RoomCorrectionWorkspace.h"
 
-#include <atomic>
+#include <cstdint>
 #include <memory>
 
 namespace xtc
@@ -26,8 +26,10 @@ public:
 
 private:
     friend struct MicrophoneCalibrationPreferencesTestAccess;
+    friend struct MicrophoneCalibrationLoadTestAccess;
     class LoadJob;
     void beginLoad();
+    void loadFile (const juce::File&);
     void installLoad (int generation, measurements::MicrophoneCalibrationLoadResult);
     void clear();
     void publish (measurements::MicrophoneCalibrationState, const juce::String& = {});
@@ -38,6 +40,7 @@ private:
     std::shared_ptr<measurements::RoomCorrectionWorkspace> workspace;
     juce::ThreadPool loadPool { 1 };
     int loadGeneration = 0;
+    std::uint64_t loadWorkspaceGeneration = 0;
     bool loading = false;
     juce::String loadWarnings;
     juce::Label title { {}, juce::String::fromUTF8 ("측정 마이크 FR 보정") };

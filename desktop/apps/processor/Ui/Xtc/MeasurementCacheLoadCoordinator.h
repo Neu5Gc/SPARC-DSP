@@ -39,6 +39,9 @@ public:
         juce::String path;
         juce::Time modificationTime;
         juce::int64 sizeBytes = -1;
+        // Both writers publish by replacement. A new file can have the same
+        // size and timestamp on a file system with a coarse clock.
+        juce::uint64 fileId = 0;
 
         static std::optional<FileIdentity> fromFile (const juce::File& file)
         {
@@ -47,14 +50,16 @@ public:
 
             return FileIdentity { file.getFullPathName(),
                                   file.getLastModificationTime(),
-                                  file.getSize() };
+                                  file.getSize(),
+                                  file.getFileIdentifier() };
         }
 
         bool operator== (const FileIdentity& other) const noexcept
         {
             return path == other.path
                 && modificationTime == other.modificationTime
-                && sizeBytes == other.sizeBytes;
+                && sizeBytes == other.sizeBytes
+                && fileId == other.fileId;
         }
     };
 
@@ -64,6 +69,7 @@ public:
         std::uint64_t generation = 0;
         FileIdentity identity;
         std::shared_ptr<const std::atomic<std::uint64_t>> generationGate;
+        std::uint64_t roomRevision = 0;
 
         bool isSuperseded() const noexcept
         {
@@ -71,6 +77,16 @@ public:
                 || generationGate->load (std::memory_order_acquire) != generation;
         }
     };
+
+    // A file can be published before the timer ever requests it. Record both
+    // identities at the change without marking either handled or cancelling jobs.
+    void roomCorrectionChanged (const juce::File& brir, const juce::File& bundle)
+    {
+        rememberBeforeChange (Source::brir, brir);
+        rememberBeforeChange (Source::headTrackedBundle, bundle);
+        ++roomRevision;
+    }
+    bool isForCurrentRoom (const Token& token) const noexcept { return token.roomRevision == roomRevision; }
 
     std::optional<Token> requestIfChanged (Source source, const FileIdentity& identity)
     {
@@ -81,7 +97,8 @@ public:
         state.hasIdentity = true;
         state.identity = identity;
         const auto generation = state.generation->fetch_add (1, std::memory_order_acq_rel) + 1;
-        return Token { source, generation, identity, state.generation };
+        const auto measuredRevision = state.beforeChange == identity ? state.beforeChangeRevision : roomRevision;
+        return Token { source, generation, identity, state.generation, measuredRevision };
     }
 
     void markHandled (Source source, const FileIdentity& identity)
@@ -118,13 +135,26 @@ private:
             std::make_shared<std::atomic<std::uint64_t>> (0);
         bool hasIdentity = false;
         FileIdentity identity;
+        std::optional<FileIdentity> beforeChange;
+        std::uint64_t beforeChangeRevision = 0;
     };
+
+    void rememberBeforeChange (Source source, const juce::File& file)
+    {
+        auto& state = states[indexFor (source)];
+        const auto identity = FileIdentity::fromFile (file);
+        if (state.beforeChange == identity)
+            return; // Repeated changes must not redate an unchanged measurement.
+        state.beforeChange = identity;
+        state.beforeChangeRevision = roomRevision;
+    }
 
     static constexpr std::size_t indexFor (Source source) noexcept
     {
         return static_cast<std::size_t> (source);
     }
 
+    std::uint64_t roomRevision = 0;
     std::array<State, static_cast<std::size_t> (Source::count)> states;
 };
 

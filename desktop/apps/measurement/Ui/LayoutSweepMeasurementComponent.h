@@ -86,7 +86,7 @@ private:
     void updateWorkflowSummary();
     void layoutContent();
     void layoutHeadphoneContent();
-    bool acceptHeadphoneResult();
+    bool acceptHeadphoneResult (const std::shared_ptr<const Sequence>&, const std::shared_ptr<const Recovery>&);
     void timerCallback() override;
     void handleAsyncUpdate() override;
 

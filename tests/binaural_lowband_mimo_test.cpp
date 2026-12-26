@@ -742,17 +742,56 @@ void sweep() {
     }
 }
 
+Channels shortEcho(int shift) {
+    Channels c(2);
+    for (int p = 0; p < 2; ++p) for (int e = 0; e < 2; ++e) {
+        const int d = 80+p+(p == e ? 0 : 9);
+        auto& x = c[p].ears[e];
+        x.resize(8192);
+        c[p].directSamples[e] = d;
+        x[d] = p == e ? .8f : .45f;
+        if (shift) x[d+shift] = shift == 500 ? -.12f : (shift == 280 ? .17f : .22f);
+    }
+    return c;
+}
+
+void lateEnergyBoundary() {
+    const auto c = shortEcho(500);
+    // The exclusive end is direct + 501 samples. A true prefix may stop
+    // early, but equality or even a fraction more must check the full tail.
+    Settings s;
+    s.analysisHorizonMs = 10.43;
+    expect(run(c, s).outcome == BinauralMimoOutcome::corrected, "explicit prefix ignored");
+    for (double ms : {10.45, 10.4375, 10.46}) {
+        s.analysisHorizonMs = ms;
+        const auto r = run(c, s);
+        expect(r.outcome == BinauralMimoOutcome::lateEnergyFallback && r.appliedAlpha == 0,
+               "short support treated as a truncated decay");
+        for (size_t p = 0; p < c.size(); ++p) {
+            expect(r.responses[p].ears == c[p].ears, "boundary fallback changed response");
+            for (const auto& filter : r.deltaFilters[p]) expect(filter.empty(), "boundary correction retained");
+        }
+    }
+
+    // At 48 kHz, 80.5024 + 11.0312 ms is exactly sample 610, but the
+    // floating-point sum can land one ULP below the exclusive support end.
+    auto fractional = shortEcho(529);
+    for (auto& channel : fractional)
+        for (auto& direct : channel.directSamples) direct += .5024;
+    s.analysisHorizonMs = 11.0312;
+    const auto boundary = run(fractional, s);
+    expect(boundary.outcome == BinauralMimoOutcome::lateEnergyFallback && boundary.appliedAlpha == 0,
+           "fractional direct arrival bypassed late energy guard");
+    near(boundary.fits[0].analysisEndSeconds[0]*rate, 610, 1e-10, "support lost its final sample");
+    s.analysisHorizonMs -= 1e-9;
+    const auto prefix = run(fractional, s);
+    expect(prefix.outcome == BinauralMimoOutcome::corrected, "genuine fractional prefix ignored");
+    near(prefix.fits[0].analysisEndSeconds[0]*rate, 609, 1e-10, "fractional prefix rounded up");
+}
+
 void lateEnergyGuard() {
     for (int shift : {280, 500, 1450, 0}) {
-        Channels c(2);
-        for (int p = 0; p < 2; ++p) for (int e = 0; e < 2; ++e) {
-            const int d = 80+p+(p == e ? 0 : 9);
-            auto& x = c[p].ears[e];
-            x.resize(8192);
-            c[p].directSamples[e] = d;
-            x[d] = p == e ? .8f : .45f;
-            if (shift) x[d+shift] = shift == 500 ? -.12f : (shift == 280 ? .17f : .22f);
-        }
+        const auto c = shortEcho(shift);
         const auto r = run(c, {});
         const auto late = measureLateLowBandSpatialMetrics(c[0], r.responses[0]);
         std::cout << "short echo " << shift << " alpha " << r.appliedAlpha << " late L/R "
@@ -841,6 +880,7 @@ void synthetic() {
 int main() {
     std::cout << std::setprecision(10) << std::unitbuf;
     try {
+        lateEnergyBoundary();
         auditMode();
         lateEnergyGuard();
         mixedSupport();

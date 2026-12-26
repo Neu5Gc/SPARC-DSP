@@ -141,6 +141,7 @@ struct Settings
     AppStateStore store { properties, folder.path.getChildFile ("data") };
 };
 
+#if ! JUCE_WINDOWS
 int freeUdpPort()
 {
     juce::DatagramSocket socket;
@@ -154,6 +155,7 @@ void sendOpenTrackPose (int port, double yaw)
     const double pose[6] { 1.0, 2.0, 3.0, yaw, 0.0, 0.0 };
     check (socket.write ("127.0.0.1", port, pose, sizeof pose) == (int) sizeof pose, "Pose was not sent");
 }
+#endif
 
 // One OpenSeeFace face record with a neutral head. All other values are zero.
 void sendFace (int port)
@@ -193,6 +195,7 @@ struct FakeHelper final : ManagedOpenSeeFaceProcess
         started = true;
         camera.running = ! camera.closesAtOnce;
         if (camera.seesFace) sendFace (config.targetPort);
+        if (afterStart) afterStart();
         return true;
     }
     bool stop (int, juce::String&) noexcept override
@@ -205,6 +208,8 @@ struct FakeHelper final : ManagedOpenSeeFaceProcess
     {
         ManagedOpenSeeFaceProcessSnapshot result;
         result.running = started && camera.running;
+        if (result.running && exitAfterSnapshot)
+            camera.exitWith ("OpenSeeFace exited with code 1.");
         if (started && ! result.running)
         {
             const std::lock_guard guard (camera.lock);
@@ -214,6 +219,8 @@ struct FakeHelper final : ManagedOpenSeeFaceProcess
         return result;
     }
     FakeCamera& camera;
+    std::function<void()> afterStart;
+    bool exitAfterSnapshot = false;
     bool started = false;
 };
 
@@ -239,7 +246,10 @@ void useFakeCamera (HeadTrackingService& service, FakeCamera& camera)
         list.devices = { { 0, "Integrated Camera" }, { 1, "Desk Camera" } };
         return list;
     };
-    backend.createHelper = [&camera] { return std::make_unique<FakeHelper> (camera); };
+    backend.createSource = [&camera]
+    {
+        return std::make_unique<ManagedOpenSeeFaceSource> (std::make_unique<FakeHelper> (camera));
+    };
     backend.startupTimeoutMs = 150;
 }
 
@@ -340,9 +350,9 @@ void installWithoutWindows()
     contains (offline.getErrorMessage(), "인터넷", "failed download");
 }
 
+#if ! JUCE_WINDOWS
 void settingsOfferAWorkingInput()
 {
-   #if ! JUCE_WINDOWS
     Settings settings;
     auto saved = settings.store.loadMainViewState();
     saved.headTrackingWebcamCameraName = "Office Camera";
@@ -378,8 +388,8 @@ void settingsOfferAWorkingInput()
     check (waitFor ([&] { sendOpenTrackPose (port, 12.0); return service.snapshot().state == State::tracking; }),
            "No pose arrived");
     checkNear (service.snapshot().source.latestPose->pose.yawDegrees, 12.0, 0.001, "received yaw");
-   #endif
 }
+#endif
 
 void openTrackCardAtEveryWidth()
 {
@@ -405,6 +415,14 @@ void openTrackCardAtEveryWidth()
 
 void windowsChoicesStay()
 {
+    const auto root = trackingRuntimeRoot();
+    const auto home = juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {});
+    const auto sandbox = juce::File::isAbsolutePath (home) ? juce::File (home)
+        : juce::File::getSpecialLocation (juce::File::tempDirectory);
+    check (root.isAChildOf (sandbox), "Tracker lookup escaped the test home");
+    const auto executable = ManagedOpenSeeFaceSource::resolveInstallation().executable;
+    check (executable.isAChildOf (root) && ! executable.exists(),
+           "The missing-tracker case must use a private, empty installation");
     Settings settings;
     HeadTrackingService service;
     HeadTrackingPreferencesComponent card (settings.store, service, webcam);
@@ -460,6 +478,50 @@ void webcamThatCannotOpenFails()
     check (! service.applyConfig (webcamConfig(), error), "A camera that cannot be opened must fail");
     checkText (error, camera.failure, "reason");
     check (service.snapshot().state == State::error, "The failure is not shown");
+}
+
+void webcamExitAfterFirstFaceKeepsOldSource()
+{
+    FakeCamera active, replacement;
+    HeadTrackingService service;
+    useFakeCamera (service, active);
+    juce::String error;
+    auto config = webcamConfig();
+    check (service.applyConfig (config, error), "The first camera failed to start");
+    const auto before = service.snapshot();
+
+    config.managedWebcam.cameraIndex = 1;
+    config.managedWebcam.cameraName = "Desk Camera";
+    replacement.seesFace = true;
+    for (bool exitAtCutover : { false, true })
+    {
+        HeadTrackingServiceTestAccess::backend (service).createSource = [&replacement, exitAtCutover]
+        {
+            auto helper = std::make_unique<FakeHelper> (replacement);
+            auto* process = helper.get();
+            auto source = std::make_unique<ManagedOpenSeeFaceSource> (std::move (helper));
+            process->afterStart = [input = source.get(), process, &replacement, exitAtCutover]
+            {
+                // Deliver exactly one pose before start() can inspect readiness.
+                check (waitFor ([&] { return input->snapshot().receiver.latestPose.has_value(); }),
+                       "The candidate did not receive its first pose");
+                if (exitAtCutover)
+                    process->exitAfterSnapshot = true; // Alive at readiness, gone at handoff.
+                else
+                    replacement.exitWith ("OpenSeeFace exited with code 1.");
+            };
+            return source;
+        };
+        check (! service.applyConfig (config, error), "An exited helper replaced the live camera");
+        contains (error, "OpenSeeFace exited", "candidate exit");
+        const auto after = service.snapshot();
+        check (active.running && active.stops == 0 && after.source.active
+               && after.source.boundLoopbackPort == before.source.boundLoopbackPort
+               && after.config.managedWebcam.cameraIndex == 0
+               && after.referenceGeneration == before.referenceGeneration,
+               "A failed camera replacement disturbed the original session");
+        check (replacement.stops == replacement.starts.load(), "Failed candidate was not cleaned up");
+    }
 }
 
 void qualityChangeWithoutAFace()
@@ -945,11 +1007,14 @@ void slowCameraKeepsItsPose()
 
 const Suite suite { "tracking", {
     { "install_without_windows", installWithoutWindows },
+   #if ! JUCE_WINDOWS
     { "settings_offer_a_working_input", settingsOfferAWorkingInput },
+   #endif
     { "opentrack_card_at_every_width", openTrackCardAtEveryWidth },
     { "windows_choices_stay", windowsChoicesStay },
     { "webcam_waits_for_a_face", webcamWaitsForAFace },
     { "webcam_that_cannot_open_fails", webcamThatCannotOpenFails },
+    { "webcam_exit_after_first_face_keeps_old_source", webcamExitAfterFirstFaceKeepsOldSource },
     { "quality_change_without_a_face", qualityChangeWithoutAFace },
     { "camera_place_is_explained", cameraPlaceIsExplained },
     { "startup_shows_the_saved_input", startupShowsTheSavedInput },

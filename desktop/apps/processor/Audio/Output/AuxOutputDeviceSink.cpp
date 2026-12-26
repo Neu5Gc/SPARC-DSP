@@ -63,6 +63,7 @@ bool AuxOutputDeviceSink::initialise (juce::String& error,
                                       bool shouldOpenSavedDevice)
 {
     juce::String initialiseError;
+    std::unique_ptr<juce::XmlElement> savedState;
 
     if (! shouldOpenSavedDevice)
     {
@@ -70,7 +71,8 @@ bool AuxOutputDeviceSink::initialise (juce::String& error,
     }
     else if (savedDeviceStateXml.isNotEmpty())
     {
-        if (auto savedState = juce::parseXML (savedDeviceStateXml))
+        savedState = juce::parseXML (savedDeviceStateXml);
+        if (savedState != nullptr)
             initialiseError = deviceManager.initialise (0, 256, savedState.get(), false, {}, nullptr);
         else
             initialiseError = "Saved auxiliary output device state could not be parsed.";
@@ -79,7 +81,7 @@ bool AuxOutputDeviceSink::initialise (juce::String& error,
     if (shouldOpenSavedDevice && savedDeviceStateXml.isEmpty())
         initialiseError = deviceManager.initialise (0, 256, nullptr, true, {}, nullptr);
 
-    deviceRecovery.start();
+    deviceRecovery.start (savedState.get());
     deviceManager.addAudioCallback (this);
     confirmedOutputChannels.store (juce::jmin (maximumAssignedOutputChannels,
         juce::jmax (deviceChannelCount.load(), deviceRecovery.getRequestedOutputChannelCount())));
@@ -94,8 +96,14 @@ bool AuxOutputDeviceSink::initialise (juce::String& error,
 
 bool AuxOutputDeviceSink::serviceDeviceRecovery (double nowMs, bool mayReopen, bool force)
 {
-    if (! isEnabled()) return false;
+    if (! isEnabled() || servicingRecovery || changingTiming.load()) return false;
+    const juce::ScopedValueSetter<bool> servicing (servicingRecovery, true);
     const auto changed = deviceRecovery.service (nowMs, mayReopen, force);
+    if (! isEnabled())
+    {
+        deviceManager.closeAudioDevice();
+        return false;
+    }
     if (changed)
         confirmedOutputChannels.store (deviceChannelCount.load (std::memory_order_acquire), std::memory_order_release);
     if (! deviceRecovery.hasConnectionIntent())
@@ -131,7 +139,7 @@ void AuxOutputDeviceSink::setEnabled (bool shouldEnable) noexcept
     {
         deviceRecovery.stop();
         // A reentrant removal must not destroy the driver from inside its open().
-        if (! changingTiming.load())
+        if (! changingTiming.load() && ! servicingRecovery)
             deviceManager.closeAudioDevice();
     }
 }
@@ -154,7 +162,7 @@ int AuxOutputDeviceSink::getAssignedOutputChannelCount() const noexcept
 bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, juce::String& error)
 {
     error.clear();
-    if (changingTiming.load()) return false;
+    if (changingTiming.load() || servicingRecovery) return false;
 
     if (! enabled.load (std::memory_order_acquire)
         || ! std::isfinite (sampleRate)
@@ -166,6 +174,7 @@ bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, j
 
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     deviceManager.getAudioDeviceSetup (setup);
+    if (! deviceRecovery.matchesRequestedPorts (setup)) return true;
     auto* device = deviceManager.getCurrentAudioDevice();
     const auto asio = deviceManager.getCurrentAudioDeviceType().equalsIgnoreCase ("ASIO");
     // Independent ASIO drivers need not support the primary driver's block.
@@ -179,15 +188,16 @@ bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, j
 
     setup.sampleRate = sampleRate;
     setup.bufferSize = safeBufferSize;
+    // Reopen the resolved ports, not a fresh default channel selection.
+    setup.useDefaultInputChannels = setup.useDefaultOutputChannels = false;
     changingTiming.store(true);
-    error = deviceManager.setAudioDeviceSetup (setup, true);
+    error = deviceManager.setAudioDeviceSetup (setup, false);
     if (! isEnabled())
     {
         deviceManager.closeAudioDevice();
         changingTiming.store(false);
         return false;
     }
-    changingTiming.store(false);
     if (error.isEmpty() && asio)
     {
         auto* openedDevice = deviceManager.getCurrentAudioDevice();
@@ -196,6 +206,10 @@ bool AuxOutputDeviceSink::syncDeviceTiming (double sampleRate, int bufferSize, j
             error = "Additional ASIO output did not open at the required sample rate: "
                   + juce::String (sampleRate, 0) + " Hz.";
     }
+    if (error.isEmpty() && ! deviceRecovery.acceptReopenedTiming (setup))
+        error = juce::String::fromUTF8 ("추가 출력 장치를 다시 연 뒤 사용 가능한 채널이 바뀌었습니다.");
+    if (error.isNotEmpty()) deviceRecovery.deviceStopped();
+    changingTiming.store(false);
     return error.isEmpty();
 }
 

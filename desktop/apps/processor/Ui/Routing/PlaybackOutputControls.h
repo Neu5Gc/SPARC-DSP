@@ -283,12 +283,14 @@ public:
     void activatePage(){if(isShowing())triggerAsyncUpdate();}
     void refresh()
     {
-        const juce::ScopedValueSetter<bool> guard(syncing,true);const auto names=controller.outputLabels();
+        const juce::ScopedValueSetter<bool> guard(syncing,true);auto names=controller.outputLabels();
+        if(names.size()>32)names.resize(32);
         const bool editable=isHeadphoneSelected()&&!controller.editsLocked();for(auto* item:std::initializer_list<juce::Component*>{&left,&right})item->setEnabled(editable);
         const int localLeft=left.getSelectedId()-1,localRight=right.getSelectedId()-1;
-        juce::String key;for(const auto& n:names)key+=n+"|";
-        if(pairDirty&&labelsKey.isNotEmpty()&&key!=labelsKey)pairTopologyConflict=true;
-        if(key!=labelsKey){labelsKey=key;left.clear(juce::dontSendNotification);right.clear(juce::dontSendNotification);for(int i=0;i<(int)names.size();++i){left.addItem("L: "+names[(size_t)i],i+1);right.addItem("R: "+names[(size_t)i],i+1);}}
+        const auto mapping=controller.outputOrder();
+        const bool portsChanged=mapping.to!=labelPorts;
+        if(pairDirty&&portsChanged)pairTopologyConflict=true;
+        if(portsChanged||labels!=names){labelPorts=mapping.to;labels=names;left.clear(juce::dontSendNotification);right.clear(juce::dontSendNotification);for(int i=0;i<(int)names.size();++i){left.addItem("L: "+names[(size_t)i],i+1);right.addItem("R: "+names[(size_t)i],i+1);}}
         const int savedLeft=controller.headphoneOutput(false),savedRight=controller.headphoneOutput(true);
         bool conflict=pairDirty&&(pairTopologyConflict||(savedLeft!=baselineLeft&&localLeft!=baselineLeft&&localLeft!=savedLeft)
             ||(savedRight!=baselineRight&&localRight!=baselineRight&&localRight!=savedRight));
@@ -306,7 +308,7 @@ public:
         const bool reviewNeeded=isHeadphoneSelected()&&controller.connectionReviewNeeded();
         const auto optional=isHeadphoneSelected()?controller.headphoneOptionalChange(nextLeft,nextRight):HeadphoneOptionals{};
         const auto missing=isHeadphoneSelected()?controller.missingPortText(controller.layoutPositions(),0,0,nextLeft,nextRight):juce::String();
-        apply.setEnabled(editable&&(pairDirty||reviewNeeded||optional.changes)&&valid&&!conflict&&!optional.overlaps);
+        apply.setEnabled(editable&&mapping.error.isEmpty()&&(pairDirty||reviewNeeded||optional.changes)&&valid&&!conflict&&!optional.overlaps);
         const auto applied=[&]
         {
             const auto order=controller.outputOrder();const auto l=controller.portName(order,savedLeft),r=controller.portName(order,savedRight);
@@ -351,7 +353,8 @@ private:
     }
     void visibilityChanged() override{if(isShowing())activatePage();else cancelPendingUpdate();}
     void handleAsyncUpdate() override{if(isShowing())refresh();}
-    PlaybackOutputController& controller;bool syncing=false,lastObservedHeadphoneSelection=false;juce::String labelsKey;
+    PlaybackOutputController& controller;bool syncing=false,lastObservedHeadphoneSelection=false;juce::StringArray labelPorts;
+    std::vector<juce::String> labels;
     juce::Label title,pairStatus;juce::ComboBox left,right;juce::TextButton apply;
     bool pairDirty=false,pairTopologyConflict=false,draftDropped=false;int baselineLeft=-1,baselineRight=-1;
 };

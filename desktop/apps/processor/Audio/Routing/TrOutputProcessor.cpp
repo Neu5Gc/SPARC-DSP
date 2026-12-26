@@ -19,11 +19,15 @@ void TrOutputProcessor::reset()
 }
 void TrOutputProcessor::setConfig(bool tr,const ChannelDspConfig& next)
 {
+    const bool enteringTr=tr&&!enabledForOutput;
     enabledForOutput=tr;config=next;
     config.trSlope=sanitiseTrSlopeShapingConfig(config.trSlope);
     config.trCompressor=sanitiseTrCompressorConfig(config.trCompressor);
     config.trDeviceGainDb=std::isfinite(config.trDeviceGainDb)?std::clamp(config.trDeviceGainDb,-60.0,12.0):0;
-    deviceGain.setTargetValue(juce::Decibels::decibelsToGain((float)config.trDeviceGainDb));
+    const auto gain=juce::Decibels::decibelsToGain((float)config.trDeviceGainDb);
+    // A new TR has no previous device level. Smooth only subsequent edits.
+    if(enteringTr) deviceGain.setCurrentAndTargetValue(gain);
+    else deviceGain.setTargetValue(gain);
     slopeActive=tr&&isTrSlopeShapingActive(config.trSlope);
     attackCoefficient=std::exp(-1.0/(.001*currentSampleRate*config.trCompressor.attackMs));
     releaseCoefficient=std::exp(-1.0/(.001*currentSampleRate*config.trCompressor.releaseMs));

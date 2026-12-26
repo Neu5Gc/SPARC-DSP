@@ -27,15 +27,35 @@ inline juce::String openWithoutChoice (juce::AudioDeviceManager& manager, const 
 class AudioDeviceRecovery
 {
 public:
-    explicit AudioDeviceRecovery (juce::AudioDeviceManager& m) : manager (m) {}
+    explicit AudioDeviceRecovery (juce::AudioDeviceManager& m, double fixedOutputRate = 0.0)
+        : manager (m), requiredOutputRate (fixedOutputRate) {}
 
-    void start()
+    void start (const juce::XmlElement* requested = nullptr)
     {
         monitoring = true;
         stableSinceMs = -1.0;
         observedChoice.clear();
+        wanted = {};
         refreshChosenSetup();
-        allowed.store (matchesChosenSetup(), std::memory_order_release);
+        // JUCE's post-open XML describes the ports the driver accepted. Keep
+        // that fingerprint, but validate against the original explicit masks.
+        if (requested != nullptr)
+        {
+            const auto original = readSetup (*requested);
+            if (! original.useDefaultInputChannels && original.inputDeviceName.isNotEmpty())
+            {
+                wanted.inputChannels = original.inputChannels;
+                wanted.useDefaultInputChannels = false;
+            }
+            if (! original.useDefaultOutputChannels && original.outputDeviceName.isNotEmpty())
+            {
+                wanted.outputChannels = original.outputChannels;
+                wanted.useDefaultOutputChannels = false;
+            }
+        }
+        const auto ready = matchesChosenSetup();
+        if (ready) freezeResolvedSetup();
+        allowed.store (ready, std::memory_order_release);
         lastActivityMs = juce::Time::getMillisecondCounterHiRes();
         status = juce::String::fromUTF8(allowed.load() ? "연결됨" : "선택한 장치 대기 중");
     }
@@ -59,6 +79,40 @@ public:
     {
         return (! wanted.inputDeviceName.isEmpty() && (wanted.useDefaultInputChannels || ! wanted.inputChannels.isZero()))
             || (! wanted.outputDeviceName.isEmpty() && (wanted.useDefaultOutputChannels || ! wanted.outputChannels.isZero()));
+    }
+
+    // Timing synchronisation must not turn a fallback or a clamped port
+    // selection into a new explicit choice while recovery is pending.
+    bool matchesRequestedPorts (const juce::AudioDeviceManager::AudioDeviceSetup& actual) const
+    {
+        auto* device = manager.getCurrentAudioDevice();
+        return device != nullptr && matchesIdentity (actual)
+            && device->getActiveInputChannels() == actual.inputChannels
+            && device->getActiveOutputChannels() == actual.outputChannels
+            && (wanted.useDefaultInputChannels || actual.inputChannels == wanted.inputChannels)
+            && (wanted.useDefaultOutputChannels || actual.outputChannels == wanted.outputChannels);
+    }
+
+    // A user can select new ports and change the buffer before the next
+    // recovery tick. Resolve that choice first, never a temporary fallback.
+    bool prepareTimingChange (const juce::AudioDeviceManager::AudioDeviceSetup& before)
+    {
+        refreshChosenSetup();
+        if (! matchesRequestedPorts (before)) return false;
+        freezeResolvedSetup();
+        return true;
+    }
+
+    // Timing-only opens leave JUCE's explicit choice untouched. Adopt the
+    // negotiated timing only if the driver kept every previously active port.
+    bool acceptReopenedTiming (const juce::AudioDeviceManager::AudioDeviceSetup& before)
+    {
+        const auto actual = manager.getAudioDeviceSetup();
+        if (! matchesRequestedPorts (actual) || actual.inputChannels != before.inputChannels
+            || actual.outputChannels != before.outputChannels)
+            return false;
+        freezeResolvedSetup();
+        return true;
     }
 
     // Control-thread persistence keeps the requested setup even if a rejected
@@ -87,7 +141,9 @@ public:
     std::unique_ptr<juce::XmlElement> createSnapshotXml() const
     {
         if (auto xml = createStateXml()) return xml;
-        const auto* device = manager.getCurrentAudioDevice();
+        auto* device = manager.getCurrentAudioDevice();
+        if (monitoring && hasConnectionIntent() && ! matchesRequestedPorts (manager.getAudioDeviceSetup()))
+            device = nullptr; // A clamped default must not replace the project snapshot.
         if (device == nullptr && (! monitoring || (wanted.inputDeviceName.isEmpty() && wanted.outputDeviceName.isEmpty())))
             return {};
         const auto setup = device != nullptr ? manager.getAudioDeviceSetup() : wanted;
@@ -167,8 +223,9 @@ public:
         stableSinceMs = -1.0;
         // JUCE may temporarily open a default device after device-list changes.
         // Do not accept or retain that unrelated device as the user's selection.
-        if (manager.getCurrentAudioDevice() != nullptr && ! matchesIdentity())
+        if (manager.getCurrentAudioDevice() != nullptr && ! matchesIdentity (manager.getAudioDeviceSetup()))
             manager.closeAudioDevice();
+        if (! monitoring) return false;
         if (! mayReopen)
         {
             status = juce::String::fromUTF8("측정이 끝나면 다시 연결합니다.");
@@ -193,6 +250,7 @@ public:
             return false;
         }
         type->scanForDevices();
+        if (! monitoring) return false;
         if ((! wanted.inputDeviceName.isEmpty() && ! type->getDeviceNames (true).contains (wanted.inputDeviceName))
             || (! wanted.outputDeviceName.isEmpty() && ! type->getDeviceNames (false).contains (wanted.outputDeviceName)))
         {
@@ -202,6 +260,7 @@ public:
         // Recreate even if the driver claims it is still open/playing: a stalled
         // stream may otherwise make setAudioDeviceSetup return without reopening.
         manager.closeAudioDevice();
+        if (! monitoring) return false;
         juce::String error;
         if (auto xml = manager.createStateXml())
         {
@@ -225,6 +284,7 @@ public:
             // While its type had no device, JUCE may have moved to another type.
             error = openWithoutChoice (manager, wantedType, wanted);
         }
+        if (! monitoring) return false;
         // Manager writes XML even when a driver silently clamps an unsupported
         // setup. Do not interpret our own attempt as a new user choice.
         if (const auto current = manager.createStateXml()) observedChoice = fingerprint (*current);
@@ -266,9 +326,20 @@ private:
         const auto xml = manager.createStateXml();
         if (xml == nullptr)
         {
-            // A failed reopen empties the live setup; keep waiting for the device.
-            if (observedChoice.isNotEmpty() || (manager.getCurrentAudioDevice() == nullptr && hasConnectionIntent())) return false;
-            wanted = manager.getAudioDeviceSetup();
+            // With no explicit XML, a driver restart is not a new selection.
+            // Allow timing changes and adding an input to an output-only
+            // default, but never replace an established port with a fallback.
+            if (observedChoice.isNotEmpty()) return false;
+            const auto actual = manager.getAudioDeviceSetup();
+            if (hasConnectionIntent()
+                && (manager.getCurrentAudioDevice() == nullptr || manager.getCurrentAudioDeviceType() != wantedType
+                    || (wanted.inputDeviceName.isNotEmpty() && (actual.inputDeviceName != wanted.inputDeviceName
+                        || actual.inputChannels != wanted.inputChannels))
+                    || (wanted.outputDeviceName.isNotEmpty() && (actual.outputDeviceName != wanted.outputDeviceName
+                        || actual.outputChannels != wanted.outputChannels))))
+                return false;
+            wanted = actual;
+            wanted.useDefaultInputChannels = wanted.useDefaultOutputChannels = false;
             wantedType = manager.getCurrentAudioDeviceType();
             return false;
         }
@@ -277,28 +348,30 @@ private:
         observedChoice = key;
         wantedType = xml->getStringAttribute ("deviceType", manager.getCurrentAudioDeviceType());
         wanted = readSetup (*xml);
+        // The processor corrects the live rate without writing a device choice.
+        // Validate/reopen an explicit selection at that same required rate.
+        if (requiredOutputRate > 0.0 && hasConnectionIntent())
+            wanted.sampleRate = requiredOutputRate;
         nextAttemptMs = 0; attempts = 0; stableSinceMs = -1.0;
         fault.store (false, std::memory_order_release);
         return true;
     }
-    bool matchesIdentity() const
+    bool matchesIdentity (const juce::AudioDeviceManager::AudioDeviceSetup& actual) const
     {
-        const auto actual = manager.getAudioDeviceSetup();
         return manager.getCurrentAudioDeviceType() == wantedType
             && actual.inputDeviceName == wanted.inputDeviceName && actual.outputDeviceName == wanted.outputDeviceName;
     }
     bool matchesChosenSetup() const
     {
         auto* device = manager.getCurrentAudioDevice();
-        if (device == nullptr || ! device->isOpen() || ! device->isPlaying() || ! matchesIdentity()) return false;
+        if (device == nullptr || ! device->isOpen() || ! device->isPlaying()) return false;
+        const auto actual = manager.getAudioDeviceSetup();
+        if (! matchesRequestedPorts (actual)) return false;
         auto* type = manager.getCurrentDeviceTypeObject();
         if (type == nullptr
             || (! wanted.inputDeviceName.isEmpty() && ! type->getDeviceNames (true).contains (wanted.inputDeviceName))
             || (! wanted.outputDeviceName.isEmpty() && ! type->getDeviceNames (false).contains (wanted.outputDeviceName))) return false;
-        const auto actual = manager.getAudioDeviceSetup();
-        return (wanted.useDefaultInputChannels || actual.inputChannels == wanted.inputChannels)
-            && (wanted.useDefaultOutputChannels || actual.outputChannels == wanted.outputChannels)
-            && (wanted.sampleRate <= 0.0 || std::abs (actual.sampleRate - wanted.sampleRate) < 1.0)
+        return (wanted.sampleRate <= 0.0 || std::abs (actual.sampleRate - wanted.sampleRate) < 1.0)
             && (wanted.bufferSize <= 0 || actual.bufferSize == wanted.bufferSize);
     }
     void freezeResolvedSetup()
@@ -319,6 +392,7 @@ private:
     juce::String displayName() const
     { return wanted.outputDeviceName.isNotEmpty() ? wanted.outputDeviceName : wanted.inputDeviceName; }
     juce::AudioDeviceManager& manager;
+    const double requiredOutputRate;
     juce::AudioDeviceManager::AudioDeviceSetup wanted;
     juce::String wantedType, observedChoice, status;
     std::atomic<bool> monitoring { false }, allowed { true }, fault { false };

@@ -261,7 +261,7 @@ inline ImpulseBatchResult reviewMapping(const ImpulseBatchOptions& options,
             const auto table=sidecar.getSize()<=1024*1024?juce::JSON::parse(sidecar):juce::var{};
             if(!table.isObject()||table["wavFile"].toString().isEmpty())
                 return fail(juce::String::fromUTF8("layout-response.json을 확인할 수 없습니다. 채널 순서를 직접 선택하세요."));
-            if(table["wavFile"].toString()==wav.getFileName())useMetadata=true;
+            if(matchesSweepWavFile(table["wavFile"].toString(),wav))useMetadata=true;
         }
     }
     if(useMetadata&&options.source==ImpulseBatchSource::multichannelWav)

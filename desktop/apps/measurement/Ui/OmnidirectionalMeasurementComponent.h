@@ -59,6 +59,8 @@ public:
     juce::String getInputDiagnosticAnalysisFailure() const { return lastInputAnalysisFailure; }
     void syncAudioState();
     void setOutputRoutingProvider (std::function<RoutingState()>);
+    // Live confirmation of physical ports from the processor, including same-count remaps.
+    std::function<bool()> outputRoutingReady;
     void setSharedSessionBusy (bool);
     void setCorrectionDesignHandoff (
         std::function<void(const measurement_ui::MeasurementHandoffIdentity&)>, std::function<bool()> blocked);
@@ -144,6 +146,7 @@ private:
     void refreshOutputDisplayLabels();
     juce::String outputDisplayLabel (int output, OutputRole, bool topologyStale = false) const;
     void updateFixedTimingReference();
+    bool checkOutputRouting();
     void beginCapture (bool verification = false);
     bool prepareVerificationExcitation (juce::String& error);
     juce::String verificationExcitationDescription() const;

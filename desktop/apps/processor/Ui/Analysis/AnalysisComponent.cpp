@@ -1919,7 +1919,15 @@ void AnalysisComponent::setAnalysisData (std::shared_ptr<BrirData> nextMeasureme
         measurement.get(), design.get(), staticFilters.get()
     };
     if (current.matches ({ nextMeasurement.get(), nextDesign.get(), nextStaticFilters.get() }))
+    {
+        // A scene can mute or resume with no new design, including an empty page.
+        if (xtcUseText() != displayedXtcUse)
+        {
+            refreshDetailedDiagnosticsText();
+            if (! hasAnalysisSource()) refreshEmptyState();
+        }
         return;
+    }
 
     const auto measurementChanged = measurement.get() != nextMeasurement.get();
     const auto designChanged = design.get() != nextDesign.get();
@@ -2469,9 +2477,6 @@ void AnalysisComponent::rebuildPlots()
         clearDisplayCaches();
         clearPlotCards();
         refreshBusyState();
-        ui::setStyledEditorText (summaryEditor,
-                                 juce::String::fromUTF8("분석할 XTC 결과가 없습니다."),
-                                 juce::FontOptions (16.0f));
         refreshEmptyState();
         refreshDetailedDiagnosticsText();
         refreshDeveloperPreviewCards();
@@ -2751,20 +2756,47 @@ void AnalysisComponent::refreshDetailedDiagnosticsText()
     detailedDiagnosticsEditor.moveCaretToTop (false);
 }
 
-juce::String AnalysisComponent::xtcUseText() const
+XtcPlayback AnalysisComponent::xtcPlayback() const
 {
-    const auto active = juce::String::fromUTF8 ("사용 중");
+    const auto suppressed = audioEngine.getRealtimeAudioDiagnostics().programSuppressed
+        || audioEngine.isSystemPresetMuteSettled();
     const auto accepted = audioEngine.getAcceptedSpatialState();
-    if (accepted.graph != nullptr && accepted.spatialEnabled
-        && accepted.graph->design().configuration.rendererMode != spatial::RendererMode::legacy)
+    if (accepted.graph != nullptr && accepted.graph->design().sceneGraph)
     {
         // A scene compiles the speaker XTC itself and holds the old static path in bypass.
         const auto& design = accepted.graph->design();
-        const auto holdsFilter = design.physicalXtc != nullptr || design.trackedStereo != nullptr || design.physicalXtcHash.isNotEmpty();
-        return spatial::rendererUsesXtc (design.configuration) && holdsFilter ? active
-            : juce::String::fromUTF8 ("사용 안 함 (지금 듣는 방식에는 스피커 XTC가 없음)");
+        if (! accepted.spatialEnabled || ! spatial::rendererUsesXtc (design.configuration))
+            return XtcPlayback::notUsed;
+        if (suppressed) return XtcPlayback::muted;
+        if (design.physicalXtc && design.physicalXtc != audioEngine.getRendererXtcCoefficients())
+        {
+            // A physical field's seed is immutable even after another cell
+            // has taken over. MainComponent supplies that scene's applied FIR
+            // and clears the entire input on protected replacements.
+            if (! staticFilters) return XtcPlayback::muted;
+            if (design.trackedField && accepted.graph->trackingStats().applied > 0)
+                return XtcPlayback::retained;
+            return staticFilters->impulseResponses == design.physicalXtc->taps
+                ? XtcPlayback::retained : XtcPlayback::muted;
+        }
+        return XtcPlayback::playing;
     }
-    return audioEngine.hasActiveFilters() && ! audioEngine.isXtcBypassed() ? active : juce::String::fromUTF8 ("사용 안 함");
+    if (! audioEngine.hasActiveFilters() || audioEngine.isXtcBypassed()
+        || (accepted.graph && ! accepted.graph->design().configuration.rawBrirPlayback))
+        return XtcPlayback::notUsed;
+    return suppressed ? XtcPlayback::muted : XtcPlayback::playing;
+}
+
+juce::String AnalysisComponent::xtcUseText() const
+{
+    switch (xtcPlayback())
+    {
+        case XtcPlayback::playing: return juce::String::fromUTF8 ("사용 중");
+        case XtcPlayback::retained: return juce::String::fromUTF8 ("이전 필터 사용 중");
+        case XtcPlayback::muted: return juce::String::fromUTF8 ("스피커 출력 음소거 중");
+        case XtcPlayback::notUsed: return juce::String::fromUTF8 ("사용 안 함");
+    }
+    return {};
 }
 
 void AnalysisComponent::updateXtcUseTimer()
@@ -2866,7 +2898,8 @@ void AnalysisComponent::refreshEmptyState()
         detailedDiagnosticsEditor.setVisible(false);busyLabel.setVisible(false);
         for(auto& card:plotCards)card->setVisible(false);
         if(effectiveImpulseCard)effectiveImpulseCard->setVisible(false);if(effectiveRmsCard)effectiveRmsCard->setVisible(false);
-        ui::setStyledEditorText(summaryEditor,juce::String::fromUTF8("분석할 XTC 결과가 없습니다."),juce::FontOptions(16.f));
+        ui::setStyledEditorText(summaryEditor,xtcPlayback()==XtcPlayback::muted ? juce::String::fromUTF8("스피커 출력 음소거 중")
+            : juce::String::fromUTF8("분석할 XTC 결과가 없습니다."),juce::FontOptions(16.f));
     }
 }
 

@@ -582,27 +582,10 @@ bool MeasurementAudioEngine::measurementUsesSeparateClocks() const
 
 bool MeasurementAudioEngine::inputSharesOutputClock (const juce::String& deviceType, const juce::String& input, const juce::String& output)
 {
-    if (input.isEmpty() || output.isEmpty() || input == output || deviceType.equalsIgnoreCase ("ASIO")) return true;
-    if (usesSeparateDeviceClocks (deviceType, input, output)) return false;
-    const auto interfaceName = [] (const juce::String& endpoint) -> juce::String
-    {
-        const auto name = endpoint.trimEnd();
-        if (! name.endsWithChar (')')) return {};
-        int depth = 0;
-        for (int i = name.length(); --i >= 0;)
-        {
-            if (name[i] == ')') ++depth;
-            else if (name[i] == '(' && --depth == 0)
-            {
-                const auto text = name.substring (i + 1, name.length() - 1).trim();
-                // JUCE numbers repeated names; that number does not identify an interface.
-                return text.containsOnly ("0123456789") ? juce::String() : text;
-            }
-        }
-        return {};
-    };
-    const auto name = interfaceName (input);
-    return name.isNotEmpty() && name == interfaceName (output);
+    // An ASIO callback belongs to a single driver. Windows Audio and
+    // DirectSound expose friendly names, not matching hardware identities.
+    if (deviceType.equalsIgnoreCase ("ASIO")) return true;
+    return deviceType == "CoreAudio" && input.isNotEmpty() && input == output;
 }
 
 bool MeasurementAudioEngine::measurementSharesOneClock() const

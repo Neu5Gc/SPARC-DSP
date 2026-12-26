@@ -3,10 +3,30 @@
 #include <map>
 #include <set>
 #include <cmath>
+#include <filesystem>
 #include <memory>
 
 namespace xtc::spatial
 {
+inline bool matchesSweepWavFile(const juce::String& name,const juce::File& wav)
+{
+    const auto selected=wav.getFileName();
+    if(name==selected)return true;
+    if(!name.equalsIgnoreCase(selected))return false;
+
+    // Case sensitivity can vary per volume or directory. Accept a spelling
+    // variant only if both paths resolve to the same file.
+    const auto path=[](const juce::File& file)->std::filesystem::path
+    {
+       #if JUCE_WINDOWS
+        return file.getFullPathName().toWideCharPointer();
+       #else
+        return file.getFullPathName().toRawUTF8();
+       #endif
+    };
+    std::error_code error;
+    return std::filesystem::equivalent(path(wav),path(wav.getSiblingFile(name)),error);
+}
 struct SweepResponseMap
 {
     struct Direction {std::string id;int left=-1,right=-1,omni=-1;double distance=1;bool measured=false;double azimuth=0,elevation=0;};
@@ -39,7 +59,7 @@ inline bool readSweepResponseMap(const juce::File& wav,bool earPair,SweepRespons
     juce::AudioFormatManager formats;formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(wav));
     if(!reader)return fail("Cannot open the selected response WAV.");
-    if(object->getProperty("wavFile").toString()!=wav.getFileName()
+    if(!matchesSweepWavFile(object->getProperty("wavFile").toString(),wav)
         ||(int)object->getProperty("wavChannels")!=(int)reader->numChannels
         ||(juce::int64)object->getProperty("wavSamples")!=reader->lengthInSamples
         ||(double)object->getProperty("sampleRate")!=reader->sampleRate

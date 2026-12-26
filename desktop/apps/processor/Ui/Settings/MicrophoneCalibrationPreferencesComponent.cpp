@@ -33,6 +33,7 @@ MicrophoneCalibrationPreferencesComponent::MicrophoneCalibrationPreferencesCompo
     : appStateStore (stateStore), workspace (std::move (workspaceToUse))
 {
     jassert (workspace != nullptr);
+    loadWorkspaceGeneration = workspace->replacementGeneration();
     workspace->addChangeListener (this);
     for (auto* component : { static_cast<juce::Component*> (&title), static_cast<juce::Component*> (&status),
                              static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
@@ -119,22 +120,35 @@ void MicrophoneCalibrationPreferencesComponent::beginLoad()
     chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("측정 마이크 FR 보정 파일 불러오기"), appStateStore.getSharedMicCalibrationDirectory(), "*.cal;*.txt;*.csv;*.frd");
     juce::Component::SafePointer<MicrophoneCalibrationPreferencesComponent> safeThis (this);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safeThis] (const juce::FileChooser& fileChooser)
+                          [safeThis, project = workspace->replacementGeneration()] (const juce::FileChooser& fileChooser)
     {
         if (safeThis == nullptr) return;
         const auto file = fileChooser.getResult(); safeThis->chooser.reset();
-        if (file == juce::File()) return;
-        safeThis->loading = true; const auto generation = ++safeThis->loadGeneration;
-        safeThis->status.setText (juce::String::fromUTF8 ("불러오는 중: ") + file.getFileName() + "...", juce::dontSendNotification);
-        safeThis->refreshControls();
-        safeThis->loadPool.addJob (new LoadJob (safeThis, generation, file), true);
+        if (file != juce::File() && project == safeThis->workspace->replacementGeneration())
+            safeThis->loadFile (file);
     });
+}
+
+void MicrophoneCalibrationPreferencesComponent::loadFile (const juce::File& file)
+{
+    loading = true;
+    const auto generation = ++loadGeneration;
+    loadWorkspaceGeneration = workspace->replacementGeneration();
+    status.setText (juce::String::fromUTF8 ("불러오는 중: ") + file.getFileName() + "...", juce::dontSendNotification);
+    refreshControls();
+    loadPool.addJob (new LoadJob (this, generation, file), true);
 }
 
 void MicrophoneCalibrationPreferencesComponent::installLoad (int generation, measurements::MicrophoneCalibrationLoadResult result)
 {
     if (generation != loadGeneration) return;
     loading = false;
+    if (loadWorkspaceGeneration != workspace->replacementGeneration())
+    {
+        loadWarnings.clear();
+        refreshControls();
+        return;
+    }
     if (! result) { refreshControls(); status.setText (juce::String::fromUTF8 ("FR 파일을 불러오지 못했습니다: ") + result.error
         + (workspace->microphoneCalibration().profile ? juce::String::fromUTF8 (" 기존 보정은 그대로 사용합니다.") : juce::String()), juce::dontSendNotification); status.setTooltip (status.getText()); return; }
     loadWarnings = result.warnings.joinIntoString (" ");

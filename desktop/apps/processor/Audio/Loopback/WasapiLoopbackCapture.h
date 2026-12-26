@@ -68,6 +68,7 @@ public:
     void readInto (juce::AudioBuffer<float>& destination, int numSamples, bool measurementInProgress = false) noexcept;
     int getCapturedChannelCount() const noexcept;
     int getLastKnownCapturedChannelCount() const noexcept;
+    std::uint32_t getFormatGeneration() const noexcept { return formatGeneration.load (std::memory_order_acquire); }
     LoopbackCaptureDiagnostics getDiagnostics() const;
     double bufferFillMs() const noexcept {return latestBufferFillMs.load(std::memory_order_acquire);}
     double targetLatencyMs() const noexcept
@@ -84,14 +85,15 @@ public:
 
 private:
     friend struct WasapiLoopbackCaptureTestAccess;
-    // Inert except in the friend-owned no-device lifecycle regression. Keep
-    // real JUCE thread start/join semantics while replacing driver work.
+    friend struct CoreEngineTestAccess;
+    // Inert outside the no-device lifecycle and ring interleaving tests.
     struct WorkerTestHooks
     {
         void (*run) (WasapiLoopbackCapture&, void*) = nullptr;
         void (*joining) (void*) = nullptr;
         void* context = nullptr;
         bool failStart = false;
+        void (*beforeReadValidation) (WasapiLoopbackCapture&, void*) = nullptr;
     };
     WorkerTestHooks* workerTestHooks = nullptr;
     void run() override;
@@ -146,7 +148,11 @@ private:
     juce::String currentDeviceName;
     juce::String lastErrorMessage;
     std::atomic<bool> requested { false };
-    std::atomic<bool> running { false };
+    // Odd while live. Publish availability and a new generation together so
+    // a stop/restart at the same channel count still invalidates a restore.
+    std::atomic<std::uint32_t> formatGeneration { 0 };
+    bool captureRunning() const noexcept { return (getFormatGeneration() & 1u) != 0u; }
+    void setCaptureRunning (bool) noexcept;
     std::atomic<double> runningSampleRate { 0.0 };
     std::atomic<int> sourceChannelCount { 0 };
     std::atomic<int> lastKnownSourceChannelCount { 0 };

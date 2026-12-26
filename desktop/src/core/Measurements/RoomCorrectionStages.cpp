@@ -461,6 +461,7 @@ RoomCorrectionStageResult initialise (const std::vector<MeasurementPath>& paths,
         if (found->outputRole != config.role) return refuse ("출력 역할이 바뀌었습니다. 다시 측정하세요.");
         if (found->sampleRate != technicalCorrectionSampleRate) return refuse ("48 kHz로 다시 측정하세요.");
         if (! isUsableAcousticTiming (found->acousticTiming)
+            || ! hasConsistentRelativeDelay (found->acousticTiming, found->sampleRate)
             || (config.role == OutputRole::speaker && found->acousticTiming.status != AcousticTimingStatus::valid))
             return refuse ("FL 기준 타이밍을 확인하고 다시 측정하세요.");
         if (found->impulseSamples.size() > 262144) return refuse ("응답 길이를 262144 샘플 이하로 줄이세요.");
@@ -600,12 +601,15 @@ RoomCorrectionStageResult designRoomCorrectionSubIntegration (const std::vector<
     auto r = initialise (paths, routing, settings, cancel, mic); if (! r.valid) return r;
     std::vector<size_t> subs; for (size_t i = 0; i < r.outputs.size(); ++i) if (r.outputs[i].measurement.outputRole == OutputRole::lfe) subs.push_back (i);
     if (subs.empty()) { failure (r, cancel, juce::String::fromUTF8 ("SUB를 하나 이상 배정하고 측정하세요.")); return r; }
+    const auto feeds = resolveRoomCorrectionFeeds (routing, r.feedSettings);
+    if (feeds.error.isNotEmpty()) { failure (r, cancel, feeds.error); return r; }
     std::vector<double> frequencies (193); std::vector<Complex> sum (193), next (193);
     for (size_t i = 0; i < frequencies.size(); ++i) frequencies[i] = settings.crossover.correctionLowHz * std::pow (settings.crossover.correctionHighHz / settings.crossover.correctionLowHz, (double) i / 192);
     for (size_t s = 0; s < subs.size(); ++s)
     {
         auto& output = r.outputs[subs[s]];
-        for (size_t i = 0; i < next.size(); ++i) next[i] = sampleAt (output.predicted, frequencies[i]);
+        const auto weight = feeds.outputs[(size_t) output.outputIndex].frontAverage();
+        for (size_t i = 0; i < next.size(); ++i) next[i] = weight * sampleAt (output.predicted, frequencies[i]);
         const auto choice = s == 0 ? DelayChoice { 0, 0, false } : matchSub (sum, next, frequencies, settings.alignment, cancel);
         if (stop (cancel)) { failure (r, cancel, {}); return r; }
         output.mixDelayMs = choice.delay; output.inverted = choice.inverted;
@@ -629,11 +633,13 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
     if (integratedSubs && ! integratedSubs->valid) { failure (r, cancel, "The saved SUB integration is invalid."); return r; }
     if (integratedSubs && ! integratedSubs->matchesIntegration (settings))
     { failure (r, cancel, juce::String::fromUTF8 ("저역 전달, 통합 대역 또는 지연 탐색 설정이 바뀌었습니다. SUB 통합을 다시 실행하세요.")); return r; }
+    const auto arrivalMs = [] (const MeasurementPath& path)
+    { return path.acousticTiming.relativeDelaySamples * 1000.0 / path.sampleRate; };
     double latestSpeaker = -std::numeric_limits<double>::infinity(); bool hasSub = false;
     for (auto& out : r.outputs)
     {
         const bool sub = out.measurement.outputRole == OutputRole::lfe; hasSub |= sub;
-        if (! sub) latestSpeaker = std::max (latestSpeaker, out.measurement.acousticTiming.relativeDelayMs);
+        if (! sub) latestSpeaker = std::max (latestSpeaker, arrivalMs (out.measurement));
         else if (integratedSubs)
         {
             const auto saved = std::find_if (integratedSubs->outputs.begin(), integratedSubs->outputs.end(), [&] (const auto& x) { return x.outputIndex == out.outputIndex; });
@@ -644,7 +650,7 @@ RoomCorrectionStageResult designRoomCorrectionCrossover (const std::vector<Measu
         }
     }
     for (auto& out : r.outputs) if (out.measurement.outputRole == OutputRole::speaker)
-        out.mixDelayMs = latestSpeaker - out.measurement.acousticTiming.relativeDelayMs;
+        out.mixDelayMs = latestSpeaker - arrivalMs (out.measurement);
     r.commonSpeakerDelayMs = latestSpeaker;
     if (! refresh (r, routing)) { failure (r, cancel, "Integrated input prediction failed."); return r; }
     std::vector<float> commonSubRoom;

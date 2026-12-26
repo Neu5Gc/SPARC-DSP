@@ -113,6 +113,11 @@ public:
     // are allowed; do not reuse generations while work is outstanding. Ready
     // eligibility is checked at audio adoption, not at callback completion.
     void setLiveGenerationSource(const std::atomic<std::uint64_t>*) noexcept;
+    // Control-thread observations with a stable prepared state. Unlike stats(),
+    // these can be read during playback. Serialize with process/reset when
+    // matching both generations to one request at a callback boundary.
+    std::uint64_t committedLiveGeneration() const noexcept;
+    std::uint64_t appliedLiveGeneration() const noexcept;
     // Adopted at the START of the next input partition. A mid-partition request
     // never changes the emission tags of samples already stored in that partition.
     // Live mode accepts only sourceState == input; still process-owner only.

@@ -202,8 +202,8 @@ public:
     // JUCE joins two Core Audio devices into one callback without a common clock.
     static bool usesSeparateDeviceClocks (const juce::String& deviceType, const juce::String& input, const juce::String& output)
     { return deviceType == "CoreAudio" && input.isNotEmpty() && output.isNotEmpty() && input != output; }
-    // Stricter than the rule above, for arrival times compared between two sweeps. A Windows driver pairs
-    // any two endpoints without a common clock and names the interface in the last parentheses.
+    // Comparing arrivals across sweeps requires positive evidence of a common clock.
+    // Unknown pairs can still record, but cannot establish the speaker delay.
     static bool inputSharesOutputClock (const juce::String& deviceType, const juce::String& input, const juce::String& output);
     bool measurementSharesOneClock() const;
     /** True when played and recorded samples do not share one clock. */

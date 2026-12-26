@@ -12,6 +12,7 @@
 #include "Ui/Project/ProjectComponent.h"
 #include "Ui/Project/ProjectState.h"
 #include "Ui/Routing/RoutingComponent.h"
+#include "Ui/Settings/MicrophoneCalibrationPreferencesComponent.h"
 #include "Ui/Spatial/SpatialSession.h"
 #include "Ui/Xtc/MainComponent.h"
 #include <array>
@@ -33,6 +34,20 @@
 
 namespace xtc
 {
+struct MicrophoneCalibrationLoadTestAccess
+{
+    static void start(MicrophoneCalibrationPreferencesComponent& panel,const juce::File& file)
+    { panel.loadFile(file); }
+    static bool done(const MicrophoneCalibrationPreferencesComponent& panel)
+    { return !panel.loading&&panel.loadButton.isEnabled(); }
+};
+
+struct ProjectShutdownChecks
+{
+    static void expireSettleOnNextTick(ProjectController& controller) { controller.settleTimeoutMs=0; }
+};
+
+// Same definition as XtcPageTest.cpp, the other user of this ProjectComponent friend.
 struct ProjectPromptTestAccess
 {
     static void choose(ProjectComponent& page,int answer)
@@ -93,10 +108,10 @@ void writeEntries(const juce::File& file,Entries& entries,juce::var manifest)
     check(stream&&builder.writeToStream(*stream,nullptr),"build archive fixture");
 }
 
-void save(const juce::File& file,const SystemPresetSnapshot& state)
+void save(const juce::File& file,const SystemPresetSnapshot& state,bool replace=false)
 {
     juce::String error;
-    if(!SystemPresetSerializer::save(file,state,error))throw Failure(error.toStdString());
+    if(!SystemPresetSerializer::save(file,state,error,replace))throw Failure(error.toStdString());
 }
 SystemPresetSnapshot load(const juce::File& file)
 {
@@ -177,7 +192,7 @@ void sweep()
     check(!prior.roomCorrection.measurements.findPath(a.key)->sweepRangeHz,"invented old range");
     b.sweepRangeHz=std::array{13.5,21500.};b.impulseSamples[12]=.75f;
     check(prior.roomCorrection.measurements.replaceTarget(b.key.target,{b},error),"partial remeasurement");
-    save(file,prior);
+    save(file,prior,true);
     auto mixed=load(file);
     const auto* old=mixed.roomCorrection.measurements.findPath(a.key);
     const auto* fresh=mixed.roomCorrection.measurements.findPath(b.key);
@@ -333,6 +348,34 @@ void incompleteRange()
     check(!SparcProjectSerializer::loadRoomCorrectionWorkspace(incomplete,room,error)&&room.revision==88,"incomplete range committed");
 }
 
+void timingConsistency()
+{
+    ScopedFolder dir;juce::String error;
+    measurements::RoomCorrectionWorkspace::Snapshot room;
+    auto path=samplePath(0);
+    path.acousticTiming.status=measurements::AcousticTimingStatus::valid;
+    path.acousticTiming.referenceOutputIndex=1;
+    path.acousticTiming.confidence=.95;
+    path.acousticTiming.relativeDelaySamples=48;
+    path.acousticTiming.relativeDelayMs=1;
+    check(room.measurements.replaceTarget(path.key.target,{path},error),"timing fixture");
+    const auto file=dir.path.getChildFile("timing.sparcproj");
+    check(SparcProjectSerializer::saveRoomCorrectionWorkspace(file,room,error),error.toStdString());
+    auto entries=readEntries(file);
+    auto document=json(entries.at("workspace.json"));
+    for(const auto offset:{-.5,.5,-.51,.51})
+    {
+        document["paths"][0]["timing"].getDynamicObject()->setProperty("relativeDelaySamples",48.+offset);
+        entries["workspace.json"]=encode(document);
+        const auto changed=dir.path.getNonexistentChildFile("rounded",".sparcproj");
+        writeEntries(changed,entries,json(entries.at("manifest.json")));
+        room.revision=91;
+        const bool ok=SparcProjectSerializer::loadRoomCorrectionWorkspace(changed,room,error);
+        check(ok==(std::abs(offset)<=.5),"relative timing tolerance: "+error.toStdString());
+        if(!ok)check(room.revision==91&&error.contains("delay"),"inconsistent timing changed the workspace");
+    }
+}
+
 // Any file that is gone stops the save. The user has to learn which one.
 void missingFiles()
 {
@@ -370,7 +413,7 @@ void missingFiles()
     // A design that exists is kept.
     const auto kept=dir.path.getChildFile("kept.sparcmimo");check(kept.replaceWithText("design"),"write");
     recipe->setProperty("candidate_file",kept.getFullPathName());recipe->setProperty("review_file",kept.getFullPathName());
-    save(target,matrix);
+    save(target,matrix,true);
     check(load(target).playbackOutputs->active().mimoRecipe["candidate_file"].toString().isNotEmpty(),"an existing design was dropped");
 }
 
@@ -381,7 +424,7 @@ void rejectedArchive()
     const auto state=routed(2);save(file,state);
     const auto digest=juce::SHA256(file).toHexString();
     auto invalid=state;invalid.routing.outputChannels[0].convolution.mode=InputConvolutionMode::customFile;
-    check(!SystemPresetSerializer::save(file,invalid,error),"missing FIR accepted");
+    check(!SystemPresetSerializer::save(file,invalid,error,true),"missing FIR accepted");
     checkText(juce::SHA256(file).toHexString(),digest,"failed overwrite");
     auto entries=readEntries(file);auto manifest=json(entries.at("manifest.json"));
     manifest.getDynamicObject()->setProperty("version",4);
@@ -412,6 +455,7 @@ void racingFile()
     check(folder.createDirectory().wasOk(),"scratch folder");
     const auto candidate=folder.getChildFile("candidate.tmp"),target=folder.getChildFile(juce::String::fromUTF8("프로젝트.sparcproject"));
     check(candidate.replaceWithText("new")&&target.replaceWithText("other writer"),"two files");
+    check(!project_file_publication::linkNew(candidate,target),"fallback replaced a racing destination");
     check(!project_file_publication::moveNew(candidate,target),"publication replaced a file that appeared in between");
     check(target.loadFileAsString()=="other writer"&&candidate.loadFileAsString()=="new","a refused publication changed a file");
     check(target.deleteFile()&&project_file_publication::moveNew(candidate,target)&&target.loadFileAsString()=="new"
@@ -516,6 +560,7 @@ struct ProjectApp
     }
     void play()
     {
+        if(!advanceAudio)return;
         auto* d=engine->getDeviceManager().getCurrentAudioDevice();
         if(!d||!d->isPlaying())return;
         const juce::ScopedLock lock(engine->getDeviceManager().getAudioCallbackLock());
@@ -530,7 +575,7 @@ struct ProjectApp
     juce::File saved(const char* name)
     {
         const auto file=dir.path.getChildFile(name);
-        controller->saveProjectFile(file);idle("save");
+        controller->saveProjectFile(file,file.existsAsFile());idle("save");
         check(file.existsAsFile(),"not saved: "+page->getStatus().toStdString());
         return file;
     }
@@ -557,10 +602,210 @@ struct ProjectApp
     std::unique_ptr<SpatialSession> session;
     std::unique_ptr<MainComponent> process;
     std::shared_ptr<measurements::RoomCorrectionWorkspace> workspace=std::make_shared<measurements::RoomCorrectionWorkspace>();
+    bool advanceAudio=true;
     int asked=0,answer=0; // Of the question about unsaved changes. 0 cancels, 2 discards.
     std::unique_ptr<ProjectComponent> page;
     std::unique_ptr<ProjectController> controller;
 };
+
+void queuedSaveRace()
+{
+    ProjectApp app;
+    const auto target=app.dir.path.getChildFile("new.sparcproject");
+    bool blocked=true;
+    app.controller->capturePlaybackOutputs=[&](auto&,juce::String&,bool& busy)
+    {busy=blocked;return !busy;};
+    app.controller->saveProjectFile(target);
+    check(app.controller->isBusy()&&!target.exists(),"save was not queued");
+    check(target.replaceWithText("external writer"),"competing create");
+    blocked=false;
+    app.idle("queued create");
+    checkText(target.loadFileAsString(),"external writer","queued save replaced another writer");
+    check(app.store->recentProjectFile()!=target,"failed create bound the competing file");
+    app.controller->saveProjectFile(target,true);
+    app.idle("confirmed overwrite");
+    check(load(target).name=="new","confirmed replacement failed");
+}
+
+void chooserSaveRace()
+{
+    ProjectApp app;
+    juce::ScopedMessageBox prompt;
+    for(const auto* name:{"new.sparcproject","new.sparccorrection"})
+    {
+        const auto target=app.dir.path.getChildFile(name);
+        std::optional<SaveTargetDecision> decision;
+        const auto callback=[&]{confirmChosenSaveTarget(prompt,target,[&](auto result){decision=result;});};
+        callback();
+        check(decision==SaveTargetDecision::create,"new path received replacement permission");
+        // A competing writer publishes after the user picked a new name,
+        // but before the asynchronous chooser result reaches the controller.
+        check(target.replaceWithText("external writer"),"competing writer");
+        for(const bool approve:{false,true})
+        {
+            decision.reset();
+            callback();
+            check(!decision,"existing path inferred approval from the chooser");
+            check(app.until([]{return juce::Component::getCurrentlyModalComponent()!=nullptr;},2000),"no overwrite confirmation");
+            auto* dialog=dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+            check(dialog&&dialog->getDescription().contains(target.getFullPathName()),"wrong overwrite target");
+            dialog->triggerButtonClick(juce::String::fromUTF8(approve?"덮어쓰기":"취소"));
+            check(app.until([&]{return decision.has_value();},2000),"overwrite dialog did not complete");
+            check(decision==(approve?SaveTargetDecision::replace:SaveTargetDecision::cancel),"wrong overwrite intent");
+            checkText(target.loadFileAsString(),"external writer","chooser changed the file before publication");
+        }
+    }
+}
+
+void narrowerDevice()
+{
+    ProjectApp app({},true,7);
+    const auto target=app.dir.path.getChildFile("narrow.sparcproject");
+    check(app.engine->getActiveOutputChannelCount()==7,"seven-channel device");
+    // Simulate the retained graph's bindings replacing the live ones during capture.
+    app.controller->capturePlaybackOutputs=[](auto& snapshot,juce::String&,bool&)
+    {snapshot.routing.outputChannels.resize(8);return true;};
+    app.controller->saveProjectFile(target);app.idle("narrow output");
+    check(!target.exists()&&app.page->getStatus().contains(juce::String::fromUTF8("채널 수")),"saved an unloadable project");
+    app.controller->capturePlaybackOutputs={};
+    app.opened(app.saved("narrow.sparcproject"),"matching channel count");
+}
+
+void partialProjectRollback()
+{
+    for(bool failRollback:{false,true})
+    {
+        ProjectApp app;
+        const auto first=app.saved("A.sparcproject"),second=app.dir.path.getChildFile("B.sparcproject");
+        auto document=load(first);
+        const auto initialGain=document.routing.atmosGainDb;
+        document.routing.atmosGainDb=-6;
+        save(second,document);
+        const auto original=juce::SHA256(first).toHexString(),incoming=juce::SHA256(second).toHexString();
+
+        // Reject only the captured rollback routing, never the file on disk.
+        if(failRollback)app.controller->capturePlaybackOutputs=[](auto& prior,juce::String&,bool&)
+        {prior.routing.atmosGainDb=13;return true;};
+        bool changed=false;
+        app.session->onConfigurationChanged=[&]
+        {
+            // Invalidate B's workspace revision after its routing is live.
+            if(!changed&&juce::exactlyEqual(app.engine->getRoutingState().atmosGainDb,-6.0))
+            {
+                changed=true;
+                app.workspace->setMeasurementInputIdentity("changed during installation");
+            }
+        };
+        app.controller->openProjectFile(second);app.idle("partial open");
+        app.session->onConfigurationChanged={};
+        app.controller->capturePlaybackOutputs={};
+        check(changed&&!app.engine->isSystemPresetTransactionActive(),"did not finish partial installation");
+        if(!failRollback)
+        {
+            checkNear(app.engine->getRoutingState().atmosGainDb,initialGain,0,"A routing after rollback");
+            check(!app.page->isModified()&&app.page->getSummary().startsWith("A |"),"successful rollback detached A");
+            continue;
+        }
+        checkNear(app.engine->getRoutingState().atmosGainDb,-6,0,"B routing after rollback failure");
+        check(app.page->isModified()&&app.page->getSummary().startsWith(juce::String::fromUTF8("제목 없는 프로젝트 |")),
+              "failed rollback retained a save target: "+app.page->getSummary().toStdString());
+        bool closed=false;
+        app.controller->requestClose([&]{closed=true;});
+        check(!closed&&app.asked==1,"closing skipped the unsaved recovery prompt");
+        const auto recovery=app.saved("recovery.sparcproject");
+        app.workspace->setMeasurementInputIdentity("recovered");
+        app.page->onSave();app.idle("save recovered project");
+        checkText(load(recovery).roomCorrection.measurementInputIdentity,"recovered","ordinary save target");
+        checkText(juce::SHA256(first).toHexString(),original,"recovery overwrote A");
+        checkText(juce::SHA256(second).toHexString(),incoming,"recovery overwrote B");
+    }
+}
+
+void installedEdit()
+{
+    ProjectApp app;
+    const auto second=app.saved("B.sparcproject");
+    auto document=load(second);
+    check(document.spatial&&!document.spatial->enabled,"expected disabled playback");
+    document.spatialDraft=document.spatial;
+    document.spatialDraft->enabled=true;
+    document.spatialDraft->spatialGainTrimDb=-4.5;
+    document.resumeSpatialPreparation=false;
+    save(second,document,true);
+    const auto first=app.saved("A.sparcproject");
+    const auto original=juce::SHA256(first).toHexString();
+    // The main window synchronises the playback destination on unlock. This
+    // can stage a provisional renderer configuration before the draft loads.
+    app.controller->onProjectLoadingChanged=[&app](bool loading)
+    {
+        if(loading)return;
+        auto provisional=app.session->configuration();
+        provisional.spatialGainTrimDb=-1;
+        app.session->stageRendererDraft(provisional);
+    };
+    app.controller->openProjectFile(second);
+    check(app.until([&]{return app.page->getStatus().contains(juce::String::fromUTF8("프로젝트 적용 완료"));}),"install B");
+    auto calibration=app.workspace->microphoneCalibration();
+    calibration.calibratorFrequencyHz=500;
+    juce::String error;
+    check(app.workspace->setMicrophoneCalibration(calibration,error),error.toStdString());
+    app.idle("edit during warmup");
+    check(app.page->isModified()&&app.page->getSummary().startsWith("B |"),"the edited project still points to A");
+    checkNear(app.session->configuration().spatialGainTrimDb,-4.5,0,"B lost its unapplied renderer settings");
+    app.page->onSave();app.idle("save B");
+    checkText(juce::SHA256(first).toHexString(),original,"saving B overwrote A");
+    const auto saved=load(second);
+    checkNear(saved.roomCorrection.microphoneCalibration.calibratorFrequencyHz,500,0,"B lost the microphone edit");
+    check(saved.spatial&&!saved.spatial->enabled&&saved.spatialDraft&&saved.spatialDraft->enabled
+        &&!saved.resumeSpatialPreparation,"B lost or applied the saved draft");
+    checkNear(saved.spatialDraft->spatialGainTrimDb,-4.5,0,"saving B dropped the renderer draft");
+}
+
+void calibrationAcrossProjects()
+{
+    ProjectApp app;
+    MicrophoneCalibrationPreferencesComponent panel(*app.store,app.workspace);
+    const auto file=app.dir.path.getChildFile("A.txt");
+    check(file.replaceWithText("\"Sens Factor =-1.378dB\"\n20 -1.25\n1000 0.0\n"),"write calibration");
+    const auto finished=[&]{return MicrophoneCalibrationLoadTestAccess::done(panel);};
+    MicrophoneCalibrationLoadTestAccess::start(panel,file);
+    // Install the new project before the message thread can deliver the result,
+    // even when the background read has already finished.
+    auto second=app.workspace->snapshot();
+    second.microphoneCalibration.calibratorFrequencyHz=500;
+    juce::String error;
+    check(app.workspace->replaceSnapshotIfUnchanged(second,app.workspace->changeRevision(),error),error.toStdString());
+    const auto installed=app.workspace->changeRevision();
+    check(app.until(finished),"stale load left preferences disabled");
+    check(app.workspace->changeRevision()==installed&&app.workspace->microphoneCalibration()==second.microphoneCalibration,
+          "A's calibration changed B");
+
+    MicrophoneCalibrationLoadTestAccess::start(panel,file);
+    app.workspace->setMeasurementInputIdentity("same-project input edit");
+    check(app.until(finished),"same-project load did not finish");
+    checkNear(app.workspace->microphoneCalibration().effectiveFrequencyCorrectionDbAt(20),1.25,1e-9,
+              "an unrelated edit in B cancelled its calibration");
+}
+
+void stalledOpen()
+{
+    for(bool cancel:{false,true})
+    {
+        ProjectApp app;
+        const auto file=app.saved("stalled.sparcproject");
+        if(!cancel)ProjectShutdownChecks::expireSettleOnNextTick(*app.controller);
+        app.controller->openProjectFile(file);
+        check(app.until([&]{return app.page->getStatus().contains(juce::String::fromUTF8("프로젝트 적용 완료"));}),"install before stall");
+        app.advanceAudio=false;
+        check(app.page->cancellationAvailable(),"installed open has no way out");
+        if(cancel)app.page->cancelOperation();
+        bool closed=false;
+        app.controller->requestClose([&]{closed=true;});
+        check(app.until([&]{return closed;},3000),"close stuck after audio stopped: "+app.page->getStatus().toStdString());
+        check(!app.controller->isBusy()&&!app.engine->isSystemPresetTransactionActive(),"stalled install stayed active");
+        check(app.page->getStatus().contains(juce::String::fromUTF8(cancel?"취소":"초과")),"unexpected recovery status");
+    }
+}
 
 juce::String chosen(const char* name)
 {
@@ -796,6 +1041,9 @@ void abandonedOnWideDevice()
 }
 
 static Suite suite("persistence",{
+    {"timing-consistency",timingConsistency},{"queued-save-race",queuedSaveRace},{"chooser-save-race",chooserSaveRace},{"narrower-device",narrowerDevice},
+    {"partial-project-rollback",partialProjectRollback},{"installed-edit",installedEdit},
+    {"calibration-across-projects",calibrationAcrossProjects},{"stalled-open",stalledOpen},
     {"workspace-fields",workspaceFields},{"incomplete-range",incompleteRange},{"rejected-archive",rejectedArchive},{"missing-files",missingFiles},{"revisions",revisions},
     {"legacy",legacy},{"sweep",sweep},{"invalid-band",invalidBand},{"wide",wide},
 #if JUCE_MAC

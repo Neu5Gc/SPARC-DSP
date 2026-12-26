@@ -46,7 +46,7 @@ public:
     void setLevel(int kind,double value,int output=-1);
     // Both arguments count the connected outputs, as headphoneOutput() does.
     bool configureHeadphoneChannels(int left,int right);
-    void exportCorrection(const juce::File&);
+    void exportCorrection(const juce::File&,bool allowOverwrite=false);
     void importCorrection(const juce::File&);
     void chooseCorrectionFile(bool importing);
     void chooseMatrixFile();
@@ -124,6 +124,7 @@ private:
     std::uint64_t editRevision=0,observedRoute=0,observedRoom=0;
     juce::ThreadPool files{1};
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::ScopedMessageBox overwritePrompt;
     std::unique_ptr<juce::DocumentWindow> mimoWindow;
     juce::Component::SafePointer<ui::InlineFeatureHost> mimoHost;
     juce::Component::SafePointer<juce::Component> mimoEditor;

@@ -16,6 +16,12 @@
 // This is not a cross-process writer protocol or a power-loss durability promise.
 namespace xtc::persistence::project_file_publication
 {
+inline bool moveNew (const juce::File& candidate, const juce::File& target)
+{
+    return ::MoveFileW (candidate.getFullPathName().toWideCharPointer(),
+                        target.getFullPathName().toWideCharPointer()) != FALSE;
+}
+
 struct Result
 {
     bool published = false;
@@ -123,19 +129,33 @@ inline bool cleanupAfterSuccess (const juce::File& staging, const Result& result
     return cleaned;
 }
 }
-#elif JUCE_MAC
+#else
 #include <cerrno>
 #include <cstdio>
+#include <unistd.h>
 
 namespace xtc::persistence::project_file_publication
 {
-// A file that appears after the caller's check always wins. File::moveFileTo deletes it first,
-// so it is only used on volumes without an exclusive rename.
+// link creates the destination exclusively. Unsupported volumes must fail
+// closed: a check followed by File::moveFileTo can delete a competing file.
+inline bool linkNew (const juce::File& candidate, const juce::File& target)
+{
+    if (::link (candidate.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8()) != 0)
+        return false;
+    // Publication has committed. Staging cleanup can retry a failed unlink.
+    (void) ::unlink (candidate.getFullPathName().toRawUTF8());
+    return true;
+}
+
 inline bool moveNew (const juce::File& candidate, const juce::File& target)
 {
+   #if JUCE_MAC
     if (::renamex_np (candidate.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8(), RENAME_EXCL) == 0)
         return true;
-    return (errno == ENOTSUP || errno == EINVAL || errno == EXDEV) && ! target.exists() && candidate.moveFileTo (target);
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOSYS)
+        return false;
+   #endif
+    return linkNew (candidate, target);
 }
 }
 #endif

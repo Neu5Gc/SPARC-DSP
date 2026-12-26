@@ -14,6 +14,32 @@ namespace xtc
 namespace
 {
 void put(juce::var& v,const juce::String& key,const juce::var& x){v.getDynamicObject()->setProperty(juce::Identifier(key),x);}
+struct ProcessingBudget
+{
+    int needed = -1, available = -1;
+    bool fits = false;
+};
+
+ProcessingBudget processingBudget(const juce::var& review,const juce::var& recipe)
+{
+    if(recipe["domain"].toString()=="source")return {0,0,true};
+    // Old reviews have no installation gate. Recheck the realized latency
+    // against both the captured budget and the current recipe on restore.
+    const auto samples=[](const juce::var& value,double scale)
+    {
+        if(!value.isInt()&&!value.isInt64()&&!value.isDouble())return -1;
+        const double count=(double)value*scale;
+        if(!std::isfinite(count)||count<0||count>720+1.e-9||std::abs(count-std::round(count))>=1.e-9)return -1;
+        return (int)std::round(count);
+    };
+    const int needed=samples(review["processing_latency_samples"],1);
+    const int available=std::min(samples(review["settings"]["new_runtime_latency_ms"],48),
+                                 samples(recipe["measurement"]["settings"]["new_runtime_latency_ms"],48));
+    const auto gates=review["gates"];
+    const auto pass=gates["processing_buffer_budget"];
+    return {needed,available,needed>=0&&needed<=available
+        &&(!gates.hasProperty("processing_buffer_budget")||(pass.isBool()&&(bool)pass))};
+}
 // The shortest text that reads back as the same value: 0.1, not 0.10000000000000001.
 juce::String number(double x)
 {
@@ -476,7 +502,12 @@ void MimoDesigner::updateGenerateAvailability()
     else reference.getToggleStateValue()=(bool)recipe["reference_confirmed"];
     reference.setEnabled(!automatic&&!stale);if(relayout){resized();requestPreferredSizeUpdate();}
 }
-bool MimoDesigner::canApply()const{return !capturing&&!applying&&!job.status().running&&review.isObject()&&(bool)review["eligible"]&&generatedRevision==revision&&generationKey==mimo::designKey(recipe)&&optionForm->matches()&&measurementForm->matches();}
+bool MimoDesigner::canApply()const
+{
+    return !capturing&&!applying&&!job.status().running&&review.isObject()&&(bool)review["eligible"]
+        &&processingBudget(review,recipe).fits&&generatedRevision==revision&&generationKey==mimo::designKey(recipe)
+        &&optionForm->matches()&&measurementForm->matches();
+}
 void MimoDesigner::rebuildMeasurements()
 {
     measurementForm->rows.clear();auto m=recipe["measurement"];const bool automatic=automaticSourceReference();
@@ -560,7 +591,9 @@ void MimoDesigner::reviewResult(const juce::var& result)
     if(review["curves"].isArray())for(const auto& c:*review["curves"].getArray())curveSelection.addItem(c["position"].toString()+" / "+c["input"].toString(),i++);
     curveSelection.setSelectedId(1,juce::sendNotificationSync);
     const bool source=recipe["domain"].toString()=="source";
-    juce::String text=(bool)review["eligible"]?juce::String::fromUTF8("필터 검증 통과\n\n"):juce::String::fromUTF8("필터 적용 보류\n\n");
+    const auto buffer=processingBudget(review,recipe);
+    const bool eligible=(bool)review["eligible"]&&buffer.fits;
+    juce::String text=eligible?juce::String::fromUTF8("필터 검증 통과\n\n"):juce::String::fromUTF8("필터 적용 보류\n\n");
     text+=juce::String::fromUTF8("보정 평가 대역  ")+juce::String((double)review["settings"]["correction_low_hz"],1)
         +juce::String::fromUTF8("–")+juce::String(.65*(double)review["settings"]["support_high_hz"],1)+" Hz\n";
     juce::StringArray reasons;juce::String blockers,passed,notes;
@@ -592,6 +625,7 @@ void MimoDesigner::reviewResult(const juce::var& result)
         for(const auto& gate:gates->getProperties())
         {
             const auto key=gate.name.toString();
+            if(key=="processing_buffer_budget")continue; // Detailed sample counts below.
             const auto label=source&&key=="realized_drive_grid"?juce::String::fromUTF8("보조 경로 저지 대역 구현"):gateLabel(key);
             const bool applicable=!(source&&key=="measured_multipoint_qualification");
             const bool gatePassed=(bool)gate.value;
@@ -611,19 +645,28 @@ void MimoDesigner::reviewResult(const juce::var& result)
     {
         notes+=juce::String::fromUTF8("최대 출력 행 게인  ")+juce::String((double)review["maximum_row_gain_db"],2)+" dB\n";
         const auto added=juce::String((double)review["added_delay_ms"],2)+" ms\n";
-        if(!review.hasProperty("reserved_delay_ms")||!review.hasProperty("processing_latency_samples"))
+        if(!review.hasProperty("reserved_delay_ms")||buffer.needed<0)
             // Reviews saved before these keys existed stored the reservation only.
             notes+=juce::String::fromUTF8("예약한 지연  ")+added;
         else
         {
-            const int needed=(int)review["processing_latency_samples"];
-            const int budget=juce::roundToInt((double)review["settings"]["new_runtime_latency_ms"]*48);
             notes+=juce::String::fromUTF8("추가 지연 (예상)  ")+added
                 +juce::String::fromUTF8("예약한 한도  ")+juce::String((double)review["reserved_delay_ms"],2)+" ms\n"
-                +juce::String::fromUTF8("처리 버퍼  ")+juce::String(needed)+juce::String::fromUTF8("샘플 (48 kHz)\n");
-            if(needed>budget)
-                blockers+=juce::String::fromUTF8("필요한 처리 버퍼 ")+juce::String(needed)+juce::String::fromUTF8("샘플이 처리 버퍼 한도보다 큽니다 (한도 ")
-                    +juce::String(budget)+juce::String::fromUTF8("샘플). ‘새 처리 버퍼 한도’를 ")+juce::String(needed)+juce::String::fromUTF8(" 이상으로 바꾸고 다시 생성하세요.\n");
+                +juce::String::fromUTF8("처리 버퍼  ")+juce::String(buffer.needed)+juce::String::fromUTF8("샘플 (48 kHz)\n");
+        }
+        if(!buffer.fits)
+        {
+            if(buffer.available>=0&&buffer.needed>buffer.available)
+            {
+                reasons.add(juce::String::fromUTF8("처리 버퍼 한도 초과"));
+                blockers+=juce::String::fromUTF8("필요한 처리 버퍼 ")+juce::String(buffer.needed)+juce::String::fromUTF8("샘플이 처리 버퍼 한도보다 큽니다 (한도 ")
+                    +juce::String(buffer.available)+juce::String::fromUTF8("샘플). ‘새 처리 버퍼 한도’를 ")+juce::String(buffer.needed)+juce::String::fromUTF8(" 이상으로 바꾸고 다시 생성하세요.\n");
+            }
+            else
+            {
+                reasons.add(juce::String::fromUTF8("처리 버퍼 검증 필요"));
+                blockers+=juce::String::fromUTF8("처리 버퍼 한도를 확인할 수 없습니다. 현재 설정으로 다시 생성하세요.\n");
+            }
         }
     }
     {
@@ -646,14 +689,14 @@ void MimoDesigner::reviewResult(const juce::var& result)
         notes+=warningText(raw)+"\n";
     }
     if(blockers.isNotEmpty())text+=juce::String::fromUTF8("\n먼저 해결할 적용 조건\n")+blockers;
-    else if(!(bool)review["eligible"])text+=juce::String::fromUTF8("\n적용 자격 미통과 · 현재 검토의 기준·필터 자격 보고를 확인하세요.\n");
+    else if(!eligible)text+=juce::String::fromUTF8("\n적용 자격 미통과 · 현재 검토의 기준·필터 자격 보고를 확인하세요.\n");
     if(passed.isNotEmpty())text+=juce::String::fromUTF8("\n통과한 검증\n")+passed;
     if(notes.isNotEmpty())text+=juce::String::fromUTF8("\n별도 검증·참고\n")+notes;
     report.setText(text,false);requestPreferredSizeUpdate();put(recipe,"candidate_file",review["artifact"]);put(recipe,"review_file",review["review_file"]);put(recipe,"candidate_key",generationKey);if(saveDraft&&previousRecipe!=mimo::fingerprint(recipe))saveDraft(mimo::copy(recipe));apply.setEnabled(canApply());
     juce::String outcome;
     if(generatedRevision!=revision||generationKey!=mimo::designKey(recipe))
         outcome=juce::String::fromUTF8("설정이 변경되었습니다. 현재 설정으로 다시 생성하세요.");
-    else if((bool)review["eligible"])
+    else if(eligible)
         outcome=juce::String::fromUTF8("생성 검증 완료 · 필터 적용 가능");
     else
     {

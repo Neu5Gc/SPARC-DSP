@@ -147,6 +147,7 @@ private:
     std::uint64_t ringMask = 0;
     std::atomic<bool> enabled { false };
     std::atomic<bool> changingTiming { false };
+    bool servicingRecovery = false; // Message-thread driver calls can re-enter removal.
     std::atomic<bool> running { false };
     std::atomic<bool> virtualAvrEndpoint { false };
     std::atomic<double> primarySampleRate { 0.0 };

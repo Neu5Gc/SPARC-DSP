@@ -3,6 +3,7 @@
 #include "Measurements/OmnidirectionalMeasurementPolicy.h"
 #include "Measurements/CorrectionFilterExporter.h"
 #include "Measurements/RoomCorrectionApplyRequest.h"
+#include "Measurements/RoomCorrectionPrediction.h"
 #include "Persistence/AppStateStore.h"
 #include "Routing/CorrectionEq.h"
 #include "Ui/Common/MeasurementResultPlotModel.h"
@@ -66,9 +67,13 @@ TimingGroupValidation validateSelectedTimingGroup (
     const auto selectedReference = selectedPath->acousticTiming.referenceOutputIndex;
     if (! measurements::isUsableAcousticTiming (selectedPath->acousticTiming)
         || (selectedPath->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && selectedPath->outputRole != OutputRole::lfe)
-        || selectedReference < 0 || ! std::isfinite (selectedPath->acousticTiming.relativeDelayMs))
+        || selectedReference < 0 || ! measurements::hasConsistentRelativeDelay (selectedPath->acousticTiming, selectedPath->sampleRate))
         return { false, 0.0, juce::String::fromUTF8 ("선택한 출력의 타이밍을 다시 측정하세요.") };
 
+    // The persisted ms field can be rounded by half a sample. Do not feed
+    // that rounding error into the Mix fractional-delay interpolator.
+    const auto arrivalMs = [] (const measurements::MeasurementPath& path)
+    { return path.acousticTiming.relativeDelaySamples * 1000.0 / path.sampleRate; };
     auto latestArrivalMs = -std::numeric_limits<double>::infinity();
     for (const auto& entry : designs)
     {
@@ -79,19 +84,19 @@ TimingGroupValidation validateSelectedTimingGroup (
         if (! measurements::isUsableAcousticTiming (path->acousticTiming)
             || (path->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && path->outputRole != OutputRole::lfe)
             || path->acousticTiming.referenceOutputIndex < 0
-            || ! std::isfinite (path->acousticTiming.relativeDelayMs))
+            || ! measurements::hasConsistentRelativeDelay (path->acousticTiming, path->sampleRate))
             return { false, 0.0, juce::String::fromUTF8 ("모든 출력의 타이밍을 확인하세요.") };
         if (path->acousticTiming.referenceOutputIndex != selectedReference)
             return { false, 0.0, juce::String::fromUTF8 ("모든 출력을 같은 기준으로 다시 측정하세요.") };
         if (path->acousticTiming.status == measurements::AcousticTimingStatus::valid)
-            latestArrivalMs = std::max (latestArrivalMs, path->acousticTiming.relativeDelayMs);
+            latestArrivalMs = std::max (latestArrivalMs, arrivalMs (*path));
     }
     // The LFE search works from its common reference phase, never an ambiguous peak.
     if (selectedPath->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned)
         return { true, 0.0, {} };
     if (! std::isfinite (latestArrivalMs))
         return { false, 0.0, juce::String::fromUTF8 ("타이밍 기준을 확인하고 다시 측정하세요.") };
-    return { true, juce::jmax (0.0, latestArrivalMs - selectedPath->acousticTiming.relativeDelayMs), {} };
+    return { true, juce::jmax (0.0, latestArrivalMs - arrivalMs (*selectedPath)), {} };
 }
 
 TimingGroupValidation validateSelectedTimingGroup (
@@ -291,7 +296,8 @@ juce::String validateCompleteMeasurementCatalog (
             return prefix + juce::String::fromUTF8 ("현재 출력 구성과 청취 위치에서 다시 측정하세요.");
         if (path->sampleRate != 48000.0 || ! measurements::isUsableAcousticTiming (path->acousticTiming)
             || (path->acousticTiming.status == measurements::AcousticTimingStatus::referenceAligned && path->outputRole != OutputRole::lfe)
-            || path->acousticTiming.referenceOutputIndex < 0 || ! std::isfinite (path->acousticTiming.relativeDelayMs))
+            || path->acousticTiming.referenceOutputIndex < 0
+            || ! measurements::hasConsistentRelativeDelay (path->acousticTiming, path->sampleRate))
             return prefix + juce::String::fromUTF8 ("타이밍을 포함해 48 kHz로 다시 측정하세요.");
         const auto entry = std::find_if (designs.begin(), designs.end(),
             [&] (const auto& e) { return e.key == key; });

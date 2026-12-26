@@ -599,6 +599,17 @@ LayoutSweepSequence loadLayoutSweepPackage (const juce::File& directory, juce::S
     return result;
 }
 
+bool layoutSweepChannelHasSignal (const std::vector<float>& response) noexcept
+{
+    BrirMeasurementProcessor::StageDiagnostics level;
+    for (const auto sample : response)
+    {
+        if (! std::isfinite (sample)) return false;
+        level.peakAbs = std::max (level.peakAbs, std::abs (sample));
+    }
+    return ! level.isNearZero();
+}
+
 LayoutSweepRecovery recoverLayoutSweepRecording (const LayoutSweepSequence& sequence,
     const std::vector<std::vector<float>>& recording, const LayoutSweepRecoveryOptions& options, const LayoutSweepCancel& cancel)
 {
@@ -649,7 +660,13 @@ LayoutSweepRecovery recoverLayoutSweepRecording (const LayoutSweepSequence& sequ
                     const double position = first + i * result.clock.rateRatio;
                     capture[(size_t) i] = exactClock ? channel[(size_t) position] : sampler.sample (channel, position);
                 }
+                const auto ear = response.ears.size();
+                const auto crossfeed = options.headphoneDiagonalOnly && recording.size() == 2
+                    && ((response.channelId == "FL" && ear == 1) || (response.channelId == "FR" && ear == 0));
                 response.ears.push_back (inverse (capture, reference, sequence.settings.responseSamples, cancel));
+                if (! crossfeed && ! layoutSweepChannelHasSignal (response.ears.back()))
+                    throw std::runtime_error ("Silent sweep response: " + response.channelId
+                                              + ", input " + std::to_string (ear + 1) + ".");
             }
             result.responses.push_back (std::move (response));
         }

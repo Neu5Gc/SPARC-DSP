@@ -1,14 +1,81 @@
 #include "RoomCorrectionApplyRequest.h"
+#include "Measurements/RoomCorrectionPrediction.h"
 
 #include "Measurements/OmnidirectionalMeasurementPolicy.h"
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace xtc::measurements
 {
 namespace
 {
+// JUCE can turn a malformed number (e.g. -.5) into a valid-looking gain.
+// Check the original tokens before conversion, leaving structure to JUCE.
+bool isJsonNumber (std::string_view token)
+{
+    const auto take = [&] (char c)
+    {
+        if (! token.starts_with (c)) return false;
+        token.remove_prefix (1);
+        return true;
+    };
+    const auto digits = [&]
+    {
+        const auto before = token.size();
+        while (! token.empty() && token.front() >= '0' && token.front() <= '9')
+            token.remove_prefix (1);
+        return token.size() != before;
+    };
+
+    take ('-');
+    if (! take ('0') && ! digits()) return false;
+    if (take ('.') && ! digits()) return false;
+    if (take ('e') || take ('E'))
+    {
+        if (! take ('+')) take ('-');
+        if (! digits()) return false;
+    }
+    return token.empty();
+}
+
+bool hasValidRequestTokens (const juce::String& json)
+{
+    const std::string_view text (json.toRawUTF8());
+    constexpr auto whitespace = " \t\r\n";
+    auto i = text.find_first_not_of (whitespace);
+    if (i == text.npos || text[i] != '{') return false;
+
+    int depth = 0;
+    while (i < text.size())
+    {
+        const auto c = text[i++];
+        if (c == '"')
+        {
+            while (i < text.size() && text[i] != '"')
+                if (text[i++] == '\\') ++i;
+            if (i >= text.size()) return false;
+            ++i;
+        }
+        else if (c == '{' || c == '[') ++depth;
+        else if (c == '}' || c == ']')
+        {
+            if (--depth == 0) return text.find_first_not_of (whitespace, i) == text.npos;
+        }
+        else if (c != ',' && c != ':' && c != ' ' && c != '\t' && c != '\r' && c != '\n')
+        {
+            const auto end = text.find_first_of (" \t\r\n,]}", i);
+            if (end == text.npos) return false;
+            const auto token = text.substr (i - 1, end - (i - 1));
+            if (token != "true" && token != "false" && token != "null" && ! isJsonNumber (token))
+                return false;
+            i = end;
+        }
+    }
+    return false;
+}
+
 bool publishJsonAtomically (const juce::File& target,
                             const juce::String& json,
                             const juce::String& description,
@@ -106,6 +173,7 @@ static RoomCorrectionApplyValidation validateCandidates (
             return result;
         }
         if (! isUsableAcousticTiming (candidate.acousticTiming)
+            || ! hasConsistentRelativeDelay (candidate.acousticTiming, candidate.measurementSampleRate)
             || (candidate.acousticTiming.status == AcousticTimingStatus::referenceAligned
                 && candidate.measuredOutputRole != OutputRole::lfe)
             || ! std::isfinite (candidate.acousticTiming.relativeDelayMs)
@@ -419,7 +487,13 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
         return false;
     }
 
-    const auto parsed = juce::JSON::parse (source.loadFileAsString());
+    const auto text = source.loadFileAsString();
+    if (! hasValidRequestTokens (text))
+    {
+        error = "Room-correction apply request contains invalid JSON.";
+        return false;
+    }
+    const auto parsed = juce::JSON::parse (text);
     const auto* root = parsed.getDynamicObject();
     const auto schema = root != nullptr ? root->getProperty ("schema").toString() : juce::String();
     const auto isV3 = schema == "sparc-room-correction-apply-v3";
@@ -491,10 +565,16 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
         channel.outputChannel = (int) index;
         channel.filterFilePath = object->getProperty ("filterFilePath").toString();
         channel.delayMs = (double) object->getProperty ("delayMs");
-        channel.gainDb = (double) object->getProperty ("gainDb");
+        const auto& gain = object->getProperty ("gainDb");
+        if (! object->hasProperty ("gainDb") || ! (gain.isInt() || gain.isInt64() || gain.isDouble())
+            || ! std::isfinite ((double) gain))
+        {
+            error = "Room-correction apply request requires a finite numeric gainDb for every channel.";
+            request = {};
+            return false;
+        }
+        channel.gainDb = (double) gain;
         channel.description = object->getProperty ("description").toString();
-        channel.allowTrOutput = object->hasProperty ("allowTrOutput")
-                                    && (bool) object->getProperty ("allowTrOutput");
         channel.measurementStableId = object->getProperty ("measurementStableId").toString();
         channel.measurementDisplayName = object->getProperty ("measurementDisplayName").toString();
         const auto measurementRevision =
@@ -522,15 +602,16 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
             request = {};
             return false;
         }
-        if (! object->hasProperty ("restrictedRoleExplicitlyAuthorised"))
+        const auto& authorised = object->getProperty ("restrictedRoleExplicitlyAuthorised");
+        const auto& allowTr = object->getProperty ("allowTrOutput");
+        if (! authorised.isBool() || (object->hasProperty ("allowTrOutput") && ! allowTr.isBool()))
         {
-            error = "Room-correction apply request is missing explicit restricted-role authorization metadata.";
+            error = "Room-correction apply request requires boolean output authorization metadata.";
             request = {};
             return false;
         }
-        channel.restrictedRoleExplicitlyAuthorised =
-            (bool) object->getProperty (
-                "restrictedRoleExplicitlyAuthorised");
+        channel.restrictedRoleExplicitlyAuthorised = (bool) authorised;
+        channel.allowTrOutput = allowTr.isBool() && (bool) allowTr;
         if (! juce::isPositiveAndBelow (
                 channel.outputChannel, request.expectedOutputChannelCount)
             || channel.expectedOutputRole

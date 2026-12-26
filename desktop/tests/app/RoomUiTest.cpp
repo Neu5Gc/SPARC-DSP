@@ -34,7 +34,7 @@ namespace xtc
 using namespace sparc::test;
 using namespace measurements;
 
-struct AsioInputTestAccess
+struct RoomUiEngineTestAccess
 {
     static RoutingState& route (AudioEngine& engine) { return engine.routingState; }
     static juce::String& response (AudioEngine& engine) { return engine.physicalResponseIdentity; }
@@ -51,6 +51,12 @@ struct AsioInputTestAccess
 struct RcDirectPredictionUiTestAccess
 {
     static void observe (RoomCorrectionStageSession& s) { s.changeListenerCallback (nullptr); }
+    static void deferChanges (RoomCorrectionStageSession& s)
+    {
+        s.workspace->removeChangeListener (&s);
+        s.routing.removeChangeListener (&s);
+        s.engine.removeChangeListener (&s);
+    }
     static juce::String label (StagedRoomCorrectionComponent& c) { c.refresh(); return c.statusLabel.getText(); }
     static void band (StagedRoomCorrectionComponent& c)
     {
@@ -128,7 +134,7 @@ struct FilterDesignComponentTestAccess
     static void trim (FilterDesignComponent& c)
     {
         check (c.applyButton.isEnabled(), "Initial valid preview unavailable");
-        AsioInputTestAccess::route (c.audioEngine).outputChannels.front().dsp.gainDb = -20;
+        RoomUiEngineTestAccess::route (c.audioEngine).outputChannels.front().dsp.gainDb = -20;
         c.refreshMetadataFromWorkspace();
         check (!c.applyButton.isEnabled(), "Edit to -20 dB would be overwritten");
     }
@@ -143,7 +149,7 @@ struct FilterDesignComponentTestAccess
         c.changeListenerCallback (nullptr);
         check (!c.statusLabel.getText().contains (juce::String::fromUTF8 ("적용했습니다")), "Wrong ID acknowledged");
         // Installing the set writes its delays into the live routing.
-        auto& output = AsioInputTestAccess::route (c.audioEngine).outputChannels.front();
+        auto& output = RoomUiEngineTestAccess::route (c.audioEngine).outputChannels.front();
         output.dsp.delayMs = 1;
         c.workspace->completeApply (request.requestId);
         c.changeListenerCallback (nullptr);
@@ -160,7 +166,7 @@ struct FilterDesignComponentTestAccess
         c.routing.adoptSystemPresetRouting();
         c.applyPreviews();
         check (c.feedback.pending() && ! c.applyButton.isEnabled(), "Apply can be repeated while it is pending");
-        AsioInputTestAccess::route (c.audioEngine).outputChannels.front().dsp.gainDb = -1;
+        RoomUiEngineTestAccess::route (c.audioEngine).outputChannels.front().dsp.gainDb = -1;
         const auto end = juce::Time::getMillisecondCounterHiRes() + 60000;
         while (c.feedback.pending() && juce::Time::getMillisecondCounterHiRes() < end) pump();
         check (! c.feedback.pending() && c.statusLabel.getText().contains (juce::String::fromUTF8 ("적용 실패")),
@@ -212,14 +218,14 @@ struct Desk
     juce::ApplicationProperties properties;
     AppStateStore store { properties, folder.path };
     std::unique_ptr<AudioEngine> audio = std::make_unique<AudioEngine>();
-    RoutingState& route = AsioInputTestAccess::route (*audio);
+    RoutingState& route = RoomUiEngineTestAccess::route (*audio);
     std::shared_ptr<RoomCorrectionWorkspace> workspace = std::make_shared<RoomCorrectionWorkspace>();
     std::unique_ptr<RoutingComponent> routing;
     std::shared_ptr<RoomCorrectionStageSession> session;
 
-    explicit Desk (int n = 2)
+    explicit Desk (int n = 2, bool project = true)
     {
-        store.beginProjectSession();
+        if (project) store.beginProjectSession();
         routing = std::make_unique<RoutingComponent> (store, *audio);
         route.outputChannels.resize ((size_t) n);
         for (int i = 0; i < n; ++i)
@@ -288,6 +294,147 @@ struct Desk
     }
 };
 
+void applyGainAndExpiry()
+{
+    Desk d (2, false);
+    RoomCorrectionApplyRequest request;
+    request.sampleRate = 48000;
+    request.expectedOutputChannelCount = 1;
+    request.expectedOutputRoles = { OutputRole::speaker };
+    request.expectedTopologyIdentifier = "test";
+    request.requestId = "malformed";
+    request.channels.push_back ({ 0, "filter.wav", 0, "test", OutputRole::speaker, false, false, "fl", "FL", 1, 1, -20 });
+    const auto file = d.folder.path.getChildFile ("request.json");
+    juce::String error;
+    check (writeRoomCorrectionApplyRequest (file, request, error), error.toStdString());
+    auto json = juce::JSON::parse (file);
+    auto* channel = json["channels"][0].getDynamicObject();
+    check (channel != nullptr, "Missing channel in test request");
+    RoomCorrectionApplyRequest parsed;
+    for (const auto& value : { "-20", "-20.25", "0", "null", "true", "false", "\"-20\"", "[]", "{}", "1e999", "NaN", "Infinity", "" })
+    {
+        channel->setProperty ("gainDb", "test-value");
+        if (! *value) channel->removeProperty ("gainDb");
+        const auto text = juce::JSON::toString (json).replace ("\"test-value\"", value);
+        check (file.replaceWithText (text), "Cannot write gain fixture");
+        const bool valid = readRoomCorrectionApplyRequest (file, parsed, error);
+        const juce::String token (value);
+        check (valid == (token == "-20" || token == "-20.25" || token == "0"), "Gain accepted incorrectly: " + token.toStdString());
+        if (valid) checkNear (parsed.channels.front().gainDb, token.getDoubleValue(), 0, "Numeric gain changed");
+        else check (parsed.channels.empty() && error.isNotEmpty(), "Failed request retained channels");
+    }
+    // The consumer cannot report the ID after a parse failure. Exercise the
+    // deadline without relying on an actual timer tick or a long sleep.
+    room_ui::ApplyFeedback feedback;
+    int completions = 0;
+    juce::String outcome;
+    d.routing->adoptSystemPresetRouting();
+    d.routing->noteRoomCorrectionApplyPending (request);
+    d.workspace->stageApply (request.requestId, d.workspace->snapshot());
+    const auto phase = [&] { return d.routing->getHardwareOutputFirStatus (0).phase; };
+    check (phase() == RoomCorrectionApplyPhase::pending, "Request did not enter pending");
+    feedback.watch (request, *d.routing, *d.workspace,
+        [&] (juce::String message) { ++completions; outcome = message; }, std::chrono::milliseconds (0));
+    feedback.refresh (true);
+    feedback.refresh (true);
+    check (! feedback.pending() && completions == 1 && outcome.contains (juce::String::fromUTF8 ("초과")),
+           "Malformed request left the installer waiting");
+    d.workspace->completeApply (request.requestId);
+    check (d.workspace->appliedRevision().isEmpty() && phase() == RoomCorrectionApplyPhase::rejected,
+           "Expired request still pending or accepted late");
+    const auto stateFile = roomCorrectionApplyStateFile (d.store.getSharedFilterDirectory());
+    RoomCorrectionApplyState saved;
+    check (readRoomCorrectionApplyState (stateFile, saved, error)
+           && std::any_of (saved.outputs.begin(), saved.outputs.end(), [&] (const auto& output)
+           { return output.outputChannel == 0 && output.latestRequestId == request.requestId
+                 && output.latestPhase == RoomCorrectionApplyPhase::rejected && output.latestReason.isNotEmpty(); }),
+           "Timeout did not persist rejection: " + error.toStdString());
+
+    request.requestId = "older";
+    d.routing->noteRoomCorrectionApplyPending (request);
+    d.workspace->stageApply (request.requestId, d.workspace->snapshot());
+    feedback.watch (request, *d.routing, *d.workspace, [] (juce::String) {}, std::chrono::milliseconds (0));
+    request.requestId = "newer";
+    d.routing->noteRoomCorrectionApplyPending (request);
+    d.workspace->stageApply (request.requestId, d.workspace->snapshot());
+    feedback.refresh (true);
+    check (phase() == RoomCorrectionApplyPhase::pending, "Old timeout rejected the next request");
+    d.workspace->completeApply (request.requestId);
+    check (d.workspace->appliedRevision() == request.requestId, "Old timeout discarded the next snapshot");
+}
+
+void weightedSubs()
+{
+    Desk d (5);
+    RoomCorrectionStageSettings settings;
+    settings.useLegacyDesignConditioning = true;
+    settings.crossover.firLength = settings.correction.firLength = 1024;
+    settings.alignment.searchRangeMs = 5;
+    std::vector<MeasurementPath> paths;
+    for (int i = 0; i < 5; ++i)
+    {
+        auto& output = d.route.outputChannels[(size_t) i];
+        if (i >= 2) output.speakerPosition = "SUB" + juce::String (i - 1);
+        output.endpoint.bassWeight = 1;
+        paths.push_back (d.path (i));
+    }
+    // The second SUB has two arrivals. Delay alone cannot undo its phase.
+    paths[3].impulseSamples[256 + 170] = .22f;
+    paths[4].impulseSamples[256] *= -1;
+    const auto solve = [&] (float weight, double gain)
+    {
+        d.route.outputChannels[3].endpoint.bassWeight = weight;
+        d.route.outputChannels[3].dsp.gainDb = gain;
+        const auto r = designRoomCorrectionSubIntegration (paths, d.route, settings);
+        check (r.valid, r.error.toStdString());
+        const auto& third = r.outputs[4];
+        return std::pair { third.mixDelayMs - r.outputs[2].mixDelayMs, third.inverted };
+    };
+    // A 0.1 feed and a -20 dB trim give the same relative acoustic sum.
+    const auto equal = solve (1, 0), weighted = solve (.1f, 0), trimmed = solve (1, -20);
+    check (std::abs (equal.first - trimmed.first) > .05 || equal.second != trimmed.second,
+           "SUB fixture did not distinguish the two phase targets");
+    checkNear (weighted.first, trimmed.first, .021, "SUB search ignored the front feed");
+    check (weighted.second == trimmed.second && weighted.second, "Wrong weighted SUB polarity");
+}
+
+void interBinBoost()
+{
+    constexpr int count = 4096, size = count * 4;
+    constexpr double rate = 48000, bin = 1024.5, peak = 3.1036;
+    const auto omega = juce::MathConstants<double>::twoPi * bin / size;
+    CorrectionDesignResult design;
+    design.valid = true;
+    design.sampleRate = rate;
+    auto& taps = design.impulseResponse;
+    for (int i = 0; i < count; ++i) taps.push_back ((float) std::cos (omega * i));
+    // Independent direct sum at the off-grid tone, without the production FFT.
+    const auto amplitude = [&]
+    {
+        std::complex<double> sum {};
+        for (int i = 0; i < count; ++i) sum += (double) taps[(size_t) i] * std::polar (1., -omega * i);
+        return std::abs (sum);
+    };
+    const auto scale = std::pow (10., peak / 20.) / amplitude();
+    for (auto& x : taps) x = (float) (x * scale);
+    std::vector<std::complex<float>> time (size), grid (size);
+    std::copy (taps.begin(), taps.end(), time.begin());
+    juce::dsp::FFT (14).perform (time.data(), grid.data(), false);
+    double oldPeak = 0;
+    for (int i = 0; i <= size / 2; ++i)
+    {
+        design.frequenciesHz.push_back (i * rate / size);
+        design.filterComplex.emplace_back (grid[(size_t) i]);
+        oldPeak = std::max (oldPeak, std::abs (design.filterComplex.back()));
+    }
+    checkNear (20 * std::log10 (oldPeak), 2.8804, .0001, "Original grid peak");
+    const auto direct = 20 * std::log10 (amplitude());
+    checkNear (direct, peak, .0001, "Mid-bin reference");
+    checkNear (roomCorrectionPeakDb (design, {}), direct, .001, "Inter-bin peak missed");
+    checkNear (roomCorrectionHeadroomGainDb (design, {}, 3), 3 - direct, .001, "Insufficient headroom");
+    checkNear (roomCorrectionHeadroomGainDb (design, {}, 3.2), 0, 0, "Unnecessary attenuation");
+}
+
 void target()
 {
     Desk d;
@@ -319,7 +466,7 @@ void recipe()
 void redirect()
 {
     Desk d (3);
-    auto& scene = AsioInputTestAccess::scene (*d.audio);
+    auto& scene = RoomUiEngineTestAccess::scene (*d.audio);
     scene.scene.redirectBass = false;
     d.session->generate (Stage::crossover);
     check (d.session->status.contains ("SUB1"), "Missing accepted bass preflight: " + d.session->status.toStdString());
@@ -408,7 +555,7 @@ void gain()
 void reopen()
 {
     Desk d (3);
-    auto& scene = AsioInputTestAccess::scene (*d.audio);
+    auto& scene = RoomUiEngineTestAccess::scene (*d.audio);
     UI::observe (*d.session);
     UI::ready (*d.session);
     const auto saved = d.workspace->snapshot();
@@ -559,6 +706,27 @@ struct Correction
     }
     bool shortMessage() { return Individual::status (page).contains (juce::String::fromUTF8 ("목표보다")); }
 };
+void canonicalArrival()
+{
+    for (double samples : { 24., 24.25 })
+    {
+        Correction c;
+        c.d.add (c.room (0, 0));
+        auto later = c.room (1, 0);
+        later.acousticTiming.relativeDelaySamples = samples;
+        later.acousticTiming.relativeDelayMs = (samples + .49) / 48.;
+        c.d.add (later);
+        c.target (-14);
+        Individual::design (c.page, false);
+        const auto delay = c.preview (0).appliedDelayMs * 48.;
+        checkNear (delay, samples, 1.e-9, "Rounded ms changed the applied delay");
+        checkNear (c.preview (1).appliedDelayMs, 0., 1.e-9, "Latest arrival delayed");
+        const auto fraction = delay - std::floor (delay);
+        const auto gain = std::abs (1. - fraction + std::polar (fraction, -juce::MathConstants<double>::twoPi * 20000 / 48000));
+        checkNear (gain, samples == 24. ? 1. : std::sqrt (1. - .75 * std::pow (std::sin (juce::MathConstants<double>::pi * 5 / 12), 2)),
+                   1.e-9, "20 kHz interpolation loss");
+    }
+}
 void trimmedSet()
 {
     // The user matched a hotter output with its gain. The same sound must reach the same target.
@@ -755,11 +923,11 @@ void movedAssets()
         const std::string name = ownFormat ? "" : " (stamp with paths)";
         check (open (same, ownFormat, {}), "Unchanged project lost its crossover" + name);
         check (open (moved, ownFormat, {}), "New asset folder lost the crossover" + name);
-        check (! open (moved, ownFormat, [] (Desk& d) { AsioInputTestAccess::response (*d.audio) = "other FIR"; }),
+        check (! open (moved, ownFormat, [] (Desk& d) { RoomUiEngineTestAccess::response (*d.audio) = "other FIR"; }),
                "Crossover of another speaker response accepted" + name);
         check (! open (moved, ownFormat, [] (Desk& d) { d.route.outputChannels[2].role = OutputRole::tr; }),
                "Crossover of another output role accepted" + name);
-        check (! open (moved, ownFormat, [] (Desk& d) { AsioInputTestAccess::scene (*d.audio).scene.redirectBass = false; }),
+        check (! open (moved, ownFormat, [] (Desk& d) { RoomUiEngineTestAccess::scene (*d.audio).scene.redirectBass = false; }),
                "Crossover of another scene accepted" + name);
     }
     check (! open (moved, true, [] (Desk& d) { d.route.outputChannels[0].dsp.gainDb = -3; }), "Crossover of another gain accepted");
@@ -771,7 +939,7 @@ void movedAssets()
     for (int i : {0,1,2}) d.add (d.path (i));
     UI::ready (*d.session);
     const auto saved = d.workspace->snapshot();
-    auto& response = AsioInputTestAccess::response (*d.audio);
+    auto& response = RoomUiEngineTestAccess::response (*d.audio);
     const auto prepared = std::exchange (response, "not ready");
     juce::String error;
     check (d.workspace->replaceSnapshot (saved, error), error.toStdString());
@@ -990,6 +1158,35 @@ void stagedLevel()
         checkNear (20 * std::log10 (std::abs (r.combined[at])), wanted, .5, "Final sum at " + std::to_string (hz) + " Hz");
     }
 }
+void cancelledGainRevert()
+{
+    Studio s;
+    for (int i : { 0, 1, 2 }) s.d.add (s.d.path (i));
+    auto& session = *s.d.session;
+    session.settings.useLegacyDesignConditioning = true;
+    session.settings.crossover.firLength = session.settings.correction.firLength = 2048;
+    session.settingsChanged (Stage::crossover);
+    for (auto stage : { Stage::crossover, Stage::correction })
+    {
+        session.generate (stage);
+        s.until ([&] { return ! session.busy; }, "Stage did not finish");
+        check (session.isCurrent (stage), session.status.toStdString());
+    }
+    check (session.isPredictionCurrent(), "Original prediction cannot be applied");
+    s.d.route.outputChannels[0].dsp.gainDb = 12;
+    UI::observe (session);
+    s.until ([&] { return ! session.busy; }, "Gain preview did not finish");
+    checkNear (session.correction->outputs.front().userGainDb, 12, 0, "Edited gain not rendered");
+    s.d.route.outputChannels[0].dsp.gainDb = 0;
+    UI::observe (session);
+    check (session.busy, "Revert did not queue a new prediction");
+    session.cancel();
+    check (session.isCurrent (Stage::correction) && ! session.isPredictionCurrent(), "Stale +12 dB preview eligible");
+    session.apply();
+    check (! session.applying() && ! pendingRoomCorrectionRequestFile (s.d.store.getSharedFilterDirectory()).existsAsFile(),
+           "Stale gain reached the output queue");
+}
+
 void savedProject()
 {
     // A complete project file with a real speaker response FIR, saved and opened twice.
@@ -1248,7 +1445,15 @@ void refusedApply()
     c.s.design (c.page, false);
     const auto cut = c.s.gain (0);
     Individual::apply (c.page);
-    c.s.edit ([] (RoutingState& r) { r.outputChannels[2].dsp.gainDb = -1; });
+    // Change the plant before routing's timer can claim the file. Studio::edit
+    // pumps the message queue first and could install a still-current request.
+    check (Individual::applying (c.page), "Fixture did not queue a request");
+    auto changed = c.s.d.audio->getRoutingState();
+    changed.outputChannels[2].dsp.gainDb = -1;
+    juce::String error;
+    check (c.s.d.audio->setRoutingState (changed, error), error.toStdString());
+    c.s.d.routing->adoptSystemPresetRouting();
+    UI::observe (*c.s.d.session);
     c.s.until ([&] { return ! Individual::applying (c.page); }, "Refusal never arrived");
     check (Individual::status (c.page).contains (juce::String::fromUTF8 ("적용 실패")), Individual::status (c.page).toStdString());
     checkNear (c.s.gain (0), cut, 1.e-9, "Refused installation changed the gain");
@@ -1296,6 +1501,27 @@ void releasedStaged()
         checkNear (c.s.gain (0), wanted, .02, "Next set after the staged correction");
         check (! c.s.d.workspace->getStagedWorkflow().hasProperty ("outputGains"), "Installed gains leaked into the live recipe");
     }
+}
+void removedBeforeFirstNotification()
+{
+    Studio s;
+    s.edit ([] (RoutingState& r) { r.outputChannels[0].dsp.gainDb = -1.; });
+    for (int i : { 0, 1, 2 }) s.d.add (s.room (i, 0));
+    s.target (-14);
+    s.bell (true);
+    auto page = s.d.page();
+    s.design (page, false);
+    // The page may receive its confirmation before the stage session's
+    // coalesced notification. Keep pumping audio but defer that listener.
+    UI::deferChanges (*s.d.session);
+    s.apply (page);
+    check (s.gain (0) < -5.5, "Expected an installed headroom cut");
+    s.d.routing->clearHardwareOutputConvolution (0);
+    s.until ([&] { return s.d.audio->getRoutingState().outputChannels[0].convolution.mode == InputConvolutionMode::off
+                          && ! s.d.routing->hasPendingLiveEdits(); }, "FIR was not removed");
+    check (s.d.workspace->hasUnobservedFilter (0) && s.gain (0) < -5.5, "Missed the pre-notification interval");
+    UI::observe (*s.d.session);
+    s.until ([&] { return std::abs (s.gain (0) + 1.) < 1.e-6; }, "First notification lost the original gain", 3);
 }
 void releasedRemoved()
 {
@@ -1351,6 +1577,19 @@ void releasedProject()
     saved.routing = d.audio->getRoutingState();
     saved.roomCorrection = d.workspace->snapshot();
     saved.appliedRoomCorrection = d.workspace->appliedSnapshot();
+    // An unrelated FIR can have the same channel name and exact installed gain.
+    auto foreign = saved.routing;
+    const auto alternate = d.folder.path.getChildFile ("different.wav");
+    check (exportCorrectionFilter ({ { .5f, -.125f }, 48000, 0, "other" }, alternate, error), error.toStdString());
+    foreign.outputChannels[0].convolution.filePath = alternate.getFullPathName();
+    RoomCorrectionWorkspace restored;
+    restored.restoreRuntimeSnapshots (saved.appliedRoomCorrection, {}, "foreign");
+    const auto gain = [&] { return restored.withUserGains (foreign).outputChannels[0].dsp.gainDb; };
+    checkNear (gain(), cut, 1.e-6, "Wrong FIR before the first routing observation");
+    restored.followOutputGains (foreign);
+    checkNear (gain(), cut, 1.e-6, "Wrong FIR inherited a cut on restore");
+    foreign.outputChannels[0].convolution = {};
+    checkNear (gain(), cut, 1.e-6, "Removing the foreign FIR raised the gain");
     const auto open = [&] (const juce::String& name, std::function<void (juce::DynamicObject&)> change, bool written = true)
     {
         auto file = saved;
@@ -1379,6 +1618,11 @@ void releasedProject()
     };
     const auto explained = [&] { return Individual::status (c.page).contains (
         juce::String::fromUTF8 ("출력 1 게인 ") + juce::String (c.s.gain (0), 2) + juce::String::fromUTF8 (" dB는 이전 보정이 설정한 값입니다")); };
+    check (open ("unidentified", [] (juce::DynamicObject& o)
+    {
+        for (auto& item : *o.getProperty ("outputGains").getArray())
+            item.getDynamicObject()->removeProperty ("firIdentity");
+    }) <= cut + .001, "Legacy gains without a FIR identity were released");
     checkNear (open ("new", {}), 0, .02, "Cut after opening the project");
     check (! explained(), "Recorded cut reported as unknown");
     // The opened FIR has another file name. The first look ties the entry to it, also for a later rename.
@@ -1485,7 +1729,7 @@ void originalProject()
 
     check (open ({}, "subReady")->session->subRecipeReady, "Original project lost its SUB integration");
     check (! open ([] (Desk& d, auto&) { d.route.outputChannels[2].role = OutputRole::tr; })->session->crossoverRecipeReady, "Another role accepted");
-    check (! open ([] (Desk& d, auto&) { AsioInputTestAccess::response (*d.audio) = "other FIR"; })->session->crossoverRecipeReady, "Another speaker response accepted");
+    check (! open ([] (Desk& d, auto&) { RoomUiEngineTestAccess::response (*d.audio) = "other FIR"; })->session->crossoverRecipeReady, "Another speaker response accepted");
     check (! open ([] (Desk&, auto& s) { s.measurementPositionId = "elsewhere"; })->session->crossoverRecipeReady, "Another microphone position accepted");
     check (! open ([] (Desk& d, auto& s)
     {
@@ -1515,6 +1759,8 @@ const Suite suite { "roomui", {
     { "worn", worn }, { "target", target }, { "reset", reset }, { "recipe", recipe },
     { "band", [] { Desk d (3); StagedRoomCorrectionComponent c (d.session, Stage::crossover); UI::band (c); } },
     { "feed", redirect }, { "roles", topology }, { "delay", live },
+    { "cancelled-gain-revert", cancelledGainRevert }, { "apply-gain-expiry", applyGainAndExpiry },
+    { "weighted-subs", weightedSubs }, { "inter-bin-boost", interBinBoost }, { "canonical-arrival", canonicalArrival },
     { "gain", gain }, { "reopen", reopen }, { "suggestion", suggestion },
     { "trimmed-set", trimmedSet }, { "trimmed-target", trimmedTarget }, { "unreachable", unreachable }, { "muted", muted },
     { "trimmed-worn", trimmedWorn }, { "repeated", repeated },
@@ -1523,6 +1769,7 @@ const Suite suite { "roomui", {
     { "released-cut", releasedCut }, { "released-worn", releasedWorn }, { "released-staged", releasedStaged },
     { "touched-zero", touchedZero }, { "touched-cut", touchedCut }, { "renamed-cut", renamedCut },
     { "unlinked-cut", unlinkedCut }, { "refused-apply", refusedApply },
+    { "removed-before-notification", removedBeforeFirstNotification },
     { "released-removed", releasedRemoved }, { "released-linked", releasedLinked }, { "released-project", releasedProject },
     { "gain-message", gainMessage }, { "original-project", originalProject },
     { "window", [] { Desk d; auto p = d.path (0); p.impulseWindow.type = ImpulseWindowType::tukey025; d.add (p);

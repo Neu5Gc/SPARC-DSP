@@ -190,7 +190,11 @@ public:
     // Control-thread snapshot for deferred saved-routing restoration.
     bool isRoutingRestoreReady() noexcept;
     std::uint64_t getRoutingRestoreGeneration() const noexcept
-    { return xtcProcessorGeometryRevision.load (std::memory_order_acquire); }
+    {
+        // Keep bit zero reserved for an in-progress primary geometry change.
+        return xtcProcessorGeometryRevision.load (std::memory_order_acquire)
+             + 2ull * loopbackCapture.getFormatGeneration();
+    }
 
     /** Builds all static convolution partitions and runtime storage without
         taking the audio callback lock. Intended for an existing worker job. */
@@ -403,7 +407,9 @@ public:
 
 private:
     friend struct AudioEngineTestAccess;
-    friend struct AsioInputTestAccess;
+    friend struct CoreEngineTestAccess;
+    friend struct CaptureEngineTestAccess;
+    friend struct RoomUiEngineTestAccess;
     friend struct SpatialEngineTestAccess;
 
     struct RoutingFrontEndRuntime;
@@ -426,6 +432,7 @@ private:
     void applyRequestedXtcInputGain() noexcept;
     bool installPreparedStaticFiltersLocked (
         PreparedStaticFilterInstall& prepared,
+        std::uint64_t admittedGeneration,
         bool startBypassed,
         std::unique_ptr<StaticStftProcessor>& previousProcessor,
         std::unique_ptr<StaticStftProcessor>& retiredTransitionProcessor);
@@ -454,8 +461,12 @@ private:
 
     std::atomic<std::uint64_t> outputPlantRevision {0};
     juce::String lastOutputTopologyIdentifier;
-    juce::AudioDeviceManager deviceManager;
-    AudioDeviceRecovery deviceRecovery { deviceManager };
+    // A driver may run a nested message loop and destroy the engine during
+    // open(). Keep the manager and recovery together until that call returns.
+    struct PrimaryDeviceState;
+    const std::shared_ptr<PrimaryDeviceState> primaryState;
+    juce::AudioDeviceManager& deviceManager;
+    AudioDeviceRecovery& deviceRecovery;
     std::atomic<int> confirmedPrimaryOutputChannels { 0 };
     bool manualRecoveryPending = false;
     double nextLoopbackRecoveryMs = 0.0;

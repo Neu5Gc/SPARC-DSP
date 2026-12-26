@@ -63,6 +63,7 @@ public:
     std::uint64_t replacementGeneration() const noexcept { return replacementEpoch; }
 
     void stageApply(juce::String requestId, Snapshot snapshot);
+    void discardPendingApply (const juce::String& requestId);
     /** Stores the output gains the user had set next to the ones this set installs. They are part of
         the workflow data of the applied snapshot ("outputGains"), so projects keep them. Outputs
         outside this set keep their earlier entry. */
@@ -78,6 +79,7 @@ public:
     /** The applied set was saved without "outputGains", and this output still has the cut it installed. */
     bool hasUnrecordedCut(const RoutingState& live, int output) const;
     void completeApply(const juce::String& requestId);
+    bool hasUnobservedFilter (int output) const;
     const std::optional<Snapshot>& appliedSnapshot() const noexcept { return applied; }
     const std::optional<Snapshot>& verificationSnapshot() const noexcept { return verification; }
     const juce::String& appliedRevision() const noexcept { return appliedId; }
@@ -151,5 +153,6 @@ private:
     std::uint64_t workspaceChangeRevision = 0;
     std::uint64_t workspacePlotRevision = 0;
     std::vector<juce::String> followedFilters; // The FIR of every row at the last followOutputGains().
+    bool appliedAwaitingFollow = false; // True between completeApply() and the first followOutputGains().
 };
 } // namespace xtc::measurements

@@ -1,6 +1,7 @@
 #pragma once
 #include "PlaybackOutputState.h"
 #include <numeric>
+#include <optional>
 #include <utility>
 
 namespace xtc
@@ -14,6 +15,7 @@ struct OutputPortOrder
     int connected=0;         // the first outputs are the connected channels, the others are gone
     juce::StringArray to;    // the connected channels
     std::vector<bool> reused; // outputs that take over an unused row of another channel
+    juce::String error; // Refuse a mapping that would discard a configured row.
     bool changes(size_t rows) const
     {
         if(source.size()!=rows)return true;
@@ -45,8 +47,16 @@ namespace port_order
 {
 inline bool names(const std::vector<juce::StringArray>& ports,const juce::StringArray& list)
 {
-    if(list.isEmpty()||list.size()>(int)ports.size())return false;
-    for(int i=0;i<list.size();++i)if(!ports[(size_t)i].contains(list[i]))return false;
+    const int count=ports.size()==32?std::min(32,list.size()):list.size();
+    if(count==0||count>(int)ports.size())return false;
+    for(int i=0;i<count;++i)
+    {
+        if(!ports[(size_t)i].contains(list[i]))return false;
+        // An alias from another interface is valid, but a physical port
+        // cannot also name another row of this bank.
+        for(size_t row=0;row<ports.size();++row)
+            if(row!=(size_t)i&&ports[row].contains(list[i]))return false;
+    }
     return true;
 }
 inline bool sameDevices(const juce::StringArray& a,const juce::StringArray& b)
@@ -55,21 +65,26 @@ inline bool sameDevices(const juce::StringArray& a,const juce::StringArray& b)
         {return std::any_of(y.begin(),y.end(),[&](const auto& q){return outputPortDevice(p)==outputPortDevice(q);});});};
     return within(a,b)&&within(b,a);
 }
+inline bool hasProcessing(const OutputChannelConfig& output)
+{
+    return !(output.dsp==ChannelDspConfig{})||!(output.convolution==InputConvolutionConfig{})
+        ||!(output.speakerCalibration==OutputResponseCalibration{})||!(output.trCalibration==OutputResponseCalibration{});
+}
 // Nothing would be lost if this row were given to another channel.
 inline bool unused(const PlaybackOutputBank& bank,int row)
 {
     const auto& output=bank.routing.outputChannels[(size_t)row];
     if(row==bank.headphoneLeft||row==bank.headphoneRight||(row<(int)bank.trDb.size()&&bank.trDb[(size_t)row]!=0)||(bank.legacyBindings&&output.role!=OutputRole::none)
-        ||!(output.dsp==ChannelDspConfig{})||!(output.convolution==InputConvolutionConfig{})
-        ||!(output.speakerCalibration==OutputResponseCalibration{})||!(output.trCalibration==OutputResponseCalibration{}))return false;
-    for(const auto& route:bank.customRoutes)if(route.output==row)return false;
+        ||hasProcessing(output))return false;
+    for(const auto& route:bank.customRoutes)if(route.output==row||route.input==row)return false;
     for(const auto& group:bank.routing.linkGroups)if(group.layer==ChannelLayer::hardwareOutput
-        &&std::find(group.memberChannels.begin(),group.memberChannels.end(),row)!=group.memberChannels.end())return false;
+        &&(group.hostChannel==row||std::find(group.memberChannels.begin(),group.memberChannels.end(),row)!=group.memberChannels.end()))return false;
     return true;
 }
 inline bool unused(const PlaybackOutputState& state,int row)
 {
-    return state.layout.outputChannels[(size_t)row].role==OutputRole::none
+    const auto& output=state.layout.outputChannels[(size_t)row];
+    return output.role==OutputRole::none&&!hasProcessing(output)
         &&std::all_of(state.banks.begin(),state.banks.end(),[&](const auto& bank){return unused(bank,row);});
 }
 template <typename Values,typename Value> void reorder(Values& values,const std::vector<int>& source,const Value& blank)
@@ -132,7 +147,13 @@ inline bool playbackRowUsed(const PlaybackOutputState& state,PlaybackOutputType 
 // move to their own channels. Nothing is decided before a device is connected.
 inline void adoptOutputPorts(PlaybackOutputState& state,const juce::String& topology,bool routesStartAtOutput)
 {
-    if(!state.ports.empty()){state.ports.resize(state.layout.outputChannels.size());return;}
+    if(!state.ports.empty())
+    {
+        state.ports.resize(state.layout.outputChannels.size());
+        for(auto& bank:state.banks)
+            if(!port_order::names(state.ports,outputDevicePorts(bank.topology)))bank.topology.clear();
+        return;
+    }
     const std::array<juce::StringArray,2> lists{outputDevicePorts(state.banks[0].topology),outputDevicePorts(state.banks[1].topology)};
     const auto rows=state.layout.outputChannels.size();
     const bool consistent=rows<=32&&std::all_of(state.banks.begin(),state.banks.end(),[&](const auto& bank){return bank.routing.outputChannels.size()==rows;});
@@ -146,7 +167,15 @@ inline void adoptOutputPorts(PlaybackOutputState& state,const juce::String& topo
     for(int row=0;row<(int)rows;++row)
         if(playbackOptionalUsed(state,PlaybackOutputType::headphones,row)&&(row<lists[0].size()?lists[0][row]:juce::String())!=(row<lists[1].size()?lists[1][row]:juce::String()))shared=false;
     const bool layoutMoves=moved==0;
-    if(shared||!layoutMoves)
+    // The two legacy lists are the only record of the separate bindings.
+    // Publishing headphone ports for the untouched speaker rows would turn
+    // that record into a contradictory modern document on the next save.
+    if(!shared&&layoutMoves)
+    {
+        state.ports.clear();
+        state.banks[moved].correctionReviewed=false;
+        return;
+    }
     {
         auto ports=state.ports;std::vector<int> source(rows,-1);
         const auto open=[&](size_t row){return source[row]<0&&(layoutMoves||state.layout.outputChannels[row].role==OutputRole::none)&&port_order::unused(state.banks[kept],(int)row);};
@@ -186,18 +215,32 @@ inline void adoptOutputPorts(PlaybackOutputState& state,const juce::String& topo
                 output.endpoint.azimuth=layout.endpoint.azimuth;output.endpoint.elevation=layout.endpoint.elevation;output.endpoint.distance=layout.endpoint.distance;
             }
         }
-        else shared=false;
+        else {state.ports.clear();state.banks[moved].correctionReviewed=false;return;}
     }
     for(size_t i=0;i<2;++i)if(!port_order::names(state.ports,lists[i])||(i==moved&&!shared))state.banks[i].topology.clear();
 }
 inline OutputPortOrder orderOutputs(const PlaybackOutputState& state,const juce::String& topology)
 {
-    OutputPortOrder order;order.to=outputDevicePorts(topology);order.connected=order.to.size();
-    const auto ports=storedOutputPorts(state,topology);const int rows=(int)ports.size();
+    OutputPortOrder order;order.to=outputDevicePorts(topology);order.connected=std::min(32,order.to.size());
+    auto ports=storedOutputPorts(state,topology);const int rows=(int)ports.size();
     order.source.resize((size_t)rows);std::iota(order.source.begin(),order.source.end(),0);
-    // Playback controls 32 rows. Larger or inconsistent documents keep their positions.
-    if(order.to.isEmpty()||rows>32||order.connected>32)return order;
-    for(const auto& bank:state.banks)if((int)bank.routing.outputChannels.size()!=rows)return order;
+    if(order.to.isEmpty())return order;
+    for(const auto& bank:state.banks)if((int)bank.routing.outputChannels.size()!=rows)
+    {
+        order.connected=std::min(rows,order.connected);
+        order.error=juce::String::fromUTF8("출력 배정과 보정의 채널 수가 다릅니다. 프로젝트를 확인하세요.");
+        return order;
+    }
+    if(rows>32)
+    {
+        // Ear indices and TR levels cannot move beyond lane 32. A wide
+        // document can name blank rows, but must keep its physical order.
+        for(int i=0;i<rows&&i<order.to.size();++i)
+            if(ports[(size_t)i].isEmpty())ports[(size_t)i].add(order.to[i]);
+        if(!port_order::names(ports,order.to))
+            order.error=juce::String::fromUTF8("32행을 넘는 프로젝트는 출력 순서를 바꿀 수 없습니다. 장치의 채널 설정을 원래대로 복원하세요.");
+        return order;
+    }
     std::vector<int> source((size_t)order.connected,-1);std::vector<bool> used((size_t)rows,false);
     order.reused.resize((size_t)order.connected);
     const auto take=[&](int output,const auto& fits)
@@ -224,7 +267,13 @@ inline OutputPortOrder orderOutputs(const PlaybackOutputState& state,const juce:
     while(source.size()>32)
     {
         auto last=std::find_if(source.rbegin(),source.rend()-order.connected,[&](int row){return port_order::unused(state,row);});
-        source.erase(last==source.rend()-order.connected?source.end()-1:std::next(last).base());
+        if(last==source.rend()-order.connected)
+        {
+            order.connected=std::min(rows,order.connected);
+            order.error=juce::String::fromUTF8("기존 출력 보정을 유지하려면 32행을 초과합니다. 장치에서 사용할 채널 수를 줄인 뒤 다시 배정하세요.");
+            return order;
+        }
+        source.erase(std::next(last).base());
     }
     order.source=std::move(source);return order;
 }
@@ -243,7 +292,7 @@ struct HeadphoneOptionals
 inline HeadphoneOptionals headphoneOptionals(const PlaybackOutputState& state,const OutputPortOrder& order,int left,int right)
 {
     HeadphoneOptionals result;const auto& bank=state.banks[1];const auto& outputs=bank.legacyBindings?bank.routing.outputChannels:state.layout.outputChannels;
-    int available=0;for(int i=0;i<order.connected;++i)available+=!playbackOptionalUsed(state,PlaybackOutputType::headphones,order.source[(size_t)i]);
+    int available=0;for(int i=0;i<order.connected&&i<(int)order.source.size();++i)available+=!playbackOptionalUsed(state,PlaybackOutputType::headphones,order.source[(size_t)i]);
     for(const auto role:{OutputRole::lfe,OutputRole::tr})
     {
         // Counts mean the first outputs of a role. Whatever follows a missing one stops
@@ -269,11 +318,17 @@ inline HeadphoneOptionals headphoneOptionals(const PlaybackOutputState& state,co
     }
     return result;
 }
-// Moves everything stored by position to the outputs of the connected device.
-inline void alignOutputs(PlaybackOutputState& state,const juce::String& topology,bool routesStartAtOutput)
+// Commit only a checked order, using exactly the rows shown in the preview.
+inline void alignAdoptedOutputs(PlaybackOutputState& state,const juce::String& topology,
+                                const OutputPortOrder& order,bool routesStartAtOutput)
 {
-    adoptOutputPorts(state,topology,routesStartAtOutput);
-    const auto order=orderOutputs(state,topology);if(order.to.isEmpty())return;
+    jassert(order.error.isEmpty());
+    if(state.ports.empty()&&!state.layout.outputChannels.empty()&&!order.changes(state.layout.outputChannels.size())
+        &&state.banks[1].topology==topology)
+    {
+        // Changing only the ears does not resolve ambiguous legacy SUB/TR ports.
+        return;
+    }
     auto ports=storedOutputPorts(state,topology);
     std::array<bool,2> named{},carried{};std::array<std::vector<bool>,2> used;
     for(size_t i=0;i<2;++i)
@@ -289,7 +344,8 @@ inline void alignOutputs(PlaybackOutputState& state,const juce::String& topology
         port_order::reorder(state.layout.outputChannels,order.source,none);port_order::reorder(ports,order.source,juce::StringArray{});
         for(auto& bank:state.banks)port_order::reorder(bank,order.source,routesStartAtOutput);
     }
-    for(int i=0;i<order.connected&&i<(int)ports.size();++i)
+    const int namedRows=ports.size()>32?order.to.size():order.connected;
+    for(int i=0;i<namedRows&&i<(int)ports.size();++i)
     {
         // A row keeps the port of a replaced device for the way back, but never the
         // port of another connected output or of a channel that only lent its row.
@@ -310,12 +366,31 @@ inline void alignOutputs(PlaybackOutputState& state,const juce::String& topology
         else if(!named[i]||!port_order::names(state.ports,outputDevicePorts(bank.topology)))bank.topology.clear();
     }
 }
+// Legacy migration may itself move rows, so keep it tentative until the
+// complete mapping fits. Modern documents need no extra copy of room data.
+inline juce::String alignOutputs(PlaybackOutputState& state,const juce::String& topology,bool routesStartAtOutput)
+{
+    std::optional<PlaybackOutputState> migrated;
+    if(state.ports.empty())migrated=state;
+    auto& candidate=migrated?*migrated:state;
+    if(migrated)adoptOutputPorts(candidate,topology,routesStartAtOutput);
+    const auto order=orderOutputs(candidate,topology);
+    if(order.error.isNotEmpty()||order.to.isEmpty())return order.error;
+    if(!migrated)adoptOutputPorts(candidate,topology,routesStartAtOutput);
+    alignAdoptedOutputs(candidate,topology,order,routesStartAtOutput);
+    if(migrated)state=std::move(candidate);
+    return {};
+}
 // Connects the headphones to two connected outputs. Returns the reason if that is not possible.
 inline juce::String applyHeadphoneOutputs(PlaybackOutputState& state,const juce::String& topology,int left,int right,bool routesStartAtOutput)
 {
     auto next=state;adoptOutputPorts(next,topology,routesStartAtOutput);
-    const auto optional=headphoneOptionals(next,orderOutputs(next,topology),left,right);
-    alignOutputs(next,topology,routesStartAtOutput);
+    const auto order=orderOutputs(next,topology);
+    if(order.error.isNotEmpty())return order.error;
+    if(!juce::isPositiveAndBelow(left,order.connected)||!juce::isPositiveAndBelow(right,order.connected))
+        return juce::String::fromUTF8("헤드폰은 연결된 첫 32개 출력 중에서 지정하세요.");
+    const auto optional=headphoneOptionals(next,order,left,right);
+    alignAdoptedOutputs(next,topology,order,routesStartAtOutput);
     auto& bank=next.banks[1];bank.headphoneLeft=left;bank.headphoneRight=right;
     bank.configured=bank.correctionReviewed=true;bank.legacyBindings=false;bank.topology=topology;
     if(optional.changes&&!optional.overlaps)

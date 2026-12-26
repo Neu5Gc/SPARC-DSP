@@ -106,6 +106,23 @@ void rewNotesStayText()
     check (xtc::importRewEqText (rewFile ("", "L", "", "Device: UMIK-1\nTarget level: 75.0 dB\nSome later REW header: 3\n")).success, "Unknown header line");
 }
 
+void rewFilterMetadata()
+{
+    for (const auto& text : { rewFile ("", "Filter test"),
+                              rewFile ("\nFilter placement", "L"),
+                              rewFile ("", "Filter placement on the left wall"),
+                              rewFile ("\nFilter placement: on the left wall", "L"),
+                              rewFile ("", "L", "", "Filter placement: left wall\n"),
+                              rewFile ("", "FiLtEr\tcomparison: seat 2") })
+    {
+        const auto result = xtc::importRewEqText (text);
+        check (result.success, result.error.toStdString() + " in " + text.toStdString());
+        check (result.importedBandCount == 2 && ! result.importedPreamp, "Metadata changed the band count or preamp");
+        checkNear (result.config.peqBands.front().frequencyHz, 60, 0, "First filter after metadata");
+        checkNear (result.config.peqBands.front().gainDb, 6, 0, "Gain after metadata");
+    }
+}
+
 void rewPreamp()
 {
     const auto same = [] (const juce::String& text, double gain, int bands, const std::string& what)
@@ -145,6 +162,20 @@ void rewCommandsStayRefused()
         { rewFile ("", "L", "Preamp: -300 dB\n"), 2 },
         { rewFile ("", "L") + "Channel: R\n", 12 },
         { rewFile ("", "L") + "plain text\n", 12 },
+        { rewFile ("", "L\nFilter 1 ON PK Fc 100 Hz Gain -4 dB Q 1"), 10 },
+        { rewFile ("", "Filter x: ON PK Fc 100 Hz Gain -4 dB Q 1"), 9 },
+        { rewFile ("", "FilterX: ON PK Fc 100 Hz Gain -4 dB Q 1"), 9 },
+        { rewFile ("", "Filter test\nFilterX: OFF None"), 10 },
+        { rewFile ("", "Filter test\nChannel: R"), 10 },
+        { rewFile ("", "Filter ON PK Fc 60 Hz Gain 6 dB Q 1"), 9 },
+        { rewFile ("", "Filter X ON None"), 9 },
+        { rewFile ("\nFilter x: ON PK Gain 6 dB Q 1", "L"), 7 },
+        { rewFile ("", "L", "", "Filter\t2x: ON None\n"), 5 },
+        { rewFile ("", "Filter placement\nFilter 2 ON None"), 10 },
+        { rewFile ("", "L") + "Filter test\n", 12 },
+        { "Filter Settings file\nPreamp: -6 dB\nfIlTeRbAd2:\toFf None\nFilter 1: ON None\n", 3 },
+        { "Filter Settings file\nPreamp: -6 dB\nFiLtEr\t1 ON None\nFilter 2: OFF None\n", 3 },
+        { "Filter Settings file\nEqualiser: Generic\nFilter: ON PK Gain 6 dB\nFilter 2: OFF None\n", 3 },
         { "Filter Settings file\nFilter: ON BP Fc 60 Hz\nFilter 1: ON PK Fc 60 Hz Gain 6 dB Q 1.41\n", 2 },
         { "Filter Settings file\nFilter: ON PK Gain 6 dB\nFilter 1: ON PK Fc 60 Hz Gain 6 dB Q 1.41\n", 2 } };
     for (const auto& [text, line] : refused)
@@ -296,13 +327,104 @@ void portReplacement()
     check (state.layout.outputChannels[2].role == xtc::OutputRole::none, "The new channel plays a speaker of the unplugged interface");
     xtc::alignOutputs (state, both, true);
     for (int i = 0; i < 4; ++i) checkNear (state.banks[0].routing.outputChannels[(size_t) i].dsp.gainDb, -1 - i, 0, "Both interfaces");
-    // The rows are limited to the 32 that playback controls. What no longer fits is dropped, not moved.
+    // A new channel must not evict an unplugged correction at the row limit.
     state = emptyOutputs (30); std::vector<int> thirty; for (int i = 0; i < 30; ++i) thirty.push_back (i);
     xtc::alignOutputs (state, deviceList ("A", thirty), true); for (int i = 0; i < 30; ++i) mark (state, i, i + 1);
-    xtc::alignOutputs (state, deviceList ("A", { 30, 31, 32, 33, 0 }), true);
+    const auto overflow = deviceList ("A", { 30, 31, 32, 33, 0 });
+    const auto snapshot = [&] { return juce::JSON::toString (xtc::persistence::serialisePlaybackOutputs (state)); };
+    const auto before = snapshot();
+    check (xtc::alignOutputs (state, overflow, true).isNotEmpty(), "Silently dropped corrections at the row limit");
+    checkText (snapshot(), before, "Refused layout changed the stored rows");
+    check (xtc::applyHeadphoneOutputs (state, overflow, 0, 1, true).isNotEmpty(), "Headphones evicted a correction");
+    checkText (snapshot(), before, "Refused headphone change altered the banks");
+    check (xtc::alignOutputs (state, deviceList ("A", { 30, 31, 0 }), true).isEmpty(), "Exactly 32 rows should fit");
     check (state.layout.outputChannels.size() == 32, "Row limit");
-    for (int i = 0; i < 4; ++i) check (state.layout.outputChannels[(size_t) i].role == xtc::OutputRole::none, "A new channel took over settings at the limit");
-    checkNear (state.banks[0].routing.outputChannels[4].dsp.gainDb, -1, 0, "Known channel at the limit");
+    for (int i = 0; i < 30; ++i)
+        checkNear (state.banks[0].routing.outputChannels[(size_t) i + 2].dsp.gainDb, -1 - i, 0, "Known channel at the limit");
+
+    // A disabled layout role alone is insufficient to declare a row disposable.
+    for (int kind = 0; kind < 6; ++kind)
+    {
+        state = emptyOutputs (30);
+        xtc::alignOutputs (state, deviceList ("A", thirty), true);
+        for (int i = 0; i < 29; ++i) mark (state, i, i + 1);
+        auto& phones = state.banks[1];
+        auto& row = phones.routing.outputChannels.back();
+        if (kind == 1) row.dsp.gainDb = -3;
+        if (kind == 2) row.convolution = { xtc::InputConvolutionMode::customFile, "keep.wav", -1 };
+        if (kind == 3) phones.headphoneLeft = 29;
+        if (kind == 5) state.layout.outputChannels.back().dsp.delayMs = 2;
+        if (kind == 4)
+        {
+            xtc::createLinkGroup (phones.routing.linkGroups, xtc::ChannelLayer::hardwareOutput, 0);
+            xtc::addChannelToLinkGroup (phones.routing.linkGroups, 0, 29);
+        }
+        const auto original = snapshot();
+        const auto reason = xtc::alignOutputs (state, deviceList ("A", { 30, 31, 32, 0 }), true);
+        check (reason.isEmpty() == (kind == 0), "Incorrect row reuse, case " + std::to_string (kind));
+        if (kind) checkText (snapshot(), original, "Configured row lost");
+    }
+}
+
+void wideHeadphoneDevice()
+{
+    for (const int rows : { 2, 8 })
+    {
+        auto state = emptyOutputs (rows);
+        state.layout.outputChannels[0].role = xtc::OutputRole::lfe;
+        state.banks[1].includeSubs = true;
+        state.banks[1].includedSubCount = 1;
+        std::vector<int> channels;
+        for (int i = 0; i < rows; ++i) channels.push_back (i);
+        xtc::alignOutputs (state, deviceList ("A", channels), true);
+        for (int i = rows; i < 64; ++i) channels.push_back (i);
+        const auto topology = deviceList ("A", channels);
+        const auto order = xtc::orderOutputs (state, topology);
+        check (order.connected == 32 && order.source.size() >= (size_t) order.connected, "Unsafe 64-channel preview");
+        const auto preview = xtc::headphoneOptionals (state, order, 30, 31);
+        check (preview.subs == 1 && !preview.overlaps, "The SUB disappeared on a wide device");
+        check (xtc::headphoneOptionals (state, order, 0, 31).overlaps, "The SUB can be stolen by an ear");
+        check (xtc::applyHeadphoneOutputs (state, topology, 31, 32, true).isNotEmpty(), "Accepted an uncontrollable ear");
+        check (xtc::applyHeadphoneOutputs (state, topology, 30, 31, true).isEmpty(), "Last controllable pair was refused");
+        xtc::adoptOutputPorts (state, topology, true);
+        checkText (state.banks[1].topology, topology, "A wide device lost its confirmation");
+        const auto refreshed = xtc::headphoneOptionals (state, xtc::orderOutputs (state, topology), 30, 31);
+        check (!refreshed.changes && refreshed.subs == 1, "Refreshing the wide device changed the assignment");
+    }
+}
+
+void wideDocumentPortOrder()
+{
+    for (const int rows : { 33, 64, 128 })
+    {
+        auto state = emptyOutputs (rows);
+        std::vector<int> channels;
+        for (int i = 0; i < rows; ++i) channels.push_back (i);
+        const auto all = deviceList ("Wide", channels);
+        check (xtc::alignOutputs (state, all, true).isEmpty(), "First assignment of a wide document");
+        check (xtc::port_order::names (state.ports, xtc::outputDevicePorts (all)), "Only a prefix of the ports was saved");
+        for (auto& bank : state.banks)
+        {
+            bank.topology = all;
+            bank.routing.outputChannels[0].dsp.gainDb = -2;
+            bank.routing.outputChannels[32].convolution = { xtc::InputConvolutionMode::customFile, "keep.wav", -1 };
+        }
+        const auto snapshot = [&] { return juce::JSON::toString (xtc::persistence::serialisePlaybackOutputs (state)); };
+        const auto original = snapshot();
+        check (xtc::alignOutputs (state, all, true).isEmpty(), "Unchanged wide document was refused");
+        checkText (snapshot(), original, "Reconfirming the wide document changed it");
+        for (const int disabled : { 0, rows - 2 })
+        {
+            auto fewer = channels;
+            fewer.erase (fewer.begin() + disabled);
+            const auto shifted = deviceList ("Wide", fewer);
+            check (xtc::orderOutputs (state, shifted).error.isNotEmpty(), "Unsafe wide port preview");
+            check (xtc::alignOutputs (state, shifted, true).isNotEmpty(), "A shifted port took over another correction");
+            checkText (snapshot(), original, "Refused port shift mutated the document");
+            check (xtc::applyHeadphoneOutputs (state, shifted, 0, 1, true).isNotEmpty(), "Shifted headphones were confirmed");
+            checkText (snapshot(), original, "Refused headphones mutated the document");
+        }
+    }
 }
 
 // Projects without the stored ports keep their old reading; broken entries are refused.
@@ -325,6 +447,21 @@ void portsInProjects()
         check (deserialisePlaybackOutputs (json, again) && again.ports == opened.ports, "New project");
         for (const juce::var& broken : { juce::var (3), juce::var (juce::Array<juce::var> { "x" }), juce::var (juce::Array<juce::var> { juce::Array<juce::var> { 1 } }) })
         { json.getDynamicObject()->setProperty ("outputPorts", broken); check (! deserialisePlaybackOutputs (json, again), "Broken ports accepted"); }
+    }
+    // A modern document with missing or ambiguous names cannot use the legacy fallback.
+    {
+        auto state = emptyOutputs (3);
+        state.banks[0].topology = old;
+        auto json = serialisePlaybackOutputs (state);
+        json.getDynamicObject()->setProperty ("outputPorts", juce::Array<juce::var>{});
+        xtc::PlaybackOutputState opened;
+        check (deserialisePlaybackOutputs (json, opened), "Empty mapping");
+        xtc::adoptOutputPorts (opened, old, true);
+        check (opened.banks[0].topology.isEmpty(), "Empty modern mapping retained a confirmation");
+        xtc::adoptOutputPorts (state, old, true);
+        state.ports[1].add (state.ports[0][0]);
+        xtc::adoptOutputPorts (state, old, true);
+        check (state.banks[0].topology.isEmpty(), "One physical port confirmed on two rows");
     }
     // Stored ports that contradict a confirmation: it holds for no row, also not after the rows moved.
     for (const bool other : { false, true })
@@ -356,6 +493,30 @@ void portsInProjects()
     checkNear (state.banks[1].routing.outputChannels[1].dsp.gainDb, -102, 0, "Ear correction");
     checkText (state.layout.outputChannels[0].speakerPosition, "SPK2", "Speaker on channel 2"); checkText (state.layout.outputChannels[1].speakerPosition, "SPK3", "Speaker on channel 3");
     check (state.banks[0].topology.isEmpty(), "The speakers need no confirmation");
+
+    // An older file uses row 2 as a SUB in both banks on different ports.
+    // Opening on the headphone device cannot infer one mapping for both banks.
+    auto legacy = emptyOutputs (3);
+    legacy.selected = xtc::PlaybackOutputType::headphones;
+    legacy.layout.outputChannels[2].role = xtc::OutputRole::lfe;
+    for (auto& bank : legacy.banks)
+    {
+        bank.routing.outputChannels = legacy.layout.outputChannels;
+        bank.includeSubs = true;
+        bank.includedSubCount = 1;
+    }
+    legacy.banks[0].topology = old;
+    legacy.banks[0].routing.outputChannels[2].dsp.gainDb = -6;
+    legacy.banks[1].topology = now;
+    legacy.banks[1].headphoneLeft = 0;
+    legacy.banks[1].headphoneRight = 1;
+    xtc::adoptOutputPorts (legacy, now, true);
+    checkText (legacy.banks[0].topology, old, "Opening on headphones forgot the speaker ports");
+    xtc::PlaybackOutputState reopened;
+    check (deserialisePlaybackOutputs (serialisePlaybackOutputs (legacy), reopened), "Reopening a legacy SUB project");
+    check (reopened.ports.empty() && reopened.banks[0].topology == old && reopened.banks[1].topology == now,
+           "Saving collapsed two unresolved port orders into one");
+    checkNear (reopened.banks[0].routing.outputChannels[2].dsp.gainDb, -6, 0, "Legacy SUB correction moved");
 }
 
 xtc::PlaybackOutputState randomOutputs (juce::Random& random, const juce::StringArray& list, int rows)
@@ -422,6 +583,20 @@ void oldListsModel()
         const bool different = lists[0] != lists[1];
         check (state.ports.empty() == different, where + "decided without a device");
         state = old; xtc::adoptOutputPorts (state, now, true);
+        const auto connected = xtc::outputDevicePorts (now);
+        const bool keepsHeadphones = lists[1] == connected || (lists[0] != connected && old.selected == xtc::PlaybackOutputType::headphones);
+        if (!shared && different && keepsHeadphones)
+        {
+            ++unknown;
+            check (state.ports.empty(), where + "invented common ports for incompatible SUB/TR orders");
+            for (size_t b = 0; b < 2; ++b)
+            {
+                checkText (state.banks[b].topology, topology[b], where + "legacy topology lost");
+                checkText (xtc::persistence::serialiseRoutingState (state.banks[b].routing),
+                           xtc::persistence::serialiseRoutingState (old.banks[b].routing), where + "unresolved rows moved");
+            }
+            continue;
+        }
         const auto size = state.layout.outputChannels.size();
         check (state.ports.size() == size && state.banks[0].routing.outputChannels.size() == size && state.banks[1].routing.outputChannels.size() == size, where + "row counts");
         const auto rowOf = [&] (const juce::String& port) { int at = -1; for (int i = 0; i < (int) size; ++i) if (state.ports[(size_t) i].contains (port)) { check (at < 0, where + "a port has two rows"); at = i; } return at; };
@@ -669,10 +844,13 @@ const Suite suite { "routing", {
     { "eq-numbers", readsEqNumbersStrictly },
     { "eq-text-round-trip", eqTextRoundTripsExactly },
     { "rew-notes", rewNotesStayText },
+    { "rew-filter-metadata", rewFilterMetadata },
     { "rew-preamp", rewPreamp },
     { "rew-commands", rewCommandsStayRefused },
     { "port-model", portModel },
     { "port-replacement", portReplacement },
+    { "wide-headphone-device", wideHeadphoneDevice },
+    { "wide-document-port-order", wideDocumentPortOrder },
     { "ports-in-projects", portsInProjects },
     { "route-source-by-mode", routeSourceByMode },
     { "old-lists-model", oldListsModel },

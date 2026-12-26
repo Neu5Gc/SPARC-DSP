@@ -33,6 +33,7 @@ struct Rig
     juce::String openError;       // Not empty: another application holds the device.
     juce::String heldDevice;      // The same for one of the names only.
     juce::Array<double> rates{48000.};
+    std::function<void()> onNextOpen, onNextStop;
 };
 
 struct Dummy final : juce::AudioIODevice
@@ -58,19 +59,31 @@ struct Dummy final : juce::AudioIODevice
         input=in&juce::BigInteger(3);
         output=out&juce::BigInteger((1<<width)-1);
         opened=true;
+        if(auto action=std::exchange(rig->onNextOpen,{})) action();
         if(onOpen) onOpen();
         return {};
     }
     void close() override { stop(); opened=false; }
     bool isOpen() override { return opened; }
     void start(juce::AudioIODeviceCallback* c) override { cb=c; if(cb) cb->audioDeviceAboutToStart(this); }
-    void stop() override { if(auto* c=std::exchange(cb,nullptr)) c->audioDeviceStopped(); }
+    void stop() override
+    {
+        if(auto* c=std::exchange(cb,nullptr))
+        {
+            c->audioDeviceStopped();
+            if(auto action=std::exchange(rig->onNextStop,{})) action();
+        }
+    }
     bool isPlaying() override { return cb!=nullptr; }
     juce::String getLastError() override { return {}; }
     int getCurrentBufferSizeSamples() override { return block; }
     double getCurrentSampleRate() override { return current; }
     int getCurrentBitDepth() override { return 32; }
-    juce::BigInteger getActiveOutputChannels() const override { return output; }
+    juce::BigInteger getActiveOutputChannels() const override
+    {
+        if(onOutputQuery) onOutputQuery();
+        return output;
+    }
     juce::BigInteger getActiveInputChannels() const override { return input; }
     int getOutputLatencyInSamples() override { return 0; }
     int getInputLatencyInSamples() override { return 0; }
@@ -82,6 +95,7 @@ struct Dummy final : juce::AudioIODevice
     bool opened=false;
     juce::AudioIODeviceCallback* cb=nullptr;
     std::function<void()> onOpen;
+    std::function<void()> onOutputQuery;
 };
 
 struct OnlyDummy final : juce::AudioIODeviceType
@@ -148,7 +162,7 @@ struct AuxOutputDeviceSinkTestAccess
     }
 };
 
-struct AudioEngineTestAccess
+struct CoreEngineTestAccess
 {
     static void switchToPhysical(AudioEngine& e)
     {
@@ -222,6 +236,157 @@ struct AudioEngineTestAccess
     }
 
     static void service(AudioEngine& e) { e.timerCallback(); }
+    static void correctRate(AudioEngine& e) { e.cancelPendingUpdate(); e.handleAsyncUpdate(); }
+
+    static void commonBufferReentry()
+    {
+        auto engine=start();
+        auto& manager=engine->getDeviceManager();
+        const auto rig=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice()).rig;
+        std::weak_ptr<void> state=engine->primaryState;
+        bool entered=false,retained=false;
+        rig->onNextOpen=[&]{
+            entered=true;
+            service(*engine);
+            engine.reset();
+            retained=!state.expired();
+        };
+        juce::String error;
+        check(!engine->applyCommonOutputDeviceTiming(48000,256,error),"Buffer change continued after shutdown");
+        check(entered && retained && state.expired(),"Primary manager must live exactly through open");
+    }
+
+    static void resetReentry(bool restore, bool auxiliary)
+    {
+        auto engine=start();
+        auto target=engine->captureAudioDeviceConfiguration();
+        target.getDynamicObject()->setProperty("primary",project_audio_devices::setupOrDisconnected({}));
+        if(auxiliary) addSink(*engine,true);
+        auto& manager=auxiliary?engine->getAuxOutputDeviceManager(0):engine->getDeviceManager();
+        const auto rig=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice()).rig;
+        std::weak_ptr<void> state=engine->primaryState;
+        std::weak_ptr<AuxOutputDeviceSink> sink;
+        if(auxiliary) sink=engine->auxOutputSinks.front();
+        bool retained=false, nested=false;
+        rig->onNextStop=[&]{
+            service(*engine);
+            // Reset has stopped the timer. A nested recovery must not restart it.
+            if(engine->isTimerRunning()) { nested=true; return; }
+            juce::String ignored;
+            nested=engine->resetAudioDeviceConfiguration(ignored)
+                || engine->restoreAudioDeviceConfiguration(engine->captureAudioDeviceConfiguration(),ignored);
+            engine.reset();
+            retained=!state.expired() && (!auxiliary || !sink.expired());
+        };
+        juce::String error;
+        const bool ok=restore ? engine->restoreAudioDeviceConfiguration(target,error)
+                              : engine->resetAudioDeviceConfiguration(error);
+        check(!nested,"Driver stop re-entered device configuration");
+        check(!ok && !engine && retained,"Shutdown during reset lost the driver or continued the operation");
+        check(state.expired() && sink.expired(),"Device outlived the reset");
+    }
+
+    static void captureDuringInstall()
+    {
+        auto engine=start();
+        auto& e=*engine;
+        auto& device=dynamic_cast<Dummy&>(*e.getDeviceManager().getCurrentAudioDevice());
+        auto& capture=e.loopbackCapture;
+        e.inputSourceMode=(int)ProcessorInputSourceMode::wasapiSystemLoopback;
+        capture.requested=true;
+        capture.sourceChannelCount=6;
+        capture.lastKnownSourceChannelCount=6;
+        capture.setCaptureRunning(true);
+        auto saved=e.getRoutingState();
+        saved.inputChannels.resize(6);
+        const auto revision=e.getRoutingRevision();
+        for(bool restart:{false,true})
+        {
+            capture.setCaptureRunning(true);
+            check(e.isRoutingRestoreReady(),"Capture fixture not ready");
+            int queries=0;
+            device.onOutputQuery=[&]{
+                // Initial snapshot, preflight, then final output validation
+                // just after the prepared plan's last input-width check.
+                if(++queries!=3) return;
+                capture.setCaptureRunning(false);
+                if(restart) capture.setCaptureRunning(true);
+            };
+            juce::String error;
+            const bool installed=e.setRoutingState(saved,error);
+            device.onOutputQuery={};
+            check(queries>=3 && !installed && error.isNotEmpty() && e.getRoutingRevision()==revision,
+                  "A stopped or replaced capture published the prepared route");
+        }
+    }
+
+    static void recoveryReentry(bool shutdown, bool primary)
+    {
+        auto engine=start(2,2);
+        auto& e=*engine;
+        auto& manager=primary?e.getDeviceManager():e.getAuxOutputDeviceManager(0);
+        auto rig=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice()).rig;
+        auto survivor=dynamic_cast<Dummy&>(*e.getAuxOutputDeviceManager(1).getCurrentAudioDevice()).rig;
+        std::weak_ptr<AuxOutputDeviceSink> retired=e.auxOutputSinks.front();
+        bool called=false,followed=false;
+        survivor->onNextOpen=[&]{ followed=true; };
+        rig->onNextOpen=[&]{
+            called=true;
+            service(e); // A driver can pump the message loop during open().
+            if(shutdown) engine.reset();
+            else e.removeAuxOutputDevice(0);
+            if(!primary) check(!retired.expired(),"Driver destroyed during its own open");
+        };
+        check(e.requestDeviceRecovery(),"Request forced reopen");
+        service(e);
+        check(called && retired.expired(),"Timer did not retire the removed driver");
+        if(shutdown)
+        {
+            check(!engine && !followed,"Recovery continued after shutdown");
+            return;
+        }
+        // Removing a slot restarts the primary callback and closes its gate.
+        // Revalidate it before forcing another open on the remaining device.
+        check(e.getAuxOutputDeviceCount()==1,"Removal changed another output");
+        service(e);
+        check(e.auxOutputSinks.front()->isDeviceRecoveryReady(),"Surviving output did not recover");
+        check(e.requestDeviceRecovery(),"Retry remaining output");
+        service(e);
+        check(followed && e.getAuxOutputDeviceCount()==1,"Surviving output skipped after removal");
+    }
+
+    static void recoverySyncShutdown()
+    {
+        auto engine=start(2,1);
+        auto& manager=engine->getAuxOutputDeviceManager(0);
+        auto setup=manager.getAudioDeviceSetup();
+        setup.bufferSize=256;
+        check(manager.setAudioDeviceSetup(setup,true).isEmpty(),"Change aux block");
+        auto rig=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice()).rig;
+        rig->onNextOpen=[&]{ engine.reset(); };
+        service(*engine); // Validating the new block synchronises it back to 128.
+        check(!engine,"Timer did not enter the driver during timing sync");
+    }
+
+    static void changedPorts()
+    {
+        auto engine=start(4);
+        auto& e=*engine;
+        auto& m=e.getDeviceManager();
+        e.setPlaybackOutputManaged(true);
+        for(int mask:{3,12})
+        {
+            auto setup=m.getAudioDeviceSetup();
+            setup.useDefaultOutputChannels=false;
+            setup.outputChannels=juce::BigInteger(mask);
+            check(m.setAudioDeviceSetup(setup,true).isEmpty(),"Switch between stereo port pairs");
+            check(e.isPlaybackOutputHeld() && e.needsPlaybackOutputRevalidation(),"Unconfirmed ports before timer");
+            service(e);
+            check(e.isPlaybackOutputHeld() && e.needsPlaybackOutputRevalidation(),"Unconfirmed ports after timer");
+            e.acknowledgePlaybackOutputRevalidation();
+            e.setPlaybackOutputHeld(false);
+        }
+    }
 
     // An additional output that cannot follow a new primary layout must not mute
     // the primary, nor keep the other additional outputs on the old timing.
@@ -355,7 +520,7 @@ struct AudioEngineTestAccess
 
 namespace
 {
-using Access=AudioEngineTestAccess;
+using Access=CoreEngineTestAccess;
 
 void defaultDevice()
 {
@@ -511,6 +676,219 @@ void chosenDevice()
     }
 }
 
+void fallbackRate()
+{
+    auto rig=desk({"Interface","Built-in"},0,{44100.,48000.});
+    Session s(rig,"<DEVICESETUP deviceType=\"OnlyDummy\" audioOutputDeviceName=\"Interface\" "
+                  "audioDeviceRate=\"48000\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"11\"/>");
+    auto& m=s.engine.getDeviceManager();
+    check(s.started && s.device()=="Interface","Open chosen interface");
+    rig->names={"Built-in"};
+    s.type->changed();
+    checkText(s.device(),"Built-in","Temporary default");
+    checkNear(s.engine.getCurrentOutputSampleRate(),44100,0,"Fallback starts at 44.1 kHz");
+    bool entered=false;
+    rig->onNextOpen=[&]{
+        entered=true;
+        Access::service(s.engine);
+        checkText(s.device(),"Built-in","Recovery closed the fallback during open");
+    };
+    Access::correctRate(s.engine);
+    check(entered,"Rate correction did not exercise nested recovery");
+    checkNear(s.engine.getCurrentOutputSampleRate(),48000,0,"Automatic rate correction");
+    const auto saved=m.createStateXml();
+    check(saved && saved->getStringAttribute("audioOutputDeviceName")=="Interface","Rate correction changed JUCE choice");
+    checkText(juce::parseXML(s.engine.serialiseDeviceState())->getStringAttribute("audioOutputDeviceName"),"Interface","Fallback saved");
+    Access::service(s.engine);
+    checkText(s.device(),{},"Unchosen fallback is not allowed to play");
+    rig->names.add("Interface");
+    s.engine.requestDeviceRecovery(); Access::service(s.engine);
+    checkText(s.device(),"Interface","Reconnect original selection");
+    checkNear(s.engine.getCurrentOutputSampleRate(),48000,0,"Reconnected rate");
+}
+
+void chosenRate()
+{
+    Session s(desk({"Interface"},0,{44100.,48000.}),
+              "<DEVICESETUP deviceType=\"OnlyDummy\" audioOutputDeviceName=\"Interface\" "
+              "audioDeviceRate=\"44100\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"11\"/>");
+    Access::service(s.engine);
+    check(s.started && s.engine.isRoutingRestoreReady(),"Chosen device did not accept automatic correction");
+    const auto xml=juce::parseXML(s.engine.serialiseDeviceState());
+    check(xml && xml->getStringAttribute("audioOutputDeviceName")=="Interface"
+          && xml->getIntAttribute("audioDeviceRate")==48000,"Rate policy lost on the selected device");
+}
+
+void startupChannelMask()
+{
+    for(const auto* mask:{"111111","100001"})
+    {
+        const auto saved=juce::String("<DEVICESETUP deviceType=\"OnlyDummy\" audioOutputDeviceName=\"Interface\" "
+                                      "audioDeviceRate=\"48000\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"")+mask+"\"/>";
+        Session s(desk({"Interface"},0),saved,2);
+        check(s.started && !s.engine.isRoutingRestoreReady(),"Driver shrink was accepted at startup");
+        const auto checkMask=[&]{
+            const auto xml=juce::parseXML(s.engine.serialiseDeviceState());
+            check(xml && xml->getStringAttribute("audioDeviceOutChans")==mask,"Saved output mask was truncated");
+        };
+        checkMask();
+        s.engine.requestDeviceRecovery(); Access::service(s.engine);
+        checkMask();
+        s.type->width=6;
+        s.engine.requestDeviceRecovery(); Access::service(s.engine);
+        auto* device=s.engine.getDeviceManager().getCurrentAudioDevice();
+        check(device && device->getActiveOutputChannels().toString(2)==mask,"Original ports did not recover");
+
+        AuxOutputDeviceSink aux;
+        isolate(aux.getDeviceManager(),2,desk({"Interface"},0));
+        juce::String error;
+        check(aux.initialise(error,saved,true),"Open clamped auxiliary device");
+        aux.setEnabled(true);
+        aux.syncDeviceTiming(48000,256,error);
+        aux.serviceDeviceRecovery(juce::Time::getMillisecondCounterHiRes(),true,false);
+        const auto snapshot=juce::parseXML(aux.serialiseDeviceState());
+        check(!aux.isDeviceRecoveryReady() && snapshot && snapshot->getStringAttribute("audioDeviceOutChans")==mask,
+              "Timing sync replaced the requested auxiliary ports");
+    }
+}
+
+void primaryTimingMask(bool chosen)
+{
+    for(const auto* mask:{"111111","100001"})
+    {
+        if(!chosen && juce::String(mask)!="111111") continue;
+        const auto saved=juce::String("<DEVICESETUP deviceType=\"OnlyDummy\" audioOutputDeviceName=\"Bench\" "
+                                      "audioDeviceRate=\"48000\" audioDeviceBufferSize=\"128\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"")+mask+"\"/>";
+        Session session(desk({"Bench"},0),chosen?saved:juce::String(),6);
+        auto& engine=session.engine;
+        auto& manager=engine.getDeviceManager();
+        check(session.started && engine.isRoutingRestoreReady(),"Initial primary not ready");
+        auto& device=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice());
+        const auto original=manager.createStateXml();
+        const auto choice=engine.serialiseDeviceState();
+        const auto project=engine.captureAudioDeviceConfiguration()["primary"].toString();
+        checkText(device.output.toString(2),mask,"Initial primary ports");
+        const int count=device.output.countNumberOfSetBits();
+        device.width=2;
+        if(count==2) device.rig->onNextOpen=[&]{ device.output=juce::BigInteger(3); };
+        juce::String error;
+        const bool accepted=engine.applyCommonOutputDeviceTiming(48000,256,error);
+        check(device.block==256 && device.output==juce::BigInteger(3),"Driver did not clamp the primary ports");
+        const auto preserved=[&]{
+            const auto xml=manager.createStateXml();
+            check(chosen ? xml && original && xml->toString()==original->toString() : !xml,"Buffer change replaced JUCE choice");
+            checkText(engine.serialiseDeviceState(),choice,"Settings while waiting for primary ports");
+            checkText(engine.captureAudioDeviceConfiguration()["primary"].toString(),project,"Project while waiting for primary ports");
+            check(!engine.isRoutingRestoreReady() && engine.getActiveOutputChannelCount()==count,"Clamped primary was published");
+        };
+        preserved();
+        check(!accepted && error.isNotEmpty(),"Silent primary port loss accepted");
+        Access::service(engine);
+        preserved();
+        // A second timing request while clamped must not adopt the smaller setup.
+        check(!engine.applyCommonOutputDeviceTiming(48000,256,error),"Retried timing adopted clamped ports");
+        preserved();
+        engine.requestDeviceRecovery(); Access::service(engine);
+        check(engine.isRoutingRestoreReady() && manager.getCurrentAudioDevice()!=nullptr,"Primary did not recover");
+        checkText(manager.getCurrentAudioDevice()->getActiveOutputChannels().toString(2),mask,"Recovered primary ports");
+        check(engine.getCurrentOutputBufferSize()==128,"Recovery adopted the rejected buffer");
+        int opens=0;
+        auto& recovered=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice());
+        recovered.onOpen=[&]{ ++opens; };
+        check(engine.applyCommonOutputDeviceTiming(48000,256,error),"Valid primary buffer change");
+        recovered.onOpen={};
+        check(opens==1,"Saving the buffer reopened the driver twice");
+        const auto committed=manager.createStateXml();
+        check(committed && committed->getIntAttribute("audioDeviceBufferSize")==256
+              && committed->getStringAttribute("audioDeviceOutChans")==mask,"Validated JUCE choice lost");
+        Access::service(engine);
+        const auto xml=juce::parseXML(engine.serialiseDeviceState());
+        check(engine.isRoutingRestoreReady() && xml && xml->getIntAttribute("audioDeviceBufferSize")==256
+              && xml->getStringAttribute("audioDeviceOutChans")==mask,"Validated primary timing lost");
+    }
+}
+
+void primaryTimingAfterPick()
+{
+    auto engine=Access::start(6);
+    auto& manager=engine->getDeviceManager();
+    juce::String error;
+    check(engine->applyCommonOutputDeviceTiming(48000,128,error) && !manager.createStateXml(),
+          "Unchanged timing saved an unchosen device");
+    auto setup=manager.getAudioDeviceSetup();
+    setup.useDefaultOutputChannels=false;
+    setup.outputChannels=juce::BigInteger(18); // Select ports 2 and 5 before the recovery timer runs.
+    check(manager.setAudioDeviceSetup(setup,true).isEmpty(),"Select a new output pair");
+    check(engine->applyCommonOutputDeviceTiming(48000,256,error),"Buffer change after explicit selection");
+    Access::service(*engine);
+    const auto saved=juce::parseXML(engine->serialiseDeviceState());
+    check(saved && saved->getStringAttribute("audioDeviceOutChans")=="10010"
+          && saved->getIntAttribute("audioDeviceBufferSize")==256,"Buffer change discarded a fresh choice");
+}
+
+void auxTimingMask(bool chosen)
+{
+    for(const auto* mask:{"111111","100001"})
+    {
+        if(!chosen && juce::String(mask)!="111111") continue;
+        AuxOutputDeviceSink aux;
+        auto& manager=aux.getDeviceManager();
+        isolate(manager,6);
+        const auto saved=juce::String("<DEVICESETUP deviceType=\"OnlyDummy\" audioOutputDeviceName=\"Bench\" "
+                                      "audioDeviceRate=\"48000\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"")+mask+"\"/>";
+        juce::String error;
+        check(aux.initialise(error,chosen?saved:juce::String(),true),"Initial six-port device");
+        aux.setEnabled(true);
+        const auto service=[&](bool force){return aux.serviceDeviceRecovery(juce::Time::getMillisecondCounterHiRes(),true,force);};
+        service(false);
+        auto& device=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice());
+        checkText(device.getActiveOutputChannels().toString(2),mask,"Initial mask");
+        const auto width=aux.getAssignedOutputChannelCount();
+        // Only the next open clamps the ports. In the sparse case the driver
+        // remaps them to the first pair, retaining the count but not the mask.
+        device.width=2;
+        if(width==2) device.rig->onNextOpen=[&]{ device.output=juce::BigInteger(3); };
+        check(!aux.syncDeviceTiming(48000,256,error) && error.isNotEmpty(),"Silent port loss accepted");
+        const auto preserved=[&]{
+            const auto xml=manager.createStateXml();
+            const auto snapshot=juce::parseXML(aux.serialiseDeviceState());
+            check(chosen ? xml && xml->getStringAttribute("audioDeviceOutChans")==mask : !xml,"JUCE choice changed");
+            check(snapshot && snapshot->getStringAttribute("audioDeviceOutChans")==mask,"Saved ports changed");
+            check(!aux.isDeviceRecoveryReady() && aux.getAssignedOutputChannelCount()==width,"Unverified output published");
+        };
+        preserved();
+        service(false);
+        preserved();
+        check(service(true),"Full-width auxiliary device did not recover");
+        checkText(manager.getCurrentAudioDevice()->getActiveOutputChannels().toString(2),mask,"Recovered ports");
+        check(aux.syncDeviceTiming(48000,256,error),"Valid buffer change");
+        service(false);
+        const auto snapshot=juce::parseXML(aux.serialiseDeviceState());
+        check(aux.isDeviceRecoveryReady() && snapshot && snapshot->getIntAttribute("audioDeviceBufferSize")==256
+              && snapshot->getStringAttribute("audioDeviceOutChans")==mask,"Validated timing lost");
+    }
+}
+
+void defaultChannelMask()
+{
+    Session session(desk({"Bench"},0),{},6);
+    auto& engine=session.engine;
+    auto& manager=engine.getDeviceManager();
+    Access::service(engine);
+    auto& device=dynamic_cast<Dummy&>(*manager.getCurrentAudioDevice());
+    device.width=2;
+    auto setup=manager.getAudioDeviceSetup();
+    setup.bufferSize=256;
+    check(manager.setAudioDeviceSetup(setup,false).isEmpty() && device.output==juce::BigInteger(3),"Silent default shrink");
+    Access::service(engine);
+    const auto snapshot=juce::parseXML(engine.captureAudioDeviceConfiguration()["primary"].toString());
+    check(!engine.isRoutingRestoreReady() && !manager.createStateXml() && snapshot
+          && snapshot->getStringAttribute("audioDeviceOutChans")=="111111","Default recovery adopted the smaller mask");
+    engine.requestDeviceRecovery(); Access::service(engine);
+    check(engine.isRoutingRestoreReady() && engine.getActiveOutputChannelCount()==6 && !manager.createStateXml(),
+          "Default recovery did not reopen the original six ports");
+}
+
 // The three driver types that a Windows start goes through, in JUCE's order.
 struct WindowsStart
 {
@@ -635,6 +1013,16 @@ void returnToWideMissingDevice()
     using namespace xtc::spatial;
     Session s(desk({"AirPods"},0),{},6);
     auto& e=s.engine; auto& m=e.getDeviceManager();
+    // Windows defaults to output only. Give this renderer its two input
+    // ports explicitly while keeping the device an unchosen default.
+    auto setup=m.getAudioDeviceSetup();
+    setup.inputDeviceName="AirPods";
+    setup.useDefaultInputChannels=false;
+    setup.inputChannels=juce::BigInteger(3);
+    check(m.setAudioDeviceSetup(setup,false).isEmpty(),"Open both physical inputs");
+    Access::service(e);
+    Access::service(e);
+    check(!m.createStateXml(),"Input fixture must preserve default-device semantics");
     m.addAudioDeviceType(std::make_unique<OnlyDummy>(2,desk({"Built-in"},0),"Second driver"));
     juce::String err;
     auto r=e.getRoutingState();
@@ -1248,7 +1636,7 @@ void migrationControls()
     check(read().trDeviceGainDb<=-9.,"Compressor threshold floor must not raise output");
 }
 
-void firstTrLevel()
+void firstTrLevel(bool slopeEnabled)
 {
     auto engine=Access::start();
     auto r=engine->getRoutingState();
@@ -1256,7 +1644,7 @@ void firstTrLevel()
     {
         out.role=OutputRole::tr;
         out.source=OutputSourceSelect::programBusLeft;
-        out.dsp.trSlope={true,80.,-6.,12.,-120.};
+        out.dsp.trSlope={slopeEnabled,80.,-6.,12.,-120.};
     }
     r.outputChannels[0].dsp.trDeviceGainDb=-40;
     juce::String error;
@@ -1268,6 +1656,22 @@ void firstTrLevel()
     const auto reference=output.getMagnitude(1,0,128);
     check(reference>1.e-7f,"Silent TR reference");
     checkNear(20*std::log10(output.getMagnitude(0,0,128)/reference),-40.,.01,"First TR block device trim");
+    if(!slopeEnabled)
+    {
+        TrOutputProcessor tr;
+        tr.prepare(48000,128);
+        auto dsp=r.outputChannels[0].dsp;
+        tr.setConfig(true,dsp);
+        Buffer mono(1,128);
+        std::fill_n(mono.getWritePointer(0),128,1.f);
+        tr.process(mono);
+        for(int n=0;n<128;++n) checkNear(mono.getSample(0,n),.01,1.e-7,"First sample and block at -40 dB");
+        dsp.trDeviceGainDb=0;
+        tr.setConfig(true,dsp);
+        std::fill_n(mono.getWritePointer(0),128,1.f);
+        tr.process(mono);
+        check(mono.getSample(0,0)>.01f && mono.getSample(0,127)<1.f,"Live gain no longer smoothed");
+    }
 }
 
 enum class XtcStop { clear, suppress, source, mode, bypass, stalePublication };
@@ -1373,7 +1777,8 @@ const Suite suite { "engine", {
     {"TR-comp-cut",[]{migratedSlope(-6,true);}},
     {"TR-comp-boost",[]{migratedSlope(3,true);}},
     {"TR-controls",migrationControls},
-    {"TR-first-level",firstTrLevel},
+    {"TR-first-level",[]{firstTrLevel(true);}},
+    {"TR-first-level-flat",[]{firstTrLevel(false);}},
     {"XTC-replacement",[]{xtcReplacement(XtcStop::clear);}},
     {"XTC-static-bypassed",[]{xtcReplacement(XtcStop::clear,true);}},
     {"XTC-boundaries",[]{for(auto stop:{XtcStop::suppress,XtcStop::source,XtcStop::mode,XtcStop::bypass,XtcStop::stalePublication}) xtcReplacement(stop);}},
@@ -1386,6 +1791,16 @@ const Suite suite { "engine", {
     {"unchosen-default-44k",[]{ unchosenDefault({44100.,48000.}); }},
     {"default-reopen-fails",failedDefaultReopen},
     {"chosen-device",chosenDevice},
+    {"fallback-rate",fallbackRate}, {"chosen-rate",chosenRate}, {"startup-channel-mask",startupChannelMask},
+    {"common-buffer-reentry",Access::commonBufferReentry},
+    {"reset-primary-shutdown",[]{Access::resetReentry(false,false);}},
+    {"restore-primary-shutdown",[]{Access::resetReentry(true,false);}},
+    {"reset-aux-shutdown",[]{Access::resetReentry(false,true);}},
+    {"primary-timing-mask",[]{primaryTimingMask(true);}}, {"primary-default-mask",[]{primaryTimingMask(false);}},
+    {"primary-timing-after-pick",primaryTimingAfterPick},
+    {"capture-during-install",Access::captureDuringInstall},
+    {"aux-timing-mask",[]{auxTimingMask(true);}}, {"aux-default-mask",[]{auxTimingMask(false);}},
+    {"default-channel-mask",defaultChannelMask},
     {"windows-start",windowsStart}, {"windows-start-refused",windowsStartRefused},
     {"return-to-default",returnToDefault}, {"return-to-wide-missing",returnToWideMissingDevice}, {"missing-topology",topologyOfMissingDevice}, {"aux-default-lost",auxDefaultLost},
     {"refused-pick",refusedPick}, {"buffer-message",bufferMessage}, {"rew-preamp-without-name",rewPreampWithoutName},
@@ -1396,6 +1811,11 @@ const Suite suite { "engine", {
     {"F2-input-matrix",[]{ fir(3); }}, {"F2-single",[]{ fir(4); }},
     {"F3-slope",slope}, {"F3-range",slopeRange},
     {"F7-remove",[]{ auxReopen(false,1); }}, {"F7-shutdown",[]{ auxReopen(true,2); }},
+    {"recovery-remove",[]{Access::recoveryReentry(false,false);}},
+    {"recovery-shutdown",[]{Access::recoveryReentry(true,false);}},
+    {"recovery-primary-shutdown",[]{Access::recoveryReentry(true,true);}},
+    {"recovery-sync-shutdown",Access::recoverySyncShutdown},
+    {"changed-ports",Access::changedPorts},
     {"F7-reopen",[]{ auxReopen(false); }}, {"F7-common",[]{ auxReopen(true); }},
     {"F7-unaffected-aux",Access::unaffectedSink},
     {"F10-aux-marker",[]{ Access::measurement(0,MeasurementSignalRoute::processorCorrectedOutput,true); }},

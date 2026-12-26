@@ -10,7 +10,16 @@
 
 #if JUCE_MAC
  #include <CoreFoundation/CFRunLoop.h>
+#elif JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
 #endif
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <utility>
@@ -161,12 +170,31 @@ struct Host
 // Runs the messages that were already waiting.
 void settle()
 {
-   #if JUCE_MAC
+   #if JUCE_MAC || JUCE_WINDOWS
     auto done = std::make_shared<bool> (false);
-    juce::MessageManager::callAsync ([done] { *done = true; });
+    check (juce::MessageManager::callAsync ([done] { *done = true; }), "could not post message-loop barrier");
     const auto end = juce::Time::getMillisecondCounterHiRes() + 60000;
     while (! *done && juce::Time::getMillisecondCounterHiRes() < end)
+    {
+       #if JUCE_MAC
         CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.005, false);
+       #else
+        MSG message {};
+        if (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (message.message == WM_QUIT)
+            {
+                PostQuitMessage ((int) message.wParam);
+                break;
+            }
+            TranslateMessage (&message);
+            DispatchMessageW (&message);
+        }
+        else
+            MsgWaitForMultipleObjects (0, nullptr, FALSE, 5, QS_ALLINPUT);
+       #endif
+    }
+    check (*done, "JUCE message-loop barrier did not run");
    #endif
 }
 
@@ -251,6 +279,33 @@ void package()
     check (loaded && loaded.eventSignals == q.eventSignals, "package reload: " + error.toStdString());
     check (dir.getChildFile ("reference-marker.wav").appendText ("changed"), "change marker");
     check (! loadLayoutSweepPackage (dir, error), "altered marker accepted");
+}
+
+void groupedCalibration()
+{
+    ScopedFolder folder;
+    const auto file = folder.path.getChildFile ("grouped.cal");
+    const auto parse = [&] (const juce::String& line)
+    {
+        check (file.replaceWithText (line + "\n20000 2.5 0\n"), "write calibration");
+        return loadMicrophoneCalibrationFile (file);
+    };
+    for (auto line : { "1 125  -2.0", "12 125.5\t-1", "123 099 +3", "1 000 0", "2 121 -0.2 -20",
+                       "+1 125 -2.0", "+123 099 +3", "-1 125 -2.0" })
+    {
+        const auto result = parse (line);
+        check (! result && result.error.contains (juce::String::fromUTF8 ("천 단위")), "grouped frequency accepted: " + std::string (line));
+    }
+    for (auto space : { 0x00a0, 0x202f })
+        check (! parse (juce::String ("1 125 -2.0").replaceSection (1, 1, juce::String::charToString ((juce::juce_wchar) space))),
+               "nonbreaking space split frequency");
+    for (auto line : { "1\t125\t-2.0", "+1\t125\t-2.0" })
+    {
+        const auto columns = parse (line);
+        check (columns && columns.profile->points.front().levelDb == 125, "unambiguous calibration columns rejected");
+    }
+    const auto normal = parse ("1125 -2.0 0");
+    check (normal && normal.profile->points.front().frequencyHz == 1125, "plain frequency rejected");
 }
 
 void visibleLevel (juce::Component& page, juce::Component& button)
@@ -373,8 +428,8 @@ struct MeasurementStereoWorkflowTestAccess
     {
         struct Case { const char* input; const char* output; bool oneClock; };
         for (const auto& c : { Case { "Microphone (Webcam)", "Speakers (USB Audio)", false },
-                               Case { "Microphone (USB Audio)", "Speakers (USB Audio)", true },
-                               Case { "Microphone", "Speakers", false }, Case { "Interface", "Interface", true } })
+                               Case { "Microphone (USB Audio)", "Speakers (USB Audio)", false },
+                               Case { "Microphone", "Speakers", false }, Case { "Interface", "Interface", false } })
         {
             Fixture f;
             f.manager.type = "Windows Audio";
@@ -391,11 +446,9 @@ struct MeasurementStereoWorkflowTestAccess
         { return MeasurementAudioEngine::inputSharesOutputClock (type, juce::String::fromUTF8 (input), juce::String::fromUTF8 (output)); };
         for (const auto* type : { "Windows Audio", "Windows Audio (Exclusive Mode)", "Windows Audio (Low Latency Mode)", "DirectSound" })
         {
-            check (shared (type, "마이크(USB Audio)", "스피커(USB Audio)"), "one interface, Korean Windows");
-            check (shared (type, "Line (Realtek(R) Audio)", "Speakers (Realtek(R) Audio)"), "nested name");
-            check (shared (type, "Mic (2- USB Audio)", "Speakers (2- USB Audio)"), "second identical unit");
-            check (shared (type, "Interface", "Interface") && shared (type, "", "Speakers (USB)"), "single device");
             for (const auto& pair : std::vector<std::array<const char*, 2>> {
+                    { "마이크(USB Audio)", "스피커(USB Audio)" }, { "Line (Realtek(R) Audio)", "Speakers (Realtek(R) Audio)" },
+                    { "Mic (2- USB Audio)", "Speakers (2- USB Audio)" }, { "Interface", "Interface" }, { "", "Speakers (USB)" },
                     { "Microphone", "Speakers" }, { "Mic (Webcam)", "Speakers (USB DAC)" }, { "Mic ()", "Speakers ()" },
                     { "Mic (  )", "Speakers (  )" }, { "Mic (USB Audio)", "Speakers" }, { "Mic (USB Audio)", "Speakers (2- USB Audio)" },
                     { "Mic (NVIDIA(R) Audio)", "Speakers (Realtek(R) Audio)" }, { "Mic (USB) rear", "Speakers (USB) rear" },
@@ -687,9 +740,10 @@ struct MeasurementStereoWorkflowTestAccess
                 expect (p, { -1, -1 }, "no device");
                 f.replug();
                 expect (p, c.chosen, "plugged in again");
-                check (p.applyMicCalibrationToggle.getToggleState() && ! p.microphoneCorrectionNeedsReload,
-                       "correction of these inputs is off after the device returned");
-                check (! p.statusLabel.getText().contains (juce::String::fromUTF8 ("역할이 바뀌었습니다")), "status still reports other inputs");
+                // The channel choices can be restored by name, but this mock
+                // has no endpoint ID to prove the microphone is the same one.
+                check (! p.applyMicCalibrationToggle.getToggleState() && p.microphoneCorrectionNeedsReload,
+                       "reconnected device inherited an unverified correction");
             }
         }
     }
@@ -803,6 +857,84 @@ struct MeasurementStereoWorkflowTestAccess
         expect (p, { 3, 2 }, "back from the omnidirectional mode");
         check (p.applyMicCalibrationToggle.getToggleState(), "mode change dropped the correction");
     }
+    static void calibrationProvenance()
+    {
+        enum class Change { channels, otherDevice, sameNameReplacement };
+        for (auto change : { Change::channels, Change::otherDevice, Change::sameNameReplacement })
+        {
+            Fixture f;
+            auto& p = f.page;
+            f.change ("Interface");
+            measure (f, { captured (0, 0), captured (1, 0) });
+            const auto raw = p.assembledResult.finalChannels;
+            const auto calibrate = [&] (float right)
+            {
+                std::array<std::vector<float>, 2> data { std::vector<float> (8192), std::vector<float> (8192) };
+                data[0][256] = 0.2f;
+                data[1][258] = right;
+                auto mic = MicCalibrationData::createFromChannels ("mic", 48000, std::move (data));
+                auto correction = deriveMicCalibrationCompensation (*mic);
+                check (correction.valid, "invalid calibration fixture");
+                p.useMicCalibration (std::move (mic), std::move (correction));
+            };
+            calibrate (0.18f);
+            const auto corrected = p.assembledResult.finalChannels;
+            check (corrected != raw, "matching device did not receive calibration");
+            if (change == Change::channels) choose (p, { 2, 3 });
+            else if (change == Change::otherDevice) f.change ("Other microphone");
+            else
+            {
+                // The OS can coalesce A disappearing and B appearing.
+                f.list (MockDevices::all());
+                check (f.openInput() == "Interface" && p.selectedBinauralInputChannels() == std::array { 0, 1 },
+                       "replacement fixture changed names or channels");
+                check (! p.applyMicCalibrationToggle.getToggleState() && p.microphoneCorrectionNeedsReload,
+                       "same-name replacement inherited A's correction");
+            }
+            const auto revision = p.resultSelectionRevision;
+            calibrate (0.24f);
+            check (p.assembledResult.finalChannels == corrected && p.resultSelectionRevision == revision,
+                   "unrelated calibration rebuilt old BRIRs");
+            p.setMicCalibrationToggle (false);
+            p.applyMicCalibrationToggleChanged();
+            check (p.assembledResult.finalChannels == corrected, "toggle stripped original calibration");
+            p.setMicCalibrationToggle (true);
+            p.applyMicCalibrationToggleChanged();
+            const auto exported = p.buildCorrectedPair (p.leftPass, p.rightPass, p.buildProcessingOptions(), p.passMicrophones);
+            check (exported.result.finalChannels == corrected, "export used another microphone's calibration");
+            if (change != Change::channels)
+            {
+                measure (f, { captured (1, 0) });
+                check (p.leftPass.finalResponses == exported.passes[0].finalResponses
+                       && p.rightPass.finalResponses != exported.passes[1].finalResponses, "retake lost per-pass corrections");
+                p.clearMicCalibration();
+                check (p.leftPass.finalResponses == exported.passes[0].finalResponses
+                       && p.rightPass.finalResponses[1] == raw[3], "clearing B changed A");
+            }
+        }
+    }
+    static void staleCalibration()
+    {
+        for (bool sameName : { false, true })
+        {
+            Fixture f;
+            auto& p = f.page;
+            f.change ("Interface");
+            correctionOn (p);
+            const auto before = p.loadedMicCalibration;
+            juce::String error;
+            check (p.acquireMeasurementWorkflow (error), "calibration lease");
+            p.activeWorkflow = Page::CaptureWorkflow::micCalibration;
+            const auto generation = p.measurementCallbackGeneration;
+            if (sameName)
+                // Complete analysis before the manager's queued settings callback.
+                dynamic_cast<MockDevices&> (*f.manager.getAvailableDeviceTypes()[0]).change (MockDevices::all());
+            else
+                f.change ("Other microphone");
+            p.handleMeasurementAnalysisFinished ({ 0, { 0, 1 }, captured (0, 0) }, Page::CaptureWorkflow::micCalibration, generation);
+            check (p.loadedMicCalibration == before && ! p.measurementWorkflowLeaseHeld, "calibration rebound during analysis");
+        }
+    }
     static void correctionInputs()
     {
         for (bool on : { true, false })
@@ -879,7 +1011,11 @@ struct MeasurementStereoWorkflowTestAccess
 struct MeasurementOmniWorkflowTestAccess
 {
     using Page = OmnidirectionalMeasurementComponent;
-    struct Fixture : Host { Page page { *store, engine }; };
+    struct Fixture : Host
+    {
+        Page page { *store, engine };
+        Fixture() { page.outputRoutingReady = [] { return true; }; }
+    };
     static Page::CaptureAnalysisResult measurement (Page& p)
     {
         p.pendingMeasurementPositionId = p.roomCorrectionWorkspace->measurementPositionId();
@@ -962,6 +1098,7 @@ struct MeasurementOmniWorkflowTestAccess
     {
         MeasurementComponent host { *store, engine, MeasurementComponent::PageMode::omnidirectionalOnly };
         Page& page = *host.getOmnidirectionalMeasurementComponent();
+        Hosted() { page.outputRoutingReady = [] { return true; }; }
         void expect (int input, const std::string& when)
         {
             check (page.getSelectedDiagnosticInputChannel() == input, when + ": input "
@@ -1169,6 +1306,25 @@ struct MeasurementOmniWorkflowTestAccess
         f.page.installMicrophoneCalibrationLoad (0, broken);
         check (f.page.microphoneCalibrationStatusLabel.getText().contains (juce::String::fromUTF8 ("기존 보정은 그대로")), "kept curve not reported");
     }
+    static void unconfirmedPorts()
+    {
+        Hosted f;
+        auto& p = f.page;
+        f.change ("Interface");
+        const auto port = juce::String::fromUTF8 ("출력 포트");
+        for (bool missing : { true, false })
+        {
+            p.outputRoutingReady = {};
+            if (! missing) p.outputRoutingReady = [] { return false; };
+            p.beginCapture();
+            check (! f.engine.isMeasurementSessionBusy() && ! p.captureActive && p.workflowProblem.contains (port),
+                   "unconfirmed room capture was not blocked");
+            p.workflowProblem.clear();
+            p.beginLevelCheck();
+            check (! f.engine.isMeasurementSessionBusy() && ! p.levelCheckActive && p.workflowProblem.contains (port),
+                   "unconfirmed room level check was not blocked");
+        }
+    }
     static void refusal()
     {
         Fixture f;
@@ -1252,6 +1408,59 @@ struct LayoutSweepMeasurementTestAccess
         p.resultStatus.setText ("waiting", juce::dontSendNotification);
         p.invalidateSequence();
         check (p.resultStatus.getText() != "waiting", "discarded left still shown as pending");
+    }
+    static void silentEar()
+    {
+        LayoutSweepSettings settings;
+        settings.durationSeconds = 0.15;
+        settings.responseSamples = 1024;
+        settings.responsePreSamples = 128;
+        const auto sequence = std::make_shared<Page::Sequence> (prepareLayoutSweepSequence (
+            spatial::makeLayout (spatial::LayoutKind::stereo), { { "FL", 0, 0 }, { "FR", 1, 0 } }, settings));
+        check ((bool) *sequence, "silent-ear sequence");
+        LayoutSweepRecoveryOptions options;
+        options.knownClock = LayoutSweepClockMap {};
+        const std::vector<float> silence ((size_t) sequence->totalSamples);
+        std::vector<std::vector<float>> recording (2, silence);
+        for (const auto& event : sequence->events)
+        {
+            const auto& signal = layoutSweepEventSignal (*sequence, event);
+            for (auto& channel : recording)
+                std::copy (signal.begin(), signal.end(), channel.begin() + event.startSample);
+        }
+        check ((bool) recoverLayoutSweepRecording (*sequence, recording, options), "valid stereo rejected");
+        for (auto ear : { 0u, 1u })
+        {
+            auto broken = recording;
+            broken[ear] = silence;
+            const auto result = recoverLayoutSweepRecording (*sequence, broken, options);
+            check (! result && result.responses.empty() && result.error.contains ("Silent"), "silent input accepted");
+        }
+        // A headphone coupler need not hear the opposite earpiece.
+        for (const auto& event : sequence->events)
+            if (event.kind == LayoutSweepEventKind::target)
+                std::fill_n (recording[(size_t) (1 - event.targetIndex)].begin() + event.startSample,
+                             layoutSweepEventSignal (*sequence, event).size(), 0.0f);
+        check (! recoverLayoutSweepRecording (*sequence, recording, options), "silent target hidden by another sweep");
+        options.headphoneDiagonalOnly = true;
+        auto good = std::make_shared<Page::Recovery> (recoverLayoutSweepRecording (*sequence, recording, options));
+        Host f;
+        f.engine.setProcessorOutputChannelCount (2);
+        Page p (f.engine, {}, true);
+        check (p.acceptHeadphoneResult (sequence, good), "isolated headphone pair refused");
+        for (auto ear : { 0u, 1u })
+        {
+            auto broken = std::make_shared<Page::Recovery> (*good);
+            broken->responses[ear].ears[ear].assign ((size_t) settings.responseSamples, 0.0f);
+            check (! p.acceptHeadphoneResult (sequence, broken)
+                   && p.headphonePair[0].recovery == good && p.headphonePair[1].recovery == good,
+                   "silent ear replaced a completed headphone pair");
+        }
+        p.headphoneCaptureMode = 2;
+        check (p.acceptHeadphoneResult (sequence, good), "left coupler stage");
+        p.headphoneCaptureMode = 3;
+        check (! p.acceptHeadphoneResult (sequence, good) && p.pendingHeadphoneLeft.recovery == good
+               && p.headphonePair[1].recovery == good, "silent right coupler replaced a staged or completed result");
     }
     static void duplicate()
     {
@@ -1455,14 +1664,20 @@ struct LayoutSweepMeasurementTestAccess
     }
     static void platform()
     {
-       #if JUCE_MAC
         Host f;
         Page p (f.engine, {});
         p.setSize (850, 900);
         p.receiverTools.setToggleState (true, juce::dontSendNotification);
         p.layoutContent();
-        check (! p.choosePlayer.isVisible() && p.importWav.isVisible() && p.recordExternal.isVisible(),
-               "Windows player offered or external import lost");
+        check (p.importWav.isVisible() && p.recordExternal.isVisible(), "external import lost");
+       #if JUCE_WINDOWS
+        check (p.choosePlayer.isVisible() && p.chooseMedia.isVisible() && p.playAndRecord.isVisible()
+               && p.atmosDevice.isVisible() && ! p.choosePlayer.getBounds().isEmpty(), "Windows player controls unavailable");
+        p.receiverTools.setToggleState (false, juce::dontSendNotification);
+        p.layoutContent();
+        check (! p.choosePlayer.isVisible() && ! p.playAndRecord.isVisible(), "Windows player controls stayed expanded");
+       #else
+        check (! p.choosePlayer.isVisible(), "Windows player offered");
         check (p.atmosNote.isVisible() && p.atmosNote.getText().contains ("Windows")
                && p.guideStatus.getText().contains (juce::String::fromUTF8 ("음성 안내는 Windows에서만")), "no reason for hidden controls");
         const auto gap = p.resultTitle.getY() - p.atmosNote.getBottom();
@@ -1512,11 +1727,14 @@ using Stereo = MeasurementStereoWorkflowTestAccess;
 using Omni = MeasurementOmniWorkflowTestAccess;
 using Layout = LayoutSweepMeasurementTestAccess;
 const Suite suite { "measureui", {
+    { "grouped-calibration", groupedCalibration },
     { "package", package }, { "timing", Stereo::timing }, { "reject", Stereo::reject }, { "retry", Stereo::retry },
     { "correction", Stereo::correction }, { "device", Stereo::device }, { "guide", Stereo::guide },
     { "binaural-level", Stereo::notice }, { "target", Omni::target }, { "stored", Omni::stored },
+    { "unconfirmed-ports", Omni::unconfirmedPorts },
     { "refusal", Omni::refusal }, { "stale", Omni::stale }, { "empty-curve", Omni::emptyCurve },
     { "toggle", Omni::toggle }, { "omni-level", Omni::notice }, { "pending-ear", Layout::left },
+    { "silent-ear", Layout::silentEar },
     { "headphone-ports", Layout::duplicate }, { "player", Layout::player }, { "layout-level", Layout::notice },
     { "platform", Layout::platform }, { "bundle", Stereo::bundle }, { "xtc", Stereo::xtc },
     { "scroll", Omni::scroll }, { "epoch", Layout::epoch }, { "input", Layout::input },
@@ -1526,6 +1744,7 @@ const Suite suite { "measureui", {
     { "layout-report", Layout::report }, { "retake", Stereo::retake }, { "retake-xtc", Stereo::retakeXtc },
     { "windows-pair", Stereo::windowsPair }, { "one-clock", Stereo::oneClock }, { "reconnect", Stereo::reconnect },
     { "unplug", Stereo::unplug }, { "ear-devices", Stereo::devices }, { "ear-missing", Stereo::fewer },
+    { "calibration-provenance", Stereo::calibrationProvenance }, { "stale-calibration", Stereo::staleCalibration },
     { "correction-inputs", Stereo::correctionInputs }, { "mode-switch", Stereo::modeSwitch }, { "omni-reconnect", Omni::reconnect }, { "omni-unplug", Omni::unplug },
     { "omni-devices", Omni::devices }, { "omni-missing", Omni::fewer }, { "omni-other-input", Omni::otherInput },
     { "layout-unplug", Layout::unplug }, { "layout-devices", Layout::devices }, { "layout-missing", Layout::fewer },

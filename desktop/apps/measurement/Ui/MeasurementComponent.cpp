@@ -843,7 +843,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
             },
             [this] { return deviceConfigurationLocked || isMeasurementWorkActive(); });
         correctionInputs = selectedBinauralInputChannels();
-        correctionInputDevice = measurement_ui::measurementInputDevice (audioEngine);
+        correctionInputDevice = binauralInputDevice();
     }
     if (! processorIntegrated && ! ux_lab::isReviewMode())
     {
@@ -1236,7 +1236,11 @@ MeasurementComponent::~MeasurementComponent()
     saveMeasurementPreferences();
     if (ownedAudioEngine != nullptr)
         appStateStore.saveAudioDeviceStateXml (audioEngine.serialiseDeviceState());
-    audioEngine.getDeviceManager().removeChangeListener (this);
+    auto& manager = audioEngine.getDeviceManager();
+    if (manager.getCurrentDeviceTypeObject() != nullptr)
+        for (auto* type : manager.getAvailableDeviceTypes())
+            type->removeListener (this);
+    manager.removeChangeListener (this);
 }
 
 int MeasurementComponent::getPreferredContentHeight (int width) const
@@ -1828,7 +1832,7 @@ void MeasurementComponent::handleBinauralInputSelectionChanged()
     if (audioEngine.measurementInputMask().isZero() || isOmnidirectionalMode())
         return;
     const auto pair = selectedBinauralInputChannels();
-    const auto device = measurement_ui::measurementInputDevice (audioEngine);
+    const auto device = binauralInputDevice();
     if (! isMeasurementWorkActive())
         audioEngine.setLiveMonitorInputChannels (pair);
     if (loadedMicCalibration == nullptr || correctionInputs[0] < 0 || correctionInputs[1] < 0)
@@ -2170,6 +2174,7 @@ bool MeasurementComponent::acquireMeasurementWorkflow (juce::String& error)
     measurementWorkflowLeaseHeld = true;
     measurementWorkflowDeviceLifecycleGeneration =
         audioEngine.getAudioDeviceLifecycleGeneration();
+    measurementWorkflowInputDevice = binauralInputDevice();
     error.clear();
     return true;
 }
@@ -2284,6 +2289,10 @@ void MeasurementComponent::startNextMeasurementPass()
 
     const auto committedLeftChanged = stagedMeasurementPasses.isRequired (0);
     const auto committedRightChanged = stagedMeasurementPasses.isRequired (1);
+    auto microphones = passMicrophones;
+    for (int side = 0; side < 2; ++side)
+        if (const auto* pass = stagedMeasurementPasses.getStaged (side))
+            microphones[(size_t) side] = capturedMicrophone (*pass);
     // A good pair is replaced only by another usable pair. A first result stays available for inspection.
     if (stagedMeasurementPasses.isComplete() && assembledResult.ready
         && latestSanityReport.severity != BrirSanitySeverity::failure)
@@ -2291,7 +2300,7 @@ void MeasurementComponent::startNextMeasurementPass()
         const auto* left = stagedMeasurementPasses.getStaged (0);
         const auto* right = stagedMeasurementPasses.getStaged (1);
         const auto candidate = buildCorrectedPair (left != nullptr ? *left : leftPass,
-                                                   right != nullptr ? *right : rightPass, buildProcessingOptions());
+                                                   right != nullptr ? *right : rightPass, buildProcessingOptions(), microphones);
         if (! candidate.usable())
         {
             runningAction = MeasurementActionType::none;
@@ -2331,6 +2340,7 @@ void MeasurementComponent::startNextMeasurementPass()
     measureSequenceActive = false;
     pendingMeasurementSources.clear();
     pendingMeasurementSourceIndex = 0;
+    passMicrophones = std::move (microphones);
     commitStagedMeasurementRuntimeSnapshots (committedLeftChanged, committedRightChanged);
     rebuildProcessedMeasurement();
     runningAction = MeasurementActionType::none;
@@ -2680,7 +2690,8 @@ void MeasurementComponent::finishHeadTrackedPositionCapture()
         // Bundle assets follow the ordinary BRIR export: cropped and corrected, no display window.
         auto rawOptions = buildProcessingOptions();
         rawOptions.fdwEnabled = false;
-        pair = buildCorrectedPair (*stagedLeft, *stagedRight, rawOptions);
+        pair = buildCorrectedPair (*stagedLeft, *stagedRight, rawOptions,
+                                   { capturedMicrophone (*stagedLeft), capturedMicrophone (*stagedRight) });
     }
     if (! pair.usable())
     {
@@ -2775,6 +2786,7 @@ void MeasurementComponent::finishHeadTrackedPositionCapture()
                 completedBundleIssue = describeHeadTrackedTarget (headTrackedTargets[anchor]) + ": " + headTrackedAnchorIssues[anchor];
         leftPass = std::move (centerPasses[0]);
         rightPass = std::move (centerPasses[1]);
+        passMicrophones = { capturedMicrophone (leftPass), capturedMicrophone (rightPass) };
         commitStagedMeasurementRuntimeSnapshots (true, true);
         rebuildProcessedMeasurement();
         headTrackedCaptureStage = HeadTrackedCaptureStage::complete;
@@ -3038,6 +3050,15 @@ void MeasurementComponent::handleMeasurementAnalysisFinished (
         || workflow != activeWorkflow)
         return;
 
+    if (measurementWorkflowLeaseHeld
+        && (measurementWorkflowDeviceLifecycleGeneration != audioEngine.getAudioDeviceLifecycleGeneration()
+            || measurementWorkflowInputDevice != binauralInputDevice()
+            || analysed.inputChannels != selectedBinauralInputChannels()))
+    {
+        stopActiveAction();
+        updateStatus (juce::String::fromUTF8 ("분석 중 마이크 입력이 바뀌어 이전 측정과 보정을 유지했습니다."));
+        return;
+    }
     audioEngine.endMeasurementPostProcessing (this);
     measurementAnalysisInFlight = false;
     auto processed = std::move (analysed.pass);
@@ -3141,12 +3162,12 @@ BrirSanityReport MeasurementComponent::analyseMeasuredPair (const BrirMeasuremen
 MeasurementComponent::CorrectedPair MeasurementComponent::buildCorrectedPair (
     const BrirMeasurementProcessor::MeasurementPassResult& left,
     const BrirMeasurementProcessor::MeasurementPassResult& right,
-    const BrirMeasurementProcessor::ProcessingOptions& options)
+    const BrirMeasurementProcessor::ProcessingOptions& options, const PassMicrophones& microphones)
 {
     CorrectedPair pair;
     pair.passes = BrirMeasurementProcessor::rebuildBinauralPair (left, right, options);
-    for (auto& pass : pair.passes)
-        applyLoadedMicCalibrationToPass (pass);
+    for (size_t side = 0; side < pair.passes.size(); ++side)
+        applyMicCalibrationToPass (pair.passes[side], microphones[side].correction);
     pair.result = BrirMeasurementProcessor::assembleMeasurement (&pair.passes[0], &pair.passes[1]);
     pair.sanity = analyseMeasuredPair (pair.result);
     return pair;
@@ -3158,21 +3179,27 @@ void MeasurementComponent::rebuildProcessedMeasurement()
     if (leftPass.available && rightPass.available)
     {
         // A one-sided retake can move the shared time origin, so both sides are rebuilt.
-        auto pair = buildCorrectedPair (leftPass, rightPass, buildProcessingOptions());
+        auto pair = buildCorrectedPair (leftPass, rightPass, buildProcessingOptions(), passMicrophones);
         leftPass = std::move (pair.passes[0]);
         rightPass = std::move (pair.passes[1]);
         assembledResult = std::move (pair.result);
     }
     else
     {
-        for (auto* pass : { &leftPass, &rightPass })
-            if (pass->available)
-            {
-                *pass = BrirMeasurementProcessor::rebuildPassFinalStage (*pass, buildProcessingOptions());
-                applyLoadedMicCalibrationToPass (*pass);
-            }
+        const auto side = leftPass.available ? 0u : 1u;
+        auto& pass = side == 0 ? leftPass : rightPass;
+        if (pass.available)
+        {
+            pass = BrirMeasurementProcessor::rebuildPassFinalStage (pass, buildProcessingOptions());
+            applyMicCalibrationToPass (pass, passMicrophones[side].correction);
+        }
         assembledResult = {};
     }
+    publishProcessedMeasurement();
+}
+
+void MeasurementComponent::publishProcessedMeasurement()
+{
     rebuildBinauralResultSet();
     if (assembledResult.ready)
     {
@@ -3491,24 +3518,78 @@ bool MeasurementComponent::startSelectedMeasurementExport (
     return true;
 }
 
-void MeasurementComponent::applyLoadedMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass)
+void MeasurementComponent::audioDeviceListChanged()
 {
-    if (! pass.available || loadedMicCalibration == nullptr || ! applyMicCalibrationToggle.getToggleState())
-        return;
+    // JUCE's manager coalesces changes, including an unplug and replug with
+    // identical names. Invalidate the old session before any delayed result.
+    ++inputDeviceListGeneration;
+}
 
-    if (! loadedMicCalibrationCompensation.valid)
+juce::String MeasurementComponent::binauralInputDevice()
+{
+    if (audioEngine.measurementInputMask().isZero()) return {};
+    const auto endpoint = audioEngine.measurementMicrophoneId();
+    if (endpoint.isNotEmpty()) return "endpoint|" + endpoint;
+    // Subscribe only once JUCE has selected a backend. Enumerating all types
+    // during construction would also scan hardware on disconnected pages.
+    auto& manager = audioEngine.getDeviceManager();
+    if (auto* type = manager.getCurrentDeviceTypeObject())
+        type->addListener (this); // JUCE ignores duplicate registrations.
+    // Without an endpoint ID a name is only meaningful within one device list.
+    // Reopening the same setup without a hardware change preserves this ID.
+    return manager.getCurrentAudioDeviceType() + "|" + audioEngine.measurementMicrophoneName()
+         + "|session:" + juce::String (inputDeviceListGeneration.load());
+}
+
+bool MeasurementComponent::matchesCorrection (const juce::String& device,
+    const BrirMeasurementProcessor::MeasurementPassResult& pass) const
+{
+    return pass.available && device.isNotEmpty() && device == correctionInputDevice
+        && pass.captureInputChannels == correctionInputs;
+}
+
+MeasurementComponent::PassMicrophone MeasurementComponent::capturedMicrophone (
+    const BrirMeasurementProcessor::MeasurementPassResult& pass) const
+{
+    PassMicrophone mic { measurementWorkflowInputDevice, {} };
+    if (matchesCorrection (mic.device, pass) && applyMicCalibrationToggle.getToggleState())
+        mic.correction = loadedMicCalibrationCompensation;
+    return mic;
+}
+
+void MeasurementComponent::updateMatchingPassCorrections()
+{
+    bool changed = false;
+    for (size_t side = 0; side < passMicrophones.size(); ++side)
     {
-        appendLog ("Binaural L/R correction was loaded but compensation is not valid. Capture uses uncorrected responses.");
-        return;
+        auto& mic = passMicrophones[side];
+        auto& pass = side == 0 ? leftPass : rightPass;
+        if (! matchesCorrection (mic.device, pass)) continue;
+        mic.correction = applyMicCalibrationToggle.getToggleState() ? loadedMicCalibrationCompensation
+                                                                   : MicCalibrationCompensation {};
+        // A calibration change cannot move the shared speaker time origin.
+        // Retain the previous delay and leave the other microphone untouched.
+        pass = BrirMeasurementProcessor::rebuildPassFinalStage (pass, buildProcessingOptions());
+        applyMicCalibrationToPass (pass, mic.correction);
+        changed = true;
     }
+    if (! changed) return;
+    assembledResult = BrirMeasurementProcessor::assembleMeasurement (&leftPass, &rightPass);
+    publishProcessedMeasurement();
+}
 
-    if (std::abs (loadedMicCalibration->getSampleRate() - pass.sampleRate) > 1.0)
+void MeasurementComponent::applyMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass,
+                                                       const MicCalibrationCompensation& correction)
+{
+    if (! pass.available || ! correction.valid) return;
+
+    if (std::abs (correction.sampleRate - pass.sampleRate) > 1.0)
     {
         appendLog ("Binaural L/R correction sample rate mismatch. Capture uses uncorrected responses for this pass.");
         return;
     }
 
-    if (! applyMicCalibrationCompensation (pass.finalResponses, loadedMicCalibrationCompensation))
+    if (! applyMicCalibrationCompensation (pass.finalResponses, correction))
     {
         appendLog ("Binaural L/R correction application failed validation. Capture uses uncorrected responses for this pass.");
         return;
@@ -3520,7 +3601,7 @@ void MeasurementComponent::applyLoadedMicCalibrationToPass (BrirMeasurementProce
         pass.finalDiagnostics[(size_t) channel].peakAbs = peakAbsOf (pass.finalResponses[(size_t) channel]);
         pass.finalDiagnostics[(size_t) channel].rmsLinear = rmsOf (pass.finalResponses[(size_t) channel]);
         pass.anyFinalNearZero = pass.anyFinalNearZero || pass.finalDiagnostics[(size_t) channel].isNearZero();
-        pass.finalWindowCenterSamples[(size_t) channel] += loadedMicCalibrationCompensation.sampleShift[(size_t) channel];
+        pass.finalWindowCenterSamples[(size_t) channel] += correction.sampleShift[(size_t) channel];
     }
 }
 
@@ -3582,7 +3663,7 @@ void MeasurementComponent::updateMicCalibrationStatus()
             status = ! loadedMicCalibrationCompensation.valid
                 ? juce::String::fromUTF8 ("불러온 보정을 사용할 수 없습니다. 불러오기에서 교체하거나 지우세요.")
                 : applyMicCalibrationToggle.getToggleState()
-                    ? juce::String::fromUTF8 ("불러온 보정을 측정 결과에 적용합니다.")
+                    ? juce::String::fromUTF8 ("같은 마이크와 L/R 입력으로 측정한 결과에만 보정을 적용합니다.")
                     : juce::String::fromUTF8 ("불러온 보정이 꺼져 있습니다. 보정 사용을 켜면 적용됩니다.");
         }
         else if (micCalibrationPass.available)
@@ -4353,7 +4434,7 @@ void MeasurementComponent::exportMeasurement()
     auto rawOptions = buildProcessingOptions();
     rawOptions.fdwEnabled = false;
 
-    const auto exportPair = buildCorrectedPair (leftPass, rightPass, rawOptions);
+    const auto exportPair = buildCorrectedPair (leftPass, rightPass, rawOptions, passMicrophones);
     const auto& exportResult = exportPair.result;
 
     if (! exportResult.ready)
@@ -4442,10 +4523,7 @@ void MeasurementComponent::exportMeasurement()
                                       }
                                       else
                                           safeThis->finishExport (true, juce::String::fromUTF8 ("검토용 BRIR을 저장했습니다. XTC로 자동 전달하지 않았습니다.\n") + handoffIssue, file.getParentDirectory());
-                                      safeThis->appendLog ("Export completed. Wrote raw cropped BRIR without capture-side FDW"
-                                                 + juce::String (safeThis->loadedMicCalibration != nullptr && safeThis->applyMicCalibrationToggle.getToggleState()
-                                                                     ? ", with loaded binaural L/R correction applied."
-                                                                     : "."));
+                                      safeThis->appendLog ("Export completed. Wrote raw cropped BRIR without capture-side FDW.");
                                       if (! mirrorToProcessorCache)
                                           safeThis->appendLog ("Shared BRIR cache handoff skipped because export preflight did not return a clean sanity result.");
                                       else if (cacheMirrored)
@@ -4823,14 +4901,12 @@ void MeasurementComponent::useMicCalibration (std::shared_ptr<MicCalibrationData
     loadedMicCalibration = std::move (data);
     loadedMicCalibrationCompensation = std::move (compensation);
     microphoneCorrectionNeedsReload = false;
-    if (! audioEngine.measurementInputMask().isZero())
-    {
-        correctionInputs = selectedBinauralInputChannels();
-        correctionInputDevice = measurement_ui::measurementInputDevice (audioEngine);
-    }
+    correctionInputs = selectedBinauralInputChannels();
+    correctionInputDevice = binauralInputDevice();
+    heldCorrectionState.reset();
     setMicCalibrationToggle (true);
     appendLog (describeMicCalibrationCompensation (loadedMicCalibrationCompensation));
-    rebuildProcessedMeasurement();
+    updateMatchingPassCorrections();
     updateSummary();
     updatePreview();
 }
@@ -4839,7 +4915,8 @@ MeasurementComponent::AppliedCorrection MeasurementComponent::currentCorrection(
 {
     if (! applyMicCalibrationToggle.getToggleState() || ! loadedMicCalibrationCompensation.valid)
         return {};
-    return { loadedMicCalibrationCompensation.gainLinear, loadedMicCalibrationCompensation.sampleShift };
+    return { loadedMicCalibrationCompensation.gainLinear, loadedMicCalibrationCompensation.sampleShift,
+             correctionInputDevice, correctionInputs };
 }
 
 void MeasurementComponent::refreshMicCalibrationApplyToggle()
@@ -4861,7 +4938,7 @@ void MeasurementComponent::applyMicCalibrationToggleChanged()
         return;
     }
 
-    rebuildProcessedMeasurement();
+    updateMatchingPassCorrections();
     updateSummary();
     updatePreview();
     updateStatus (applyMicCalibrationToggle.getToggleState()
@@ -4925,6 +5002,13 @@ void MeasurementComponent::loadMicCalibration()
         return;
     }
 
+    const auto inputDevice = binauralInputDevice();
+    const auto inputChannels = selectedBinauralInputChannels();
+    if (inputDevice.isEmpty() || inputChannels[0] < 0 || inputChannels[1] < 0)
+    {
+        updateStatus (juce::String::fromUTF8 ("양 귀 마이크 입력을 먼저 선택한 뒤 L/R 보정을 불러오세요."));
+        return;
+    }
     const auto initialDirectory = appStateStore.getSharedMicCalibrationDirectory();
     const auto loadGeneration = measurementCallbackGeneration;
     const auto loadSessionGeneration = audioEngine.getMeasurementSessionGeneration();
@@ -4932,7 +5016,7 @@ void MeasurementComponent::loadMicCalibration()
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode
                               | juce::FileBrowserComponent::canSelectFiles,
                               [safeThis = juce::Component::SafePointer<MeasurementComponent> (this),
-                               loadGeneration,
+                               inputDevice, inputChannels, loadGeneration,
                                loadSessionGeneration] (const juce::FileChooser& chooser)
                               {
                                   if (safeThis == nullptr)
@@ -4943,10 +5027,12 @@ void MeasurementComponent::loadMicCalibration()
 
                                   if (safeThis->deviceConfigurationLocked
                                       || safeThis->isMeasurementWorkActive()
+                                      || safeThis->binauralInputDevice() != inputDevice
+                                      || safeThis->selectedBinauralInputChannels() != inputChannels
                                       || safeThis->measurementCallbackGeneration != loadGeneration
                                       || safeThis->audioEngine.getMeasurementSessionGeneration() != loadSessionGeneration)
                                   {
-                                      safeThis->updateStatus (juce::String::fromUTF8 ("측정이 진행 중이거나 결과가 갱신되어 양 귀 마이크 L/R 보정을 불러오지 않았습니다."));
+                                      safeThis->updateStatus (juce::String::fromUTF8 ("측정 상태나 마이크 입력이 바뀌어 양 귀 마이크 L/R 보정을 불러오지 않았습니다."));
                                       safeThis->appendLog ("Binaural L/R correction file selection ignored after measurement state changed.");
                                       return;
                                   }
@@ -4988,7 +5074,7 @@ void MeasurementComponent::clearMicCalibration()
     microphoneCorrectionNeedsReload = false;
     refreshMicCalibrationApplyToggle();
     micCalibrationPass = {};
-    rebuildProcessedMeasurement();
+    updateMatchingPassCorrections();
     updateSummary();
     updatePreview();
     updateStatus (juce::String::fromUTF8 ("양 귀 마이크 L/R 보정을 지웠습니다."));

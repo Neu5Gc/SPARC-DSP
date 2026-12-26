@@ -63,6 +63,9 @@ inline bool deserialisePlaybackOutputs(const juce::var& value,PlaybackOutputStat
             if(!row.isArray())return false;auto& ports=state.ports.emplace_back();
             for(const auto& port:*row.getArray()){if(!port.isString())return false;ports.add(port.toString());}
         }
+        // Only a missing property denotes a legacy document. An explicitly
+        // empty mapping cannot confirm the bank's declared device order.
+        if(state.ports.empty())state.ports.resize(state.layout.outputChannels.size());
     }
     for(int i=0;i<2;++i)
     {

@@ -24,6 +24,7 @@
 #include "AsioAttributionComponent.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -124,6 +125,7 @@ private:
 class MeasurementComponent : public juce::Component,
                              private juce::Timer,
                              private juce::ChangeListener,
+                             private juce::AudioIODeviceType::Listener,
                              private juce::AsyncUpdater
 {
 public:
@@ -210,7 +212,20 @@ private:
         BrirMeasurementProcessor::MeasurementPassResult pass;
     };
 
-    // Both speakers on one time base with the current microphone correction applied once.
+    // captureInputChannels is part of each pass. Keep its device and effective
+    // correction too, so a later calibration or one-sided retake cannot rebind it.
+    struct PassMicrophone
+    {
+        juce::String device;
+        MicCalibrationCompensation correction;
+    };
+    using PassMicrophones = std::array<PassMicrophone, 2>;
+    juce::String binauralInputDevice();
+    bool matchesCorrection (const juce::String& device, const BrirMeasurementProcessor::MeasurementPassResult&) const;
+    PassMicrophone capturedMicrophone (const BrirMeasurementProcessor::MeasurementPassResult&) const;
+    void updateMatchingPassCorrections();
+
+    // Both speakers on one time base with their own microphone corrections applied once.
     struct CorrectedPair
     {
         std::array<BrirMeasurementProcessor::MeasurementPassResult, 2> passes;
@@ -224,12 +239,14 @@ private:
     {
         std::array<float, 2> gain { 1.0f, 1.0f };
         std::array<int, 2> shift { 0, 0 };
+        juce::String device;
+        std::array<int, 2> channels { -1, -1 };
         bool operator== (const AppliedCorrection&) const = default;
     };
 
     CorrectedPair buildCorrectedPair (const BrirMeasurementProcessor::MeasurementPassResult& left,
                                       const BrirMeasurementProcessor::MeasurementPassResult& right,
-                                      const BrirMeasurementProcessor::ProcessingOptions&);
+                                      const BrirMeasurementProcessor::ProcessingOptions&, const PassMicrophones&);
     BrirSanityReport analyseMeasuredPair (const BrirMeasurementProcessor::MeasurementProcessingResult&) const;
     AppliedCorrection currentCorrection() const;
     void useMicCalibration (std::shared_ptr<MicCalibrationData>, MicCalibrationCompensation);
@@ -250,6 +267,7 @@ private:
                                             CaptureWorkflow,
                                             int callbackGeneration);
     void rebuildProcessedMeasurement();
+    void publishProcessedMeasurement();
     void rebuildBinauralResultSet();
     void updateHeadTrackedCapture();
     void updateHeadTrackedCaptureGuide();
@@ -268,7 +286,7 @@ private:
     void openImpulseWindowSettings();
     void showPathSelectionMenu (bool exportSelection, juce::Component& target);
     void updateResultSelectionControls();
-    void applyLoadedMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass);
+    void applyMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass, const MicCalibrationCompensation&);
     void updateSummary();
     void updateMicCalibrationStatus();
     void refreshPreviewInformationText();
@@ -311,6 +329,7 @@ private:
     std::array<int, 2> selectedBinauralInputChannels() const;
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
+    void audioDeviceListChanged() override;
     void handleAsyncUpdate() override;
     void refreshActivatedPage();
 
@@ -330,6 +349,9 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser;
     BrirMeasurementProcessor::MeasurementPassResult leftPass;
     BrirMeasurementProcessor::MeasurementPassResult rightPass;
+    PassMicrophones passMicrophones;
+    std::atomic<juce::uint64> inputDeviceListGeneration { 0 };
+    juce::String measurementWorkflowInputDevice;
     measurements::BinauralPassTransaction stagedMeasurementPasses;
     BrirMeasurementProcessor::MeasurementPassResult micCalibrationPass;
     BrirMeasurementProcessor::PreparedSweep activePreparedSweep;

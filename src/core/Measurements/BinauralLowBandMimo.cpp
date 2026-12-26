@@ -239,7 +239,7 @@ Vec solve(const Matrix& a, const Vec& r, int taps, const Settings& s, BinauralMi
 
 struct Source {
     std::array<int, 2> onset{}, end{};
-    std::array<bool, 2> converged{};
+    std::array<bool, 2> converged{}, horizonLimited{};
     std::array<Vec, 2> filtered, column;
 };
 struct Train {
@@ -247,6 +247,12 @@ struct Train {
     Vec x;
 };
 using Trains = std::vector<std::vector<Train>>;
+
+// Allow for roundoff in converting milliseconds to samples and adding the
+// direct arrival. Keep the tolerance relative to the endpoint in samples.
+double sampleRoundoff(double end) {
+    return 4*std::numeric_limits<double>::epsilon()*end;
+}
 
 Source prepare(const BinauralMimoChannel& c, double rate, const Settings& s) {
     Source src;
@@ -257,10 +263,15 @@ Source prepare(const BinauralMimoChannel& c, double rate, const Settings& s) {
         src.onset[e] = int(std::find_if(v.begin(), v.end(), [](float x){ return x != 0; })-v.begin());
         auto estimate = estimateLundebyCrossover(v, rate, s.lowHz, s.highHz);
         const double horizon = c.directSamples[e]+rate*s.analysisHorizonMs/1000;
-        double end = std::min(horizon, estimate.observedSupportSeconds*rate);
+        // Restore the integer sample count before comparing the fractional
+        // horizon. Only a strictly earlier horizon truncates a measured decay.
+        double available = std::round(estimate.observedSupportSeconds*rate);
         src.converged[e] = estimate.converged;
-        if (estimate.converged) end = std::min(end, estimate.crossoverSeconds*rate);
-        src.end[e] = int(std::floor(end));
+        if (estimate.converged) available = std::min(available, estimate.crossoverSeconds*rate);
+        const double end = std::min(horizon, available);
+        const double tolerance = sampleRoundoff(end);
+        src.horizonLimited[e] = horizon + tolerance < available;
+        src.end[e] = int(std::floor(end + tolerance));
     }
     return src;
 }
@@ -671,7 +682,8 @@ bool excessiveLateEnergy(const BinauralMimoChannel& before, const BinauralMimoCh
     const double direct = std::max(before.directSamples[0], before.directSamples[1]);
     const auto start = size_t(std::ceil(direct + .080*rate));
     const auto support = std::max(after.ears[0].size(), after.ears[1].size());
-    const double horizon = rate*s.analysisHorizonMs/1000;
+    const double horizon = direct + rate*s.analysisHorizonMs/1000;
+    const auto prefixEnd = std::min(support, size_t(std::ceil(horizon - sampleRoundoff(horizon))));
     auto filtered = [&](const std::vector<float>& input, size_t length) {
         Vec padded(length);
         std::copy_n(input.begin(), std::min(input.size(), length), padded.begin());
@@ -684,8 +696,7 @@ bool excessiveLateEnergy(const BinauralMimoChannel& before, const BinauralMimoCh
         poll(cancel);
         // Respect an explicit prefix of a longer decay. If data ran out first,
         // include the entire synthesized tail, even beyond the last nonzero sample.
-        const bool prefix = source.end[ear] == int(std::floor(before.directSamples[ear]+horizon));
-        const auto end = prefix ? std::min(support, size_t(std::ceil(direct+horizon))) : support;
+        const auto end = source.horizonLimited[ear] ? prefixEnd : support;
         if (start >= end) continue;
         const auto x = filtered(before.ears[ear], end);
         const double original = late(x), corrected = late(filtered(after.ears[ear], end));

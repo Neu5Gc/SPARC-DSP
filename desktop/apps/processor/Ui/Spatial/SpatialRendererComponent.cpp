@@ -788,7 +788,8 @@ PerceptualFieldSettings SpatialRendererComponent::readFieldControls() const
     const auto read=[](const juce::Slider& slider,double& stored,double scale=1.0)
     {if(slider.getNormalisableRange().snapToLegalValue(stored*scale)!=slider.getValue())stored=slider.getValue()/scale;};
     auto f=configuration.field;f.directPolicy=directPolicy.getSelectedId()-1;f.decoderReference=decoderReference.getSelectedId()==2?1:0;f.enabled=true;f.mode=mode.getSelectedId()-1;f.taps=length.getSelectedId();
-    read(parameters[0],f.directDb);read(parameters[1],f.earlyDb);read(parameters[2],f.lateDb);read(parameters[3],f.directWindowMs);f.earlyLowpassHz=20000;f.earlyAllpass=0;
+    // Early low-pass and all-pass are stored in projects but have no editable controls.
+    read(parameters[0],f.directDb);read(parameters[1],f.earlyDb);read(parameters[2],f.lateDb);read(parameters[3],f.directWindowMs);
     read(parameters[6],f.latePredelayMs);read(parameters[7],f.rtLowSeconds);read(parameters[8],f.rtHighSeconds);read(parameters[9],f.dampingHz);read(parameters[10],f.lateWidth);f.seed=(int)parameters[11].getValue();
     f.lateModel=lateModel.getSelectedId()==2?1:0;f.hasDirectionalLateRecipe=f.hasDirectionalLateRecipe||directionalRecipeAuthored||f.lateModel==1;
     f.directionalScattering=lateScattering.getToggleState();f.directionalMeanCompensation=lateMeanCompensation.getToggleState();

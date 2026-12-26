@@ -1169,6 +1169,7 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
     updateControls(); startTimerHz (8);
     worker.addJob (new Job (juce::Component::SafePointer<LayoutSweepMeasurementComponent> (this), revision, cancelToken,
         [action, file, selectedLayout, mapping, settings, oldSequence, oldRecovery, inputs, transport, captureRoute, pair, headphoneExport, exportPose,
+         headphoneDiagonalOnly = headphones && headphoneCaptureMode == 1,
          capture = std::move (capture)] (JobResult& result, const measurements::LayoutSweepCancel& cancelled) mutable
         {
             result.action = action;
@@ -1234,7 +1235,9 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
                 }
                 result.liveRecording = file == juce::File();
                 result.inputCount = (int) recording.size();
-                auto recovered = std::make_shared<Recovery> (measurements::recoverLayoutSweepRecording (*oldSequence, recording, {}, cancelled));
+                measurements::LayoutSweepRecoveryOptions options;
+                options.headphoneDiagonalOnly = headphoneDiagonalOnly;
+                auto recovered = std::make_shared<Recovery> (measurements::recoverLayoutSweepRecording (*oldSequence, recording, options, cancelled));
                 if (*recovered) { result.recovery = recovered; result.sequence = oldSequence; result.message = recovered->report; }
                 else result.error = recovered->error;
                 return;
@@ -1361,13 +1364,17 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
             finish (juce::String::fromUTF8 ("분석 중 장치나 출력 배정이 바뀌었습니다. 이전 응답을 유지합니다. 다시 측정하세요."));
             return;
         }
+        if (headphones && ! acceptHeadphoneResult (result->sequence, result->recovery))
+        {
+            finish (juce::String::fromUTF8 ("헤드폰 측정이 불완전하거나 무음입니다. 이전 완료 쌍을 유지합니다."));
+            return;
+        }
         recovery = result->recovery; capturedSequence = result->sequence;
         resultTransport = pendingTransport;
         resultPose = pendingPose;
         resultInputs = captureInputs; resultInputCount = result->inputCount;
         if (headphones)
         {
-            if(!acceptHeadphoneResult()){finish(juce::String::fromUTF8 ("헤드폰 측정이 불완전합니다. 이전 완료 쌍을 유지합니다."));return;}
             finish(headphoneCaptureMode==2?juce::String::fromUTF8 ("왼쪽을 측정했습니다. 마이크/커플러를 옮긴 뒤 오른쪽 측정을 선택해 측정하세요.")
                 :juce::String::fromUTF8 ("헤드폰 좌·우 측정 완료"));return;
         }
@@ -1963,17 +1970,22 @@ void LayoutSweepMeasurementComponent::layoutContent()
     page->repaint();
 }
 
-bool LayoutSweepMeasurementComponent::acceptHeadphoneResult()
+bool LayoutSweepMeasurementComponent::acceptHeadphoneResult (const std::shared_ptr<const Sequence>& candidate,
+                                                               const std::shared_ptr<const Recovery>& recovered)
 {
-    if (! capturedSequence || ! recovery || duplicateHeadphoneOutputs()) return false;
-    const auto ear=[this](const char* identity,int receiver) -> HeadphoneEar
+    if (! candidate || ! *candidate || ! recovered || ! *recovered || duplicateHeadphoneOutputs()) return false;
+    const auto ear = [&] (const char* identity, int receiver) -> HeadphoneEar
     {
-        for(size_t i=0;i<recovery->responses.size();++i)
+        for (size_t i = 0; i < recovered->responses.size(); ++i)
         {
-            const auto& response=recovery->responses[i];
-            if(response.channelId==identity && receiver<(int)response.ears.size()
-                &&response.ears[(size_t)receiver].size()==(size_t)capturedSequence->settings.responseSamples)
-                return {capturedSequence,recovery,captureInputs[(size_t)receiver],(int)i,receiver,captureDeviceGeneration,captureOutputTopology};
+            const auto& response = recovered->responses[i];
+            if (response.channelId != identity || receiver >= (int) response.ears.size()) continue;
+            const auto& samples = response.ears[(size_t) receiver];
+            if (samples.size() != (size_t) candidate->settings.responseSamples
+                || ! measurements::layoutSweepChannelHasSignal (samples))
+                return {};
+            return { candidate, recovered, captureInputs[(size_t) receiver], (int) i, receiver,
+                     captureDeviceGeneration, captureOutputTopology };
         }
         return {};
     };

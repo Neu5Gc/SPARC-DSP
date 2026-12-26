@@ -29,6 +29,7 @@ public:
     bool canApply()const;
 private:
     friend struct MimoDesignerTestAccess;
+    friend struct MimoReviewTestAccess;
     class Form;
     class Curves;
     class StepsTabs final:public juce::TabbedComponent

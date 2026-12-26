@@ -261,16 +261,31 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
     for(const auto& channel:result.sceneBasis.channels)length.directions+=!channel.isLfe;
     // All takes share one length: the longest allowed one whose complete bank fits.
     int cut=std::numeric_limits<int>::max();
-    const auto shorten=[&]
+    const auto shorten=[&]() -> juce::String
     {
         for(;;)
         {
-            for(auto& response:bank.responses)for(auto& ir:response.ears)
-                if((int)ir.size()>cut)ir=std::vector<float>(ir.begin(),ir.begin()+cut);
+            for(size_t i=0;i<bank.responses.size();++i)for(size_t ear=0;ear<2;++ear)
+            {
+                auto& ir=bank.responses[i].ears[ear];
+                if((int)ir.size()<=cut)continue;
+                // Inspect the complete path before every cut, including after
+                // latency padding. Noise before the arrival is not a usable ear.
+                // Without a trusted onset, conservatively protect the main peak.
+                const auto arrival=detectBrirDirectArrival(ir,12,cancelled);
+                if(cancelled&&cancelled())return "Measured scene superseded.";
+                const int peak=arrival?arrival.peakSample:arrival.globalPeakSample;
+                if(peak<0||peak>=cut)
+                    return juce::String(result.sceneBasis.channels[i/(size_t)bank.listenerStates].id)
+                        +(ear==0?" L ":" R ")+juce::String(design->yawDegrees[i%(size_t)bank.listenerStates],1)
+                        +juce::String::fromUTF8("° 측정에서 메모리 한도로 재생 길이를 ")+HeadTurnLength::milliseconds(cut)
+                        +juce::String::fromUTF8("로 줄이면 직접음이 잘립니다. 자세나 방향 수를 줄이세요.");
+                ir=std::vector<float>(ir.begin(),ir.begin()+cut);
+            }
             const auto size=headTurnBank(bank);
-            if(headTurnFits(size))return true;
+            if(headTurnFits(size))return {};
             cut=shorterHeadTurnTaps(size.longest);
-            if(cut==0)return false;
+            if(cut==0)return length.text();
         }
     };
     for(size_t index=0;index<request.measuredYawPoses.size();++index)
@@ -321,7 +336,7 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
                     ir.push_back(0.f);
                 }
         }
-        if(!shorten())return fail(length.text());
+        if(const auto why=shorten();why.isNotEmpty())return fail(why);
     }
     // Align *reported design latency*, never individual ear peaks. Add the
     // same causal prefix to all paths for a given pose, preserving ITD.
@@ -339,7 +354,7 @@ static SpatialGraphDesign designMeasuredYaw(const SpatialConfiguration& request,
                 std::vector<float> aligned(ir.size()+pad,0.f);
                 std::copy(ir.begin(),ir.end(),aligned.begin()+pad);ir.swap(aligned);
             }
-        if(!shorten())return fail(length.text());
+        if(const auto why=shorten();why.isNotEmpty())return fail(why);
     }
     for(size_t i=0;i<bank.responses.size();++i)
         if(!result.sceneBasis.channels[i/delays.size()].isLfe)

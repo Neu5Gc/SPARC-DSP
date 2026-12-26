@@ -90,13 +90,27 @@ class MacBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "version"):
             self.validate()
 
+    def test_minimum_system_version(self):
+        for target in ("14.1", "14.2.0"):
+            self.info["LSMinimumSystemVersion"] = target
+            self.validate()
+        for target in ("14.2.1", "15.0"):
+            self.info["LSMinimumSystemVersion"] = target
+            with self.subTest(target=target), self.assertRaisesRegex(RuntimeError, "14[.]2"):
+                self.validate()
+
     def test_hardened_runtime(self):
         both = dict.fromkeys(mac.ENTITLEMENTS, True)
         signed = "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7 location=embedded\n"
         build = "Load command 9\n      cmd LC_BUILD_VERSION\n platform MACOS\n    minos 14.2\n      sdk 27.2\n"
         mac.check_runtime(plistlib.dumps(both), signed, build, "14.2")
-        mac.check_runtime(plistlib.dumps(both), signed.replace("(runtime)", "(adhoc,runtime)"), build, "15.0")
+        mac.check_runtime(plistlib.dumps(both), signed.replace("(runtime)", "(adhoc,runtime)"), build, "14.2.0")
+        mac.check_runtime(plistlib.dumps(both), signed, build.replace("14.2", "14.1"), "14.2")
         bad = [(b"", signed, build, "14.2"),
+               (plistlib.dumps(both), signed, build, "15.0"),
+               (plistlib.dumps(both), signed, build.replace("14.2", "15.0"), "15.0"),
+               (plistlib.dumps(both), signed, build + "    minos 14.2.1\n", "14.2"),
+               (plistlib.dumps(both), signed, build, "14.1"),
                (plistlib.dumps(both), signed.replace("(runtime)", "(none)"), build, "14.2"),
                (plistlib.dumps(both), "", build, "14.2"),
                (plistlib.dumps(both), signed, build.replace("14.2", "27.2"), "14.2"),

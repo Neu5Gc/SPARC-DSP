@@ -1300,8 +1300,9 @@ XtcSessionStatus MainComponent::getSessionStatus() const
         {
             result.installedGeneration = (std::uint64_t) audibleHeadTrackedBankGeneration;
             result.installedTrackingCell = audibleHeadTrackedCell;
-            if (!result.bypassed)
-                result.audibleTrackingCell = audibleHeadTrackedCell;
+            if (result.playback == XtcPlayback::playing || result.playback == XtcPlayback::retained)
+                if (const auto cell = analysisInput().trackingCell; cell >= 0)
+                    result.audibleTrackingCell = cell;
         }
     }
     for (const auto& filters : headTrackedFilters)
@@ -1330,8 +1331,8 @@ XtcSessionStatus MainComponent::getSessionStatus() const
     result.hasGeneratedProposal = (pendingStaticDesignInstall != nullptr
                                    && pendingStaticDesignInstall->renderedFilters != nullptr)
                                 || newTrackingBank || result.pendingTrackingCell.has_value();
-    const bool measuredSourceOutdated = roomCorrectionPlantNeedsXtcUpdate && usesMeasuredSource();
-    result.needsUpdate = measuredSourceOutdated
+    const bool roomChanged = measuredSourceOutdated();
+    result.needsUpdate = roomChanged
         || (result.trackingMode && headTrackedBankStale
             && (result.hasInstalledFilters || result.generatedTrackingCells > 0))
         || isStaticDesignOutdated() || autoDesignRefreshPending;
@@ -1347,7 +1348,7 @@ XtcSessionStatus MainComponent::getSessionStatus() const
         result.detail = result.hasInstalledFilters
             ? juce::String::fromUTF8("새 필터가 준비될 때까지 현재 필터를 사용합니다.")
             : juce::String::fromUTF8("새 필터를 준비하고 있습니다.");
-    else if (measuredSourceOutdated)
+    else if (roomChanged)
         result.detail = juce::String::fromUTF8("스피커 보정이 바뀌었습니다. BRIR을 다시 측정하고 XTC를 생성하세요.");
     else if (result.needsUpdate)
         result.detail = result.trackingMode
@@ -1564,26 +1565,70 @@ std::shared_ptr<BrirData> MainComponent::getMeasurement() const noexcept
     return measurement;
 }
 
+MainComponent::AnalysisInput MainComponent::installedAnalysis() const noexcept
+{
+    AnalysisInput input { {}, activeDesign, activeStaticFilters };
+    if (activeDesignInputKind == DesignInputKind::personalized)
+        input.measurement = activePersonalizedMeasurement;
+    else if (activeDesignInputKind == DesignInputKind::sharedDummy)
+        input.measurement = sharedDummyMeasurement;
+    else if (activeDesignInputKind == DesignInputKind::headTrackedBundle
+             || activeDesignInputKind == DesignInputKind::sharedTracking)
+    {
+        input.measurement = activeHeadTrackedMeasurement;
+        input.trackingCell = audibleHeadTrackedCell;
+    }
+    return input;
+}
+
+const MainComponent::SceneAnalysis* MainComponent::findSceneAnalysis (const Scene& graph) const noexcept
+{
+    if (graph)
+        for (const auto& entry : sceneAnalysis)
+            if (entry.graph.lock() == graph)
+                return &entry;
+    return nullptr;
+}
+
+MainComponent::SceneAnalysis& MainComponent::rememberSceneAnalysis (const Scene& graph, const Scene& other)
+{
+    for (auto& entry : sceneAnalysis)
+        if (entry.graph.lock() == graph)
+            return entry;
+
+    // The engine holds at most the accepted and the installed (warming) graph.
+    auto& entry = sceneAnalysis[other && sceneAnalysis[0].graph.lock() == other ? 1 : 0];
+    entry = {};
+    entry.graph = graph;
+    entry.active = installedAnalysis();
+    return entry;
+}
+
+MainComponent::AnalysisInput MainComponent::analysisInput() const noexcept
+{
+    if (notifyingAnalysis) return *notifyingAnalysis;
+    const auto accepted = audioEngine.getAcceptedSpatialState();
+    const auto playback = getPlayback (accepted);
+    if (playback == XtcPlayback::muted) return {};
+    if (playback != XtcPlayback::notUsed)
+        if (const auto* entry = findSceneAnalysis (accepted.graph))
+            return entry->current (accepted.graph->trackingStats().appliedGeneration);
+    return installedAnalysis();
+}
+
 std::shared_ptr<BrirData> MainComponent::getEffectiveMeasurementForAnalysis() const noexcept
 {
-    if (activeDesignInputKind == DesignInputKind::personalized)
-        return activePersonalizedMeasurement;
-    if (activeDesignInputKind == DesignInputKind::sharedDummy)
-        return sharedDummyMeasurement;
-    if (activeDesignInputKind == DesignInputKind::headTrackedBundle
-        || activeDesignInputKind == DesignInputKind::sharedTracking)
-        return activeHeadTrackedMeasurement;
-    return {};
+    return analysisInput().measurement;
 }
 
 std::shared_ptr<adaptive::Design> MainComponent::getActiveDesign() const noexcept
 {
-    return activeDesign;
+    return analysisInput().design;
 }
 
 std::shared_ptr<DesignedFilterSet> MainComponent::getActiveStaticFilters() const noexcept
 {
-    return activeStaticFilters;
+    return analysisInput().filters;
 }
 
 namespace
@@ -1720,7 +1765,10 @@ bool MainComponent::captureSystemPresetXtc (persistence::SystemPresetXtcState& d
     provenance.setProperty ("sourceSummary", activeDesignInputSummary);
     provenance.setProperty ("bankGeneration", juce::String (audibleHeadTrackedBankGeneration));
     provenance.setProperty ("designInputRevision", juce::String (designInputRevision));
-    provenance.setProperty ("roomCorrectionNeedsUpdate", roomCorrectionPlantNeedsXtcUpdate);
+    // Older projects only have one warning. Preserve it for older readers as well.
+    provenance.setProperty ("roomCorrectionNeedsUpdate", staticRoom != RoomStatus::current || trackedRoom != RoomStatus::current);
+    provenance.setProperty ("staticRoomNeedsMeasurement", staticRoom == RoomStatus::needsMeasurement);
+    provenance.setProperty ("trackedRoomNeedsMeasurement", trackedRoom == RoomStatus::needsMeasurement);
     if (outdated) provenance.setProperty ("designOutdated", true);
     if (audioEngine.hasActiveFilters() != (activeStaticFilters != nullptr))
     {
@@ -1818,16 +1866,22 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
     startupAutoGeneratePending = false;
     startupBypassRestorePending = false;
     restoredSystemPresetArtifacts = true;
-    retainedSceneBank.reset();
+    sceneAnalysis = {};
     savedTrackingMetadata.reset();
     measurement.reset(); headTrackedBundle.reset(); sharedDummyMeasurement.reset();
     activePersonalizedMeasurement.reset(); activeHeadTrackedMeasurement.reset(); activeDesign.reset();
     activeStaticFilters.reset();
     activeDesignInputKind = DesignInputKind::none;
     activeDesignInputSummary = state.provenance.getProperty ("sourceSummary", {}).toString();
-    roomCorrectionPlantNeedsXtcUpdate = (bool) state.provenance.getProperty ("roomCorrectionNeedsUpdate", false);
+    const auto legacyWarning = state.provenance.getProperty ("roomCorrectionNeedsUpdate", false);
+    const auto restoreRoom = [&] (const char* key)
+    {
+        return (bool) state.provenance.getProperty (key, legacyWarning)
+            ? RoomStatus::needsMeasurement : RoomStatus::current;
+    };
+    staticRoom = restoreRoom ("staticRoomNeedsMeasurement");
+    trackedRoom = restoreRoom ("trackedRoomNeedsMeasurement");
     staticDesignStale = false;
-    roomCorrectionSourceUpdatedSinceChange = false;
     if (preset.xtcModeIndex == xtc_mode::measuredHeadTracking && activeCell >= 0)
     {
         const auto metadata = state.provenance.getProperty ("measuredTracking", {});
@@ -1917,10 +1971,13 @@ juce::String MainComponent::projectDocumentStateStamp() const
 
 void MainComponent::notifyRoomCorrectionPlantChanged()
 {
+    cacheLoadCoordinator.roomCorrectionChanged (appStateStore.getBrirCacheFile(),
+                                                appStateStore.getHeadTrackedBrirCacheFile());
     // The shared model does not depend on the speakers, but the kept measurements do.
-    if (measurement == nullptr && headTrackedBundle == nullptr && (!activeStaticFilters || !usesMeasuredSource())) return;
-    roomCorrectionPlantNeedsXtcUpdate = true;
-    roomCorrectionSourceUpdatedSinceChange = false;
+    if (measurement || (activeStaticFilters && activeDesignInputKind == DesignInputKind::personalized))
+        staticRoom = RoomStatus::needsMeasurement;
+    if (headTrackedBundle || (activeStaticFilters && activeDesignInputKind == DesignInputKind::headTrackedBundle))
+        trackedRoom = RoomStatus::needsMeasurement;
     refreshDisplayedStatusText();
 }
 
@@ -2746,7 +2803,9 @@ void MainComponent::commitPendingStaticDesignInstall()
 
     activeDesign = std::move (completed->design);
     activeStaticFilters = std::move (completed->renderedFilters);
-    if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
+    if (completedRequestIsCurrent && activeDesignInputKind == DesignInputKind::personalized
+        && staticRoom == RoomStatus::needsDesign)
+        staticRoom = RoomStatus::current;
     if (completedRequestIsCurrent)
     {
         audioEngine.setSpeakerOutputSuppressed (false);
@@ -3202,7 +3261,9 @@ void MainComponent::commitHeadTrackedCell (int cellIndex, int bankGeneration)
         : juce::String::fromUTF8("좌우 위치별로 측정한 BRIR 묶음");
     activeDesign = headTrackedDesigns[(size_t) cellIndex];
     activeStaticFilters = headTrackedFilters[(size_t) cellIndex];
-    if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
+    if (newBank && activeDesignInputKind == DesignInputKind::headTrackedBundle
+        && trackedRoom == RoomStatus::needsDesign)
+        trackedRoom = RoomStatus::current;
     audioEngine.setSpeakerOutputSuppressed (false);
     startupAutoGeneratePending = false;
     startupBypassRestorePending = false;
@@ -3408,10 +3469,54 @@ void MainComponent::updateScenePhysicalTracking(const std::shared_ptr<spatial::S
     }
     else
     {state.needsPrime=true;detail=bound?"Physical C is held; bank tracking is off, stale or preparing.":"Physical C is held; this Scene seed does not match the current five-cell bank.";}
-    // null C holds the last physical filter, while valid rotations continue.
-    // The engine admits this pair only while the same graph remains installed.
-    if(audioEngine.enqueueScenePhysicalListener(graph,state.rotation,coefficients)&&coefficients)state.requestedCell=target;
+    // Get the accepted ID (including duplicate poses) and the decoder's two
+    // boundaries together. Only the latest request can still commit afterwards.
+    spatial::TrackedBrirField::TrackingStats stats;
+    bool submitted;
+    {
+        const juce::ScopedLock lock (audioEngine.getDeviceManager().getAudioCallbackLock());
+        submitted = audioEngine.enqueueScenePhysicalListener (graph, state.rotation, coefficients);
+        if (submitted) stats = graph->trackingStats();
+    }
+    if (submitted)
+    {
+        if (coefficients) state.requestedCell = target;
+        recordSceneRequest (graph, stats, coefficients ? target : -1);
+    }
     updateHeadTrackedRuntimeStatus(detail+" World-locked field rotation is independent of C availability.");
+}
+
+void MainComponent::recordSceneRequest (const Scene& graph, const spatial::TrackedBrirField::TrackingStats& stats,
+                                        int target)
+{
+    if (target < 0 && ! findSceneAnalysis (graph)) return;
+    auto& entry = rememberSceneAnalysis (graph, audioEngine.getAcceptedSpatialState().graph);
+    if (stats.requested == entry.queuedGeneration) return;
+
+    entry.active = entry.current (stats.appliedGeneration);
+    entry.committed = entry.current (stats.committedGeneration);
+    entry.committedGeneration = stats.committedGeneration;
+    // Rotation-only requests retain the last accepted physical cell.
+    if (target >= 0)
+    {
+        const auto cell = (size_t) target;
+        entry.queued = { headTrackedMeasurements[cell], headTrackedDesigns[cell], headTrackedFilters[cell], target };
+    }
+    entry.queuedGeneration = stats.requested;
+}
+
+void MainComponent::enqueueSceneListenerPose (const spatial::ListenerPose& pose, const Scene& audible)
+{
+    // During warmup the engine also forwards rotations to the previous graph.
+    // Its physical cell is unchanged, but the decoder can accept a new ID.
+    spatial::TrackedBrirField::TrackingStats stats;
+    {
+        const juce::ScopedLock lock (audioEngine.getDeviceManager().getAudioCallbackLock());
+        audioEngine.enqueueSceneListenerPose (pose);
+        if (! audible || ! audible->design().trackedField || ! audible->design().physicalXtc) return;
+        stats = audible->trackingStats();
+    }
+    recordSceneRequest (audible, stats, -1);
 }
 
 void MainComponent::updateHeadTrackedRuntime()
@@ -3453,7 +3558,7 @@ void MainComponent::updateHeadTrackedRuntime()
             // Camera scale uses the listener's explicit width/offset controls.
             // A BRIR donor's acoustic size must not overwrite those settings.
             if(const auto pose=head_tracking::sceneListenerPose(tracker,geometry))
-            {audioEngine.enqueueSceneListenerPose(*pose);updateHeadTrackedRuntimeStatus("Pose-adaptive Stereo XTC: rotation + estimated head-centre translation; current H and current C are published together.");}
+            {enqueueSceneListenerPose(*pose,audible);updateHeadTrackedRuntimeStatus("Pose-adaptive Stereo XTC: rotation + estimated head-centre translation; current H and current C are published together.");}
             else updateHeadTrackedRuntimeStatus("Pose-adaptive Stereo XTC holds the last valid filters: fresh pose, Recenter, webcam estimated-width scale and stable negative-depth PnP are required; range +/-15 cm.");
             return;
         }
@@ -3461,7 +3566,7 @@ void MainComponent::updateHeadTrackedRuntime()
         {
             const auto tracker=headTrackingService.snapshot();
             if(graph->design().physicalXtc)updateScenePhysicalTracking(graph,tracker);
-            else if(const auto rotation=head_tracking::sceneListenerRotation(tracker,sharedTrackingSettings.yawDirectionSign))audioEngine.enqueueSceneListener(*rotation);
+            else if(const auto rotation=head_tracking::sceneListenerRotation(tracker,sharedTrackingSettings.yawDirectionSign))enqueueSceneListenerPose({*rotation},audible);
             return;
         }
         if(isHeadTrackingModeSelected())updateHeadTrackedRuntimeStatus("Unified Renderer holds its compiled XTC position. Live XTC bank switching is not connected to the compiled Scene plan; use static XTC for this renderer.");
@@ -3714,7 +3819,7 @@ void MainComponent::discardInstalledDesign()
     staticDesignStale = false;
     activeDesignInputKind = DesignInputKind::none;
     activeDesignInputSummary.clear();
-    retainedSceneBank.reset();
+    sceneAnalysis = {};
     audioEngine.clearFilters();
     audioEngine.setSpeakerOutputSuppressed (false);
     startupAutoGeneratePending = false;
@@ -3771,7 +3876,7 @@ AudioEngine::ActiveStaticFilterInstallResult MainComponent::installProtectedFilt
 {
     if (audioEngine.installPreparedStaticFilters (prepared, startBypassed))
     {
-        retainedSceneBank.reset();
+        sceneAnalysis = {};
         return AudioEngine::ActiveStaticFilterInstallResult::installed;
     }
     // The engine also refuses while it exchanges the renderer. The filter stays usable then.
@@ -3783,22 +3888,39 @@ AudioEngine::ActiveStaticFilterInstallResult MainComponent::installProtectedFilt
 AudioEngine::ActiveStaticFilterInstallResult MainComponent::installReplacementFilters (
     const std::shared_ptr<AudioEngine::PreparedStaticFilterInstall>& prepared, bool startBypassed, std::uint64_t& transitionId)
 {
-    const auto playback = getPlayback();
+    // AudioEngine decides retention against its installed graph, which can
+    // already be B while the accepted (still audible) graph is A.
     const auto graph = audioEngine.getSpatialGraph();
+    const auto accepted = audioEngine.getAcceptedSpatialState().graph;
+    const auto previous = audioEngine.getRendererXtcCoefficients();
+    const auto* existing = findSceneAnalysis (graph);
+    const bool keep = graph && graph->design().sceneGraph && graph->design().physicalXtc
+        && (graph->design().physicalXtc == previous || (existing && existing->retained))
+        && audioEngine.isSpeakerModeActive() && startBypassed == audioEngine.isXtcBypassed()
+        && ! audioEngine.isSystemPresetTransactionActive() && ! audioEngine.isSystemPresetMuteSettled()
+        && ! startupAutoGeneratePending && ! startupBypassRestorePending;
     const auto result = audioEngine.installPreparedStaticFiltersWithActiveCrossfade (prepared, startBypassed, transitionId);
     if (result == AudioEngine::ActiveStaticFilterInstallResult::installed)
     {
-        retainedSceneBank.reset();
-        // The engine lets an audible scene finish on its own bank after a same-mode replacement.
-        if (graph != nullptr && (playback == XtcPlayback::playing || playback == XtcPlayback::retained))
-            retainedSceneBank = graph->design().physicalXtc;
+        if (! keep)
+            sceneAnalysis = {};
+        else
+        {
+            rememberSceneAnalysis (graph, accepted).retained = true;
+            if (accepted && accepted != graph && accepted->design().physicalXtc == previous)
+                rememberSceneAnalysis (accepted, graph).retained = true;
+        }
     }
     return result;
 }
 
 XtcPlayback MainComponent::getPlayback() const
 {
-    const auto accepted = audioEngine.getAcceptedSpatialState();
+    return getPlayback (audioEngine.getAcceptedSpatialState());
+}
+
+XtcPlayback MainComponent::getPlayback (const AudioEngine::AcceptedSpatialState& accepted) const
+{
     if (accepted.graph == nullptr || ! accepted.graph->design().sceneGraph)
         return audioEngine.hasActiveFilters() && ! audioEngine.isXtcBypassed()
             && (accepted.graph == nullptr || accepted.graph->design().configuration.rawBrirPlayback)
@@ -3810,7 +3932,8 @@ XtcPlayback MainComponent::getPlayback() const
         return XtcPlayback::muted;
     if (design.physicalXtc == nullptr || design.physicalXtc == audioEngine.getRendererXtcCoefficients())
         return XtcPlayback::playing;
-    return retainedSceneBank.lock() == design.physicalXtc ? XtcPlayback::retained : XtcPlayback::muted;
+    const auto* entry = findSceneAnalysis (accepted.graph);
+    return entry && entry->retained ? XtcPlayback::retained : XtcPlayback::muted;
 }
 
 juce::String MainComponent::mutedReason (XtcPlayback playback) const
@@ -3848,6 +3971,11 @@ juce::String MainComponent::trackingHintText() const
 bool MainComponent::usesMeasuredSource() const noexcept
 {
     return ! isSharedDummyStaticModeSelected() && ! isSharedTrackingModeSelected();
+}
+
+bool MainComponent::measuredSourceOutdated() const noexcept
+{
+    return usesMeasuredSource() && (isHeadTrackingModeSelected() ? trackedRoom : staticRoom) != RoomStatus::current;
 }
 
 bool MainComponent::usesManualRace() const
@@ -3889,7 +4017,8 @@ void MainComponent::clearHeadTrackedDesignBank()
 void MainComponent::setMeasurement (std::shared_ptr<BrirData> nextMeasurement,
                                     juce::String statusMessage,
                                     bool cacheMeasurement,
-                                    bool autoGenerateDesign)
+                                    bool autoGenerateDesign,
+                                    bool measuredForCurrentRoom)
 {
     const auto previousInputKind = getCurrentDesignInputKind();
     measurement = std::move (nextMeasurement);
@@ -3899,7 +4028,10 @@ void MainComponent::setMeasurement (std::shared_ptr<BrirData> nextMeasurement,
                                           DesignInputKind::personalized)
         || xtc_mode::sourceUpdateAffectsCurrentDesign (
                getCurrentDesignInputKind(), DesignInputKind::personalized);
-    roomCorrectionSourceUpdatedSinceChange = true;
+    if (! measuredForCurrentRoom)
+        staticRoom = RoomStatus::needsMeasurement;
+    else if (measurement && staticRoom == RoomStatus::needsMeasurement)
+        staticRoom = RoomStatus::needsDesign;
     // A source of another mode cannot recalculate the saved filters, so they stay valid.
     if (affectsCurrentDesign)
     {
@@ -3936,7 +4068,8 @@ void MainComponent::setMeasurement (std::shared_ptr<BrirData> nextMeasurement,
 void MainComponent::setHeadTrackedBundle (
     std::shared_ptr<HeadTrackedBrirBundle> nextBundle,
     juce::String statusMessage,
-    bool autoGenerateDesign)
+    bool autoGenerateDesign,
+    bool measuredForCurrentRoom)
 {
     const auto previousInputKind = getCurrentDesignInputKind();
     headTrackedBundle = std::move (nextBundle);
@@ -3947,7 +4080,10 @@ void MainComponent::setHeadTrackedBundle (
                                           DesignInputKind::headTrackedBundle)
         || xtc_mode::sourceUpdateAffectsCurrentDesign (
                getCurrentDesignInputKind(), DesignInputKind::headTrackedBundle);
-    roomCorrectionSourceUpdatedSinceChange = true;
+    if (! measuredForCurrentRoom)
+        trackedRoom = RoomStatus::needsMeasurement;
+    else if (headTrackedBundle && trackedRoom == RoomStatus::needsMeasurement)
+        trackedRoom = RoomStatus::needsDesign;
     if (affectsCurrentDesign)
     {
         restoredSystemPresetArtifacts = false;
@@ -4142,7 +4278,7 @@ void MainComponent::refreshDisplayedStatusText()
         statusText << "\n";
     }
     statusText << baseStatusText;
-    if (roomCorrectionPlantNeedsXtcUpdate && usesMeasuredSource())
+    if (measuredSourceOutdated())
         statusText << juce::String::fromUTF8("\n스피커 보정이 바뀌었습니다. BRIR을 다시 측정하고 XTC를 생성하세요.");
 
     const bool running = isDesignRunning();
@@ -4176,13 +4312,21 @@ void MainComponent::refreshDisplayedStatusText()
 
 void MainComponent::notifyAnalysisStateChanged()
 {
+    const auto input = analysisInput();
+    lastAnalysisPlayback = getPlayback();
+    lastAnalysisFilters = input.filters;
     automaticDelayValue.setText (activeStaticFilters != nullptr
         ? juce::String::fromUTF8("설계 지연: ") + juce::String (activeStaticFilters->designDelaySamples) + juce::String::fromUTF8("샘플 (")
             + juce::String (1000.0 * activeStaticFilters->designDelaySamples / activeStaticFilters->sampleRate, 2) + " ms)"
         : juce::String::fromUTF8("자동 · 생성 후 표시"), juce::dontSendNotification);
     updateMeasurementText();
     if (analysisStateChangedCallback != nullptr)
+    {
+        // The window reads three getters in one callback. A fade may finish
+        // between those reads, so publish one coherent measurement/design/FIR.
+        const juce::ScopedValueSetter<const AnalysisInput*> snapshot (notifyingAnalysis, &input);
         analysisStateChangedCallback();
+    }
 }
 
 void MainComponent::refreshBypassButton()
@@ -4320,6 +4464,7 @@ void MainComponent::applySpatialProcessingModeContractChange()
 
     activeDesign.reset();
     activeStaticFilters.reset();
+    sceneAnalysis = {};
     staticDesignStale = false;
     activePersonalizedMeasurement.reset();
     activeHeadTrackedMeasurement.reset();
@@ -4579,7 +4724,8 @@ void MainComponent::handleCachedMeasurementLoad (
         : juce::String::fromUTF8("새로 측정한 BRIR을 불러왔습니다. XTC 필터를 계산합니다.");
     if (sanitySummary.isNotEmpty())
         status << "\n" << sanitySummary;
-    setMeasurement (std::move (nextMeasurement), std::move (status), false, personalizedMode);
+    setMeasurement (std::move (nextMeasurement), std::move (status), false, personalizedMode,
+                    cacheLoadCoordinator.isForCurrentRoom (token));
 }
 
 void MainComponent::importUpdatedCachedHeadTrackedBundleIfAvailable()
@@ -4660,7 +4806,7 @@ void MainComponent::handleCachedHeadTrackedBundleLoad (
         activeMode
             ? juce::String::fromUTF8("새로 측정한 BRIR 묶음을 불러왔습니다. 다섯 위치의 필터를 계산합니다.")
             : juce::String::fromUTF8("새로 측정한 BRIR 묶음을 불러왔습니다. 소스를 개인 측정으로, 방식을 머리 추적 XTC로 바꾸면 사용합니다."),
-        activeMode);
+        activeMode, cacheLoadCoordinator.isForCurrentRoom (token));
 }
 void MainComponent::saveStateToStore()
 {
@@ -4917,6 +5063,15 @@ void MainComponent::timerCallback()
     {
         lastSlowTimerRefreshMs = nowMs;
         audioEngine.reclaimCompletedStaticFilterTransition();
+        // Both a scene handover and a cell change can leave the playback
+        // enum unchanged while changing all three analysis inputs.
+        const auto accepted = audioEngine.getAcceptedSpatialState().graph;
+        const auto installed = audioEngine.getSpatialGraph();
+        for (auto& entry : sceneAnalysis)
+            if (const auto graph = entry.graph.lock(); ! graph || (graph != accepted && graph != installed))
+                entry = {};
+        if (getPlayback() != lastAnalysisPlayback || analysisInput().filters != lastAnalysisFilters.lock())
+            notifyAnalysisStateChanged();
         if (isShowing())
         {
             refreshBypassButton();

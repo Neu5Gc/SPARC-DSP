@@ -242,6 +242,15 @@ RoomCorrectionFeeds resolveRoomCorrectionFeeds (const RoutingState& routing, con
     return result;
 }
 
+bool hasConsistentRelativeDelay (const AcousticTimingMetadata& timing, double sampleRate) noexcept
+{
+    if (timing.status != AcousticTimingStatus::valid) return true;
+    // Match the project loader's half-sample tolerance for rounded metadata.
+    // Use samples, including their fractional part, as the authoritative value.
+    return std::isfinite (sampleRate) && sampleRate > 0
+        && std::abs (timing.relativeDelaySamples - timing.relativeDelayMs * (sampleRate / 1000.)) <= .5;
+}
+
 std::vector<float> delayAcousticFraction (const std::vector<float>& signal, double fraction,
     const std::function<bool()>& cancel, juce::String& error)
 {
@@ -294,10 +303,11 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
         double shift;
         if (path.acousticTiming.status == AcousticTimingStatus::valid)
         {
-            if (path.validatedDirectPeakSample < 0 || (size_t) path.validatedDirectPeakSample >= path.impulseSamples.size()
-                || ! std::isfinite (path.acousticTiming.relativeDelayMs))
+            if (path.validatedDirectPeakSample < 0 || (size_t) path.validatedDirectPeakSample >= path.impulseSamples.size())
                 return fail ("Prediction direct-arrival timing is unavailable.");
-            shift = path.acousticTiming.relativeDelayMs * fs / 1000 - path.validatedDirectPeakSample;
+            if (! hasConsistentRelativeDelay (path.acousticTiming, path.sampleRate))
+                return fail ("Measured relative delay in samples and milliseconds disagrees.");
+            shift = path.acousticTiming.relativeDelaySamples - path.validatedDirectPeakSample;
         }
         else if (path.acousticTiming.status == AcousticTimingStatus::referenceAligned && config.role == OutputRole::lfe)
         {

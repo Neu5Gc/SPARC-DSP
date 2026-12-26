@@ -6,6 +6,7 @@
 #include "Brir/BrirPreviewPlotUtils.h"
 #include "Brir/BrirData.h"
 #include "Persistence/AppStateStore.h"
+#include "Ui/Xtc/XtcSessionStatus.h"
 
 #include "Xtc/Adaptive/AdaptiveXtcTypes.h"
 #include "Xtc/Evaluation/XtcAnalysis.h"
@@ -45,6 +46,7 @@ public:
 
 private:
     friend struct AnalysisShutdownChecks;
+    friend struct XtcSessionStatusTestAccess;
     struct JobShutdownState
     {
         std::atomic<bool> requested { false };
@@ -103,6 +105,7 @@ private:
     void refreshBusyState();
     double comparisonLevelOffsetDb() const;
     BrirConditioningMode effectiveConditioningMode() const noexcept;
+    XtcPlayback xtcPlayback() const;
     juce::String xtcUseText() const;
     void updateXtcUseTimer();
     void timerCallback() override;

@@ -69,6 +69,24 @@ bool renameDirectory (const File& from, const File& to)
 
 File trackingRuntimeRoot()
 {
+    // App tests link the shipping object files. Windows known folders ignore
+    // CTest's private home, so isolate these lookups before probing either
+    // the current or the legacy installation. Also cover direct test runs.
+    static const auto isolatedRoot = []
+    {
+        const auto home = juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {});
+        if (juce::JUCEApplicationBase::getInstance() != nullptr)
+            return File {};
+        if (File::isAbsolutePath (home))
+            return File (home).getChildFile ("HeadTracking/OpenSeeFace-1.20.4");
+        if (File::getSpecialLocation (File::currentExecutableFile).getFileNameWithoutExtension()
+                .equalsIgnoreCase ("desktop_app_test"))
+            return File::getSpecialLocation (File::tempDirectory)
+                .getChildFile ("sparc-tracker-test-" + juce::Uuid().toString());
+        return File {};
+    }();
+    if (isolatedRoot != File {}) return isolatedRoot;
+
 #if JUCE_WINDOWS
     PWSTR raw = nullptr;
     const auto ok = SHGetKnownFolderPath (FOLDERID_LocalAppData, 0, nullptr, &raw);

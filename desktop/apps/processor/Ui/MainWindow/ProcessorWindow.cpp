@@ -60,6 +60,37 @@
 
 namespace xtc
 {
+void ui::connectRoomMeasurementRouting (OmnidirectionalMeasurementComponent& omni, AudioEngine& engine,
+                                        RoutingComponent& routing)
+{
+    omni.setOutputRoutingProvider ([&engine] { return engine.getRoutingState(); });
+    // A different set of physical ports can have the same number of rows.
+    // Read the live assignment at capture time, including before the controller's next tick.
+    omni.outputRoutingReady = [&routing, &engine]
+    {
+        const auto* outputs = routing.playbackOutputs;
+        return outputs && ! outputs->busy() && outputs->selectedRoutingInstalled()
+            && ! outputs->connectionReviewNeeded() && ! engine.needsPlaybackOutputRevalidation()
+            && ! engine.isPlaybackOutputHeld();
+    };
+}
+
+void ui::requestWindowClose (MeasurementCloseGuard& guard,
+                             std::function<void (std::function<void()>)> requestProjectClose,
+                             std::function<void()> close)
+{
+    guard.request ([&guard, confirmProject = std::move (requestProjectClose), quit = std::move (close)]
+    {
+        confirmProject ([&guard, quit]
+        {
+            // An archive write can take long enough for a new measurement to start.
+            // Leave it untouched and require a fresh close request.
+            if (guard.isMeasuring && guard.isMeasuring()) { guard.reportStillMeasuring(); return; }
+            quit();
+        });
+    });
+}
+
 namespace
 {
 constexpr int currentTopLevelTabLayoutVersion = 4;
@@ -792,7 +823,7 @@ public:
             workspace);
         if (auto* omni = measurementPageToAdd->getContent().getOmnidirectionalMeasurementComponent())
         {
-            omni->setOutputRoutingProvider ([&audioEngine] { return audioEngine.getRoutingState(); });
+            ui::connectRoomMeasurementRouting (*omni, audioEngine, routing);
             omni->setCorrectionDesignHandoff ([this] (const measurement_ui::MeasurementHandoffIdentity& identity)
             {
                 if (measurement_ui::rcHandoffRequestCurrent (*workspace, identity, true,
@@ -1720,7 +1751,10 @@ public:
             if(roomCorrectionPage)roomCorrectionPage->stopMeasurements();
             audioEngine.getMeasurementSession().cancelMeasurementCapture(); // A capture that no page holds.
         };
-        closeGuard.request([this,close=std::move(close)]()mutable{if(projectController)projectController->requestClose(std::move(close));});
+        ui::requestWindowClose (closeGuard, [this] (std::function<void()> ready)
+        {
+            if (projectController) projectController->requestClose (std::move (ready));
+        }, std::move (close));
     }
 
     void resized() override

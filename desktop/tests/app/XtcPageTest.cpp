@@ -8,6 +8,8 @@
 #include "Measurements/RoomCorrectionWorkspace.h"
 #include "Persistence/AppStateStore.h"
 #include "Persistence/SystemPresetSerializer.h"
+#include "Spatialization/RetargetableBrirConvolver.h"
+#include "Ui/Analysis/AnalysisComponent.h"
 #include "Ui/Project/ProjectComponent.h"
 #include "Ui/Project/ProjectController.h"
 #include "Ui/Routing/PlaybackOutputController.h"
@@ -93,19 +95,41 @@ struct XtcSessionStatusTestAccess
     {
         m.deferHeadTrackedInstallUntilCleanBypass (2, Main::HeadTrackedCleanBypassReason::latencyChange);
     }
+    static XtcPlayback playback (const AnalysisComponent& analysis) { return analysis.xtcPlayback(); }
+    static bool analysingCell (Main& m, size_t cell)
+    {
+        return m.getActiveStaticFilters() == m.headTrackedFilters[cell]
+            && m.getEffectiveMeasurementForAnalysis() == m.headTrackedMeasurements[cell]
+            && m.getActiveDesign() == m.headTrackedDesigns[cell];
+    }
     static int requestedCell (Main& m) { return m.scenePhysicalTracking.requestedCell; }
     static void track (Main& m, const std::shared_ptr<spatial::SpatialGraph>& graph,
                        const head_tracking::HeadTrackingRuntimeSnapshot& pose)
     { m.updateScenePhysicalTracking (graph, pose); }
+    static void rotate (Main& m, const std::shared_ptr<spatial::SpatialGraph>& audible)
+    { m.enqueueSceneListenerPose ({ spatial::ListenerRotation::fromDegrees (10, 0, 0) }, audible); }
+    static void startCacheLoads (Main& m)
+    {
+        m.importUpdatedCachedMeasurementIfAvailable();
+        m.importUpdatedCachedHeadTrackedBundleIfAvailable();
+    }
     static void measure (Main& m, std::shared_ptr<BrirData> brir)
     { m.setMeasurement (std::move (brir), "measured", false, true); }
+    static void measureBank (Main& m, std::shared_ptr<HeadTrackedBrirBundle> bank)
+    { m.setHeadTrackedBundle (std::move (bank), "measured bank", true); }
 };
 
+// ProjectComponent grants friendship only to this exact type. Keep its definition
+// token-identical to PersistenceTest.cpp in the shared test executable.
 struct ProjectPromptTestAccess
 {
     static void choose(ProjectComponent& page,int answer)
     {
         page.unsavedPromptOverride=[answer](auto complete){complete(answer);};
+    }
+    static void answer(ProjectComponent& page,int& asked,const int& choice)
+    {
+        page.unsavedPromptOverride=[&asked,&choice](auto complete){++asked;complete(choice);};
     }
 };
 
@@ -160,7 +184,8 @@ void pump (double milliseconds)
 }
 
 // The limit only bounds a failure on a busy machine. It is not a timing check.
-bool waitFor (const std::function<bool()>& done, double maximumMilliseconds = 40000)
+constexpr double defaultWaitMs = 40000;
+bool waitFor (const std::function<bool()>& done, double maximumMilliseconds = defaultWaitMs)
 {
     const auto end = juce::Time::getMillisecondCounterHiRes() + maximumMilliseconds;
     while (! done())
@@ -271,19 +296,19 @@ struct Page
         main->setSize (1100, main->getPreferredContentHeight (1100));
     }
 
-    float play (int blocks = 1)
+    float play (int blocks = 1, int samples = block)
     {
-        Buffer in (2, block), out (2, block);
+        Buffer in (2, samples), out (2, samples);
         in.clear();
         in.setSample (0, 0, 0.0f);
-        juce::FloatVectorOperations::fill (in.getWritePointer (0), 0.125f, block);
+        juce::FloatVectorOperations::fill (in.getWritePointer (0), 0.125f, samples);
         const juce::ScopedLock lock (engine->getDeviceManager().getAudioCallbackLock());
         for (int i = 0; i < blocks; ++i)
-            engine->audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, block, {});
-        return out.getMagnitude (0, block);
+            engine->audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, samples, {});
+        return out.getMagnitude (0, samples);
     }
 
-    void accept (spatial::SpatialGraphDesign design)
+    std::shared_ptr<spatial::SpatialGraph> beginScene (spatial::SpatialGraphDesign design)
     {
         juce::String error;
         auto graph = std::make_shared<spatial::SpatialGraph>();
@@ -291,6 +316,12 @@ struct Page
         check (ready, "Prepare scene: " + error.toStdString());
         const bool installed = engine->installSpatialGraph (graph, engine->getRoutingRevision(), error);
         check (installed, "Install scene: " + error.toStdString());
+        return graph;
+    }
+
+    void accept (spatial::SpatialGraphDesign design)
+    {
+        const auto graph = beginScene (std::move (design));
         check (waitFor ([&]
         {
             play (32);
@@ -301,7 +332,7 @@ struct Page
     }
 
     // The smallest scene that plays FL and FR, with or without the installed XTC bank.
-    void playStereo (bool withXtc)
+    spatial::SpatialGraphDesign stereoDesign (bool withXtc)
     {
         using namespace spatial;
         SpatialGraphDesign d;
@@ -331,7 +362,12 @@ struct Page
             d.outputs.push_back ({ i, i, { 1.0f } });
         }
         d.outputFilters = matrices;
-        accept (std::move (d));
+        return d;
+    }
+
+    void playStereo (bool withXtc)
+    {
+        accept (stereoDesign (withXtc));
         check (play (8) > 0.01f, "The scene is silent");
     }
 
@@ -555,6 +591,45 @@ void oldFilterNeedsNoGenerator()
     contains (Access::status (*page.main), "생성기", "Page with an unsupported generator");
 }
 
+void replaceWhileSceneWarms()
+{
+    Page page;
+    page.designed();
+    page.playStereo (true);
+    auto& main = *page.main;
+    const auto a = main.getActiveStaticFilters();
+    const auto graphA = page.engine->getAcceptedSpatialState().graph;
+    auto displayed = a;
+    main.setAnalysisStateChangedCallback ([&] { displayed = main.getActiveStaticFilters(); });
+    const auto redesign = [&] (double ms)
+    {
+        Access::timeWindow (main).setValue (ms, juce::sendNotificationSync);
+        check (waitFor ([&] { return ! Access::busy (main); }), "Replacement did not finish");
+        return Access::filters (main);
+    };
+    const auto b = redesign (9.0);
+    const auto graphB = page.beginScene (page.stereoDesign (true));
+    // No callbacks run while C installs. A remains accepted but B owns the
+    // renderer's retention decision and will finish without another design.
+    const auto c = redesign (8.0);
+    check (a && b && c && a != b && b != c && page.engine->getSpatialGraph() == graphB
+           && page.engine->getAcceptedSpatialState().graph == graphA, "B was not warming under A");
+    check (displayed == a && main.getActiveStaticFilters() == a, "Analysis left A before B was audible");
+    check (waitFor ([&]
+    {
+        page.play (32);
+        page.engine->reclaimSpatialTransition();
+        return page.engine->getAcceptedSpatialState().graph == graphB;
+    }), "B was not accepted");
+    check (page.play (8) > 0.01f && main.getSessionStatus().playback == XtcPlayback::retained,
+           "Audible B was reported muted");
+    check (main.getActiveStaticFilters() == b && waitFor ([&] { return displayed == b; }, 3000),
+           "A to B did not update analysis while both scenes were retained");
+    page.playStereo (true);
+    check (waitFor ([&] { return displayed == c; }, 3000), "C did not replace B");
+    main.setAnalysisStateChangedCallback ({});
+}
+
 // "기존 필터 유지" and the sound must agree in every step.
 void cardAgreesWithTheSound()
 {
@@ -562,10 +637,19 @@ void cardAgreesWithTheSound()
     page.designed();
     page.playStereo (true);
     const auto playing = page.play (8);
+    const auto original = page.main->getActiveStaticFilters();
+    const auto design = page.main->getActiveDesign();
+    const auto measurement = page.main->getEffectiveMeasurementForAnalysis();
+    check (original && design && measurement, "No analysis input for the first scene");
+    auto displayed = original;
+    page.main->setAnalysisStateChangedCallback ([&] { displayed = page.main->getActiveStaticFilters(); });
     Access::timeWindow (*page.main).setValue (9.0, juce::sendNotificationSync);
     contains (page.card (false, true).changeText, "기존 필터 유지", "Card while a setting change is designed");
     check (waitFor ([&] { return ! Access::busy (*page.main); }), "Design did not finish");
     checkNear (page.play (8), playing, 1.0e-3, "Same-mode replacement keeps the old scene audible");
+    check (Access::filters (*page.main) != original && displayed == original
+           && page.main->getActiveDesign() == design && page.main->getEffectiveMeasurementForAnalysis() == measurement,
+           "Analysis changed before the playing scene did");
     contains (page.card (false, true).changeText, "기존 필터 유지", "Card after a same-mode replacement");
     lacks (page.card (false, true).title, "음소거", "Card after a same-mode replacement");
     pump (300);
@@ -575,16 +659,22 @@ void cardAgreesWithTheSound()
     Access::timeWindow (*page.main).setValue (8.0, juce::sendNotificationSync);
     check (waitFor ([&] { return ! Access::busy (*page.main); }), "Second design did not finish");
     checkNear (page.play (8), playing, 1.0e-3, "Second replacement");
+    check (page.main->getActiveStaticFilters() == original && displayed == original,
+           "A second edit replaced the audible analysis with an intermediate result");
     contains (page.card (true).changeText, "기존 필터 유지", "Card after the second replacement");
 
     // The new scene uses the new filter.
     page.playStereo (true);
     pump (300);
+    check (displayed == Access::filters (*page.main) && displayed != original && page.main->getActiveDesign() != design,
+           "Scene adoption did not update the analysis callback");
     contains (page.label ("xtc.playbackState").getText(), "재생에 사용 중", "Page with the new scene");
 
     // Another measurement is a protected change: silent until the scene follows.
     page.measured (brir (0.2f));
     checkNear (page.play (8), 0, 0, "Protected replacement");
+    check (! displayed && ! page.main->getActiveStaticFilters() && ! page.main->getActiveDesign()
+           && ! page.main->getEffectiveMeasurementForAnalysis(), "A muted scene exposed an unapplied analysis");
     for (const bool failed : { false, true })
     {
         const auto card = page.card (failed, ! failed);
@@ -606,6 +696,9 @@ void cardAgreesWithTheSound()
     lacks (playbackProblemText (missing).detail, "배정", "Dock without the filter file");
     page.playStereo (true);
     lacks (page.card().title, "음소거", "Card with the scene of the new measurement");
+    check (waitFor ([&] { return displayed && displayed == Access::filters (*page.main); }),
+           "Analysis did not resume with the new measurement");
+    page.main->setAnalysisStateChangedCallback ({});
     check (page.card().mutedReason.isEmpty(), "Muted reason while the scene plays");
 }
 
@@ -673,6 +766,107 @@ head_tracking::HeadTrackingRuntimeSnapshot pose (double lateral, std::uint64_t s
     return result;
 }
 
+void trackedCellChangesWithinPartition()
+{
+    using Decoder = spatial::RetargetableBrirConvolver;
+    Page page;
+    auto& main = *page.main;
+    Access::mode (main).setSelectedId (xtc_mode::measuredHeadTracking, juce::sendNotificationSync);
+    saveBundle (page, bundle (head_tracking::headTrackingSourceIdentity (pose (0, 1))));
+    check (waitFor ([&] { return Access::bankReady (main); }), "No tracking bank");
+    playTrackedField (page);
+    const auto graph = page.engine->getSpatialGraph();
+    std::uint64_t sequence = 1;
+    const auto request = [&] (int cell)
+    {
+        for (int i = 0; i < 3; ++i)
+            Access::track (main, graph, pose (0.5 * (cell - 2), ++sequence));
+        check (Access::requestedCell (main) == cell, "Tracking request rejected");
+        return graph->trackingStats().requested;
+    };
+    const auto callback = [&] (int samples)
+    {
+        Decoder::Stats stats;
+        auto* previous = Decoder::exchangeThreadStatsTarget (&stats);
+        page.play (1, samples);
+        Decoder::exchangeThreadStatsTarget (previous);
+        check (stats.captured, "The callback did not render the live decoder");
+        return stats;
+    };
+    // Observe the decoder itself. Do not pump the UI timer (which would request
+    // centre) or assume which block the asynchronous filter worker will meet.
+    const auto awaitCommit = [&] (std::uint64_t generation, int samples)
+    {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + defaultWaitMs;
+        for (;;)
+        {
+            auto stats = callback (samples);
+            if (stats.committedGeneration == generation)
+            {
+                check (stats.appliedGeneration != generation, "Missed the split partition");
+                return;
+            }
+            callback (block - samples);
+            check (juce::Time::getMillisecondCounterHiRes() < deadline, "Decoder never committed the target");
+        }
+    };
+    const auto checkCell = [&] (int cell)
+    {
+        check (Access::analysingCell (main, (size_t) cell) && main.getSessionStatus().audibleTrackingCell == cell,
+               "Wrong analysis or playback status for applied cell " + std::to_string (cell));
+    };
+    const auto left = request (0);
+    awaitCommit (left, 64);
+    const auto right = request (4);
+    check (right > left, "Right did not advance the generation");
+    checkCell (2);
+    check (callback (64).appliedGeneration == left, "Left did not finish its partition");
+    checkCell (0);
+    awaitCommit (right, 64);
+    checkCell (0);
+    check (callback (64).appliedGeneration == right, "Right did not finish its partition");
+    checkCell (4);
+
+    // Supersede the middle request before it can commit, right at the final sample.
+    const auto transitions = graph->trackingStats().applied;
+    const auto centre = request (2);
+    awaitCommit (centre, 127);
+    const auto skipped = request (4);
+    const auto latest = request (0);
+    check (latest > skipped && skipped > centre, "Missing rapid tracking requests");
+    check (callback (1).appliedGeneration == centre, "Centre lost its last sample");
+    checkCell (2);
+    awaitCommit (latest, 1);
+    checkCell (2);
+    check (callback (127).appliedGeneration == latest, "Latest request did not replace the skipped cell");
+    check (graph->trackingStats().applied == transitions + 2, "Skipped generations changed the transition count");
+    checkCell (0);
+
+    // Reset clears the counters, but retains the last applied decoder.
+    graph->reset();
+    check (callback (block).appliedGeneration == latest && graph->trackingStats().applied == 0,
+           "Reset lost the retained decoder or kept its transition count");
+    checkCell (0);
+
+    // Forward a rotation while the old graph still plays. Render just the old
+    // graph so the handover cannot finish while its worker builds the filters.
+    const auto warming = page.beginScene (page.stereoDesign (true));
+    check (page.engine->getSpatialGraph() == warming && page.engine->getAcceptedSpatialState().graph == graph,
+           "No previous graph during warmup");
+    Access::rotate (main, graph);
+    const auto rotated = graph->trackingStats().requested;
+    check (rotated > latest, "The previous graph did not receive the rotation");
+    Buffer silence (2, block);
+    silence.clear();
+    check (waitFor ([&]
+    {
+        const juce::ScopedLock lock (page.engine->getDeviceManager().getAudioCallbackLock());
+        check (graph->process (silence, block), "Previous graph failed");
+        return graph->trackingStats().appliedGeneration == rotated;
+    }), "Forwarded rotation was not applied");
+    checkCell (0);
+}
+
 void trackedXtcFollowsTheHead()
 {
     Page page;
@@ -687,9 +881,14 @@ void trackedXtcFollowsTheHead()
         for (int i = 0; i < 3; ++i) Access::track (*page.main, graph, pose (lateral, ++sequence));
         return Access::requestedCell (*page.main);
     };
+    auto displayed = page.main->getActiveStaticFilters();
+    page.main->setAnalysisStateChangedCallback ([&] { displayed = page.main->getActiveStaticFilters(); });
     checkNear (look (0), 2, 0, "Filter position at the centre");
+    check (Access::analysingCell (*page.main, 2), "Centre analysis input");
     checkNear (look (-1), 0, 0, "Filter position at the left edge");
     checkNear (look (1), 4, 0, "Filter position at the right edge");
+
+    check (Access::analysingCell (*page.main, 2), "A queued pose was reported as already applied");
 
     auto stale = pose (-1, ++sequence);
     stale.freshness.freshness = head_tracking::Freshness::stale;
@@ -699,6 +898,32 @@ void trackedXtcFollowsTheHead()
     checkNear (look (-1.5), 4, 0, "A pose outside the measured range must hold the last filter");
     Access::makeBankStale (*page.main);
     checkNear (look (0), 4, 0, "A stale bank must hold the last filter");
+    // Hold the target through the timer's disabled-tracker polls. The audio
+    // callback, not the request itself, must advance all three analysis inputs.
+    check (waitFor ([&] {
+        page.play (16);
+        return graph->trackingStats().applied > 0 && Access::analysingCell (*page.main, 4)
+            && displayed == page.main->getActiveStaticFilters();
+    }, 8000), "The applied right cell never reached analysis");
+    page.main->setAnalysisStateChangedCallback ({});
+
+    const auto status = page.main->getSessionStatus();
+    check (status.installedTrackingCell == 2 && status.audibleTrackingCell == 4,
+           "The scene's audible right cell and the installed centre were confused");
+
+    // Redesign the bank while the retained field is off centre. The immutable
+    // graph seed is still the old centre, not the FIR that Analysis must show.
+    const auto right = displayed;
+    const auto oldCentre = Access::filters (*page.main);
+    Access::timeWindow (*page.main).setValue (9.0, juce::sendNotificationSync);
+    check (waitFor ([&] { return Access::bankReady (*page.main) && Access::filters (*page.main) != oldCentre; }),
+           "Replacement bank did not install");
+    check (page.main->getActiveStaticFilters() == right, "The replacement bank displaced the retained right cell");
+    AnalysisComponent analysis (*page.store, *page.engine);
+    analysis.setAnalysisData (page.main->getEffectiveMeasurementForAnalysis(), page.main->getActiveDesign(), right);
+    check (Access::playback (analysis) == XtcPlayback::retained, "Retained right cell was reported muted");
+    analysis.setAnalysisData ({}, {}, {});
+    check (Access::playback (analysis) == XtcPlayback::muted, "Missing tracked input was reported as playing");
     contains (page.label ("xtc.trackingHint").getText(), "머리", "Hint for a tracked field");
 }
 
@@ -1018,6 +1243,107 @@ void roomCorrectionNoticeSurvives()
     check (! asksForUpdate (page), "The notice stayed after a new measurement");
 }
 
+void roomCorrectionPerMeasurement()
+{
+    Page page;
+    auto& main = *page.main;
+    page.designed();
+    Access::measureBank (main, std::make_shared<HeadTrackedBrirBundle> (bundle()));
+    const auto select = [&] (int mode)
+    {
+        Access::mode (main).setSelectedId (mode, juce::sendNotificationSync);
+        check (waitFor ([&] { return mode == xtc_mode::measuredHeadTracking
+            ? Access::bankReady (main) : ! Access::busy (main) && Access::filters (main) != nullptr; }),
+            "Measurement switch: " + Access::status (main).toStdString());
+    };
+    main.notifyRoomCorrectionPlantChanged();
+    page.measured (brir (.2f));
+    check (! asksForUpdate (page), "Static BRIR still stale after replacement");
+    select (xtc_mode::measuredHeadTracking);
+    check (asksForUpdate (page), "Static replacement cleared the old tracking bank warning");
+    main.notifyRoomCorrectionPlantChanged();
+    Access::measureBank (main, std::make_shared<HeadTrackedBrirBundle> (bundle ("fresh")));
+    check (waitFor ([&] { return Access::bankReady (main); }), "New bank did not install");
+    check (! asksForUpdate (page), "Tracking bank still stale after replacement");
+    select (xtc_mode::personalizedStatic);
+    check (asksForUpdate (page), "Tracking replacement cleared the old static BRIR warning");
+}
+
+void roomChangeDuringCacheLoads()
+{
+    Page page;
+    auto& main = *page.main;
+    page.designed();
+    const auto first = main.getMeasurement();
+    saveBrir (page, brir (0.23f));
+    saveBundle (page, bundle());
+
+    // Neither completion can run on the message thread until we pump it.
+    Access::startCacheLoads (main);
+    main.notifyRoomCorrectionPlantChanged();
+    check (asksForUpdate (page), "Missing warning during the static load");
+    check (waitFor ([&] { return main.getMeasurement() != first && main.getProjectTrackingMeasurement()
+                                && ! Access::busy (main); }), "Pre-change files did not arrive");
+    check (asksForUpdate (page), "A late BRIR and its redesign cleared the room warning");
+
+    // There was no previous bundle when the room changed.
+    Access::mode (main).setSelectedId (xtc_mode::measuredHeadTracking, juce::sendNotificationSync);
+    check (waitFor ([&] { return Access::bankReady (main); }), "Late bundle was not designed");
+    check (asksForUpdate (page), "A late first bundle was mistaken for a new measurement");
+    const auto old = main.getProjectTrackingMeasurement();
+    saveBundle (page, bundle ("after room change"));
+    Access::startCacheLoads (main);
+    check (waitFor ([&] { return main.getProjectTrackingMeasurement() != old && Access::bankReady (main); }),
+           "Post-change bundle was not installed");
+    check (! asksForUpdate (page), "A post-change bundle did not clear the warning");
+}
+
+void roomChangeBeforeFirstCachePoll()
+{
+    Page page;
+    auto& main = *page.main;
+    page.designed();
+    const auto first = main.getMeasurement();
+    // No message pump between publication, the room change and the first poll.
+    saveBrir (page, brir (0.21f));
+    saveBundle (page, bundle());
+    main.notifyRoomCorrectionPlantChanged();
+    Access::startCacheLoads (main);
+    check (waitFor ([&] { return main.getMeasurement() != first && main.getProjectTrackingMeasurement()
+                                && ! Access::busy (main); }), "Unpolled pre-change files did not arrive");
+    check (asksForUpdate (page), "First poll assigned the old BRIR to the new room");
+    Access::mode (main).setSelectedId (xtc_mode::measuredHeadTracking, juce::sendNotificationSync);
+    check (waitFor ([&] { return Access::bankReady (main); }), "Unpolled bundle was not designed");
+    check (asksForUpdate (page), "First poll assigned the old tracking bank to the new room");
+}
+
+void roomChangeBetweenCacheWrites()
+{
+    Page page;
+    auto& main = *page.main;
+    page.designed();
+    const auto first = main.getMeasurement();
+    saveBrir (page, brir (0.21f));
+    saveBundle (page, bundle());
+    const auto file = page.store->getBrirCacheFile();
+    const juce::Time sameTime (1700000000000LL);
+    check (file.setLastModificationTime (sameTime), "Could not set the original timestamp");
+    const auto size = file.getSize();
+    const auto timestamp = file.getLastModificationTime();
+    main.notifyRoomCorrectionPlantChanged();
+    main.notifyRoomCorrectionPlantChanged();
+    saveBrir (page, brir (0.27f));
+    check (file.setLastModificationTime (sameTime), "Could not preserve the timestamp");
+    check (file.getSize() == size && file.getLastModificationTime() == timestamp, "Cache metadata did not match");
+    Access::startCacheLoads (main);
+    check (waitFor ([&] { return main.getMeasurement() != first && main.getProjectTrackingMeasurement()
+                                && ! Access::busy (main); }), "Replacement files did not arrive");
+    check (! asksForUpdate (page), "A same-size replacement was aged with the old BRIR");
+    Access::mode (main).setSelectedId (xtc_mode::measuredHeadTracking, juce::sendNotificationSync);
+    check (waitFor ([&] { return Access::bankReady (main); }), "Unchanged bank was not designed");
+    check (asksForUpdate (page), "A fresh BRIR made the unchanged bank current");
+}
+
 void textsNameVisibleControls()
 {
     Page page;
@@ -1190,13 +1516,17 @@ struct Document
         check (settle(), "The project controller is not idle at the start");
     }
     void answer (int choice) { ProjectPromptTestAccess::choose (ui, choice); }
-    bool settle() { return waitFor ([this] { page.play (16); return ! control.isBusy(); }); }
+    bool settle (double maximumMilliseconds = defaultWaitMs)
+    {
+        return waitFor ([this] { page.play (16); return ! control.isBusy(); }, maximumMilliseconds);
+    }
     juce::File file (const char* name) const { return page.folder.path.getChildFile (name); }
     std::string status() const { return ui.getStatus().toStdString(); }
     void save (const char* name)
     {
-        control.saveProjectFile (file (name));
-        check (settle() && file (name).existsAsFile() && ! ui.isModified(), std::string ("Save ") + name + ": " + status());
+        const auto target = file (name);
+        control.saveProjectFile (target, target.existsAsFile());
+        check (settle() && target.existsAsFile() && ! ui.isModified(), std::string ("Save ") + name + ": " + status());
     }
     persistence::SystemPresetSnapshot read (const char* name) const
     {
@@ -1257,11 +1587,14 @@ void projectWaitsForADesign()
         {
             check (doc.control.isBusy() && doc.ui.cancellationAvailable(), mode + what + " does not wait: " + doc.status());
             lacks (doc.ui.getStatus(), "다시 시도", mode + what + ", text while it waits");
-            check (doc.settle(), mode + what + " did not finish: " + doc.status());
+            // A bank design plus serialization and verification of five FIRs can
+            // exceed the normal bound under parallel load. Keep other waits unchanged.
+            const bool finished = doc.settle (tracking ? 60000 : defaultWaitMs);
+            check (finished, mode + what + " did not finish: " + doc.status());
         };
 
         edit (4.0);
-        doc.control.saveProjectFile (doc.file ("a.sparcproject"));
+        doc.control.saveProjectFile (doc.file ("a.sparcproject"), true);
         waits ("Save");
         check (! doc.ui.isModified(), mode + "Save: " + doc.status());
         checkSavedDesign (doc, "a.sparcproject", 4.0, tracking, mode + "Save");
@@ -1330,7 +1663,7 @@ void outdatedFilterIsRefusedAtOnce()
         check (! closed, mode + "Closed without saving");
         // The advised way out works, and an old close request does not come back.
         page.button ("xtc.generate").onClick();
-        doc.control.saveProjectFile (doc.file ("a.sparcproject"));
+        doc.control.saveProjectFile (doc.file ("a.sparcproject"), true);
         check (doc.settle() && ! doc.ui.isModified(), mode + "Save after generating: " + doc.status());
         pump (100);
         check (! closed, mode + "A refused close request came back");
@@ -1475,7 +1808,7 @@ void busyIsNotReadFromTheText()
         refusals = 0;
     };
     const auto file = doc.file ("a.sparcproject");
-    request ("Save", [&] { doc.control.saveProjectFile (file); }, "저장 완료");
+    request ("Save", [&] { doc.control.saveProjectFile (file, true); }, "저장 완료");
     request ("Open", [&] { doc.control.openProjectFile (file); }, "열기 완료");
     request ("New project", [&] { doc.control.newProject(); }, "새 프로젝트가 준비");
 
@@ -1491,13 +1824,13 @@ void busyIsNotReadFromTheText()
     };
     refusals = 3;
     waits = true;
-    doc.control.saveProjectFile (file);
+    doc.control.saveProjectFile (file, true);
     check (doc.control.isBusy() && ! doc.ui.getStatus().contains ("Wait"), "Renderer change: " + doc.status());
     check (doc.settle() && refusals == 0, "Renderer change: " + doc.status());
     contains (doc.ui.getStatus(), "저장 완료", "Renderer change");
     refusals = 1;
     waits = false;
-    doc.control.saveProjectFile (file);
+    doc.control.saveProjectFile (file, true);
     check (! doc.control.isBusy(), "Renderer error waits");
     contains (doc.ui.getStatus(), "Check the field parameters.", "Renderer error");
 
@@ -1548,7 +1881,9 @@ const Suite suite { "xtcpage", {
     { "F2-missing-source", missingSourceSaysMuted },
     { "F2-unsupported", oldFilterNeedsNoGenerator },
     { "F3-card", cardAgreesWithTheSound },
+    { "scene-prewarm", replaceWhileSceneWarms },
     { "F4-tracking", trackedXtcFollowsTheHead },
+    { "tracking-split-partition", trackedCellChangesWithinPartition },
     { "F5-audible", audibleXtcIsNotCalledBypassed },
     { "F5-button", deadBypassButtonIsHidden },
     { "F6-generate", generatesAgain },
@@ -1556,6 +1891,10 @@ const Suite suite { "xtcpage", {
     { "F8-source-report", sourceReportIsCurrent },
     { "F9-manual-race", manualRaceDisablesUnusedControls },
     { "F10-room-notice", roomCorrectionNoticeSurvives },
+    { "room-per-measurement", roomCorrectionPerMeasurement },
+    { "room-cache-race", roomChangeDuringCacheLoads },
+    { "room-cache-first-poll", roomChangeBeforeFirstCachePoll },
+    { "room-cache-replace", roomChangeBetweenCacheWrites },
     { "F11-texts", textsNameVisibleControls },
     { "F11-busy", waitsForABusyRenderer },
     { "F11-busy-bank", bankWaitsForABusyRenderer },

@@ -8,6 +8,10 @@ namespace xtc { struct RoutingState; }
 namespace xtc::measurements
 {
 struct RoomCorrectionStageResult;
+struct AcousticTimingMetadata;
+// Direct arrivals store the same relative delay in two units. Other timing
+// modes do not use that pair (reference-aligned LFE uses its crop origin).
+bool hasConsistentRelativeDelay (const AcousticTimingMetadata&, double sampleRate) noexcept;
 inline constexpr int acousticSincRadius = 128;
 // Full linear support, including acousticSincRadius samples of common guard.
 std::vector<float> delayAcousticFraction (const std::vector<float>&, double fraction,

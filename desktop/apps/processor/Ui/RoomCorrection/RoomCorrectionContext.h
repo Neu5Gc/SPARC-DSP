@@ -6,6 +6,7 @@
 #include "Measurements/RoomCorrectionWorkspace.h"
 #include "Ui/Routing/RoutingComponent.h"
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <vector>
 
@@ -54,7 +55,8 @@ class ApplyFeedback final : private juce::Timer
 {
 public:
     void watch (const measurements::RoomCorrectionApplyRequest& request, RoutingComponent& routing,
-                measurements::RoomCorrectionWorkspace& workspace, std::function<void(juce::String)> done)
+                measurements::RoomCorrectionWorkspace& workspace, std::function<void(juce::String)> done,
+                std::chrono::milliseconds timeout = std::chrono::seconds (30))
     {
         // A FIR that failed to restore earlier also reads as rejected until this request replaces it.
         std::vector<int> failedBefore;
@@ -62,12 +64,21 @@ public:
             if (routing.getHardwareOutputFirStatus (channel.outputChannel).phase == measurements::RoomCorrectionApplyPhase::rejected)
                 failedBefore.push_back (channel.outputChannel);
         poll = [&routing, &workspace, request, done = std::move (done), failedBefore = std::move (failedBefore),
-                polls = 0, epoch = workspace.replacementGeneration()] (bool timer) mutable
+                deadline = std::chrono::steady_clock::now() + timeout, polls = 0, epoch = workspace.replacementGeneration()] (bool timer) mutable
         {
             if (epoch != workspace.replacementGeneration()) return true;
             if (workspace.appliedRevision() == request.requestId)
             {
                 done (juce::String::fromUTF8 ("출력 보정 세트를 적용했습니다."));
+                return true;
+            }
+            // A malformed file can be retired before routing recovers its ID.
+            // Both owners check the ID again in case another request took over.
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                routing.expireRoomCorrectionApply (request.requestId);
+                workspace.discardPendingApply (request.requestId);
+                done (juce::String::fromUTF8 ("보정 적용 확인 시간이 초과되었습니다. 출력 상태를 확인한 뒤 다시 시도하세요."));
                 return true;
             }
             if (!timer) return false;
@@ -79,6 +90,7 @@ public:
                 const auto state = routing.getHardwareOutputFirStatus (channel.outputChannel);
                 if (state.phase == measurements::RoomCorrectionApplyPhase::rejected)
                 {
+                    workspace.discardPendingApply (request.requestId);
                     const auto message = state.stateText.containsIgnoreCase ("matrix")
                         ? juce::String::fromUTF8 ("행렬 보정을 해제하고 다시 적용하세요.")
                         : state.stateText.containsIgnoreCase ("changed") || state.stateText.contains (juce::String::fromUTF8 ("바뀌"))

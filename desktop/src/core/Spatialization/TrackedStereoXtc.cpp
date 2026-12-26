@@ -402,6 +402,11 @@ bool TrackedStereoXtc::prepareWithWorker(std::shared_ptr<const TrackedStereoXtcD
                     if(cancelled())break;
                     // Invalid snapshots cannot become publishable when a slot is released.
                     if(snapshot.error.isEmpty())snapshot.error=transferError(snapshot.transfer,support);
+                    // This is the only publisher and the previous generation has
+                    // already released its old slot. A failed FFT (e.g. overflow
+                    // from finite taps) cannot recover by retrying the same batch.
+                    if(snapshot&&!convolver.publishLiveFilters(snapshot.transfer,desired.generation))
+                        snapshot.error=juce::String::fromUTF8("추적 필터를 적용할 수 없습니다. 측정 응답의 크기를 확인하세요.");
                     if(!snapshot)
                     {
                         failedGeneration.store(desired.generation);
@@ -411,9 +416,6 @@ bool TrackedStereoXtc::prepareWithWorker(std::shared_ptr<const TrackedStereoXtcD
                     }
                     else
                     {
-                        while(!cancelled()&&!convolver.publishLiveFilters(snapshot.transfer,desired.generation))
-                            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                        if(cancelled())break;
                         published=desired;
                         std::lock_guard<std::mutex> lock(detailMutex);
                         lastError.clear();

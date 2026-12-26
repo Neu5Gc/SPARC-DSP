@@ -310,11 +310,13 @@ void RoomCorrectionStageSession::releaseCutsOfRemovedFilters()
     std::vector<bool> filtered;
     for(const auto& output:route.outputChannels)filtered.push_back(output.convolution.mode!=InputConvolutionMode::off);
     const auto before=std::exchange(filteredOutputs,filtered);
-    if(before.size()!=filtered.size() || workspace->replacementGeneration()!=replacementGeneration)return;
+    if(workspace->replacementGeneration()!=replacementGeneration)return;
     const auto user=workspace->withUserGains(route);
     for(size_t i=0;i<filtered.size();++i) {
         const auto gain=user.outputChannels[i].dsp.gainDb;
-        if(!before[i] || filtered[i] || gain==route.outputChannels[i].dsp.gainDb || routing.isHardwareOutputMatrixOwned((int)i))continue;
+        if(filtered[i] || gain==route.outputChannels[i].dsp.gainDb || routing.isHardwareOutputMatrixOwned((int)i))continue;
+        // Apply and removal may share one asynchronous change notification.
+        if((before.size()!=filtered.size() || !before[i]) && !workspace->hasUnobservedFilter((int)i))continue;
         // The cut made room for the FIR that is gone now. One try per removal: a refused edit must not repeat.
         routing.editOutputLive((int)i,false,gain);
         status=juce::String::fromUTF8("보정을 제거한 출력 ")+juce::String((int)i+1)+juce::String::fromUTF8(" 게인을 보정 전 값 ")
@@ -357,7 +359,15 @@ void RoomCorrectionStageSession::setDisplaySmoothing(FractionalOctaveSmoothingMo
 bool RoomCorrectionStageSession::isPredictionCurrent()const
 {
     if(!isCurrent(RoomCorrectionStage::correction) || !correction->prediction || !correction->prediction->valid)return false;
-    return predictedDelays==mixDelays(plannedRouting());
+    const auto route = plannedRouting();
+    // A gain edit re-renders the preview without changing the original design stamp.
+    // Undoing the edit can restore that stamp even if the new render was cancelled.
+    return predictedDelays == mixDelays (route)
+        && std::all_of (correction->outputs.begin(), correction->outputs.end(), [&] (const auto& output)
+        {
+            return juce::isPositiveAndBelow (output.outputIndex, (int) route.outputChannels.size())
+                && output.userGainDb == route.outputChannels[(size_t) output.outputIndex].dsp.gainDb;
+        });
 }
 void RoomCorrectionStageSession::refreshPrediction()
 {
@@ -551,18 +561,19 @@ void RoomCorrectionStageSession::apply()
     request.expectedOutputPlantIdentifier=roomCorrectionPlantSignature(engine.getRoutingState());request.createdUtc=juce::Time::getCurrentTime().toISO8601(true);
     std::vector<juce::File> files;
     for(const auto& o:correction->outputs){
-        const auto mixDelay=route.outputChannels[(size_t)o.outputIndex].dsp.delayMs;
+        const auto& dsp=route.outputChannels[(size_t)o.outputIndex].dsp;
+        const auto mixDelay=dsp.delayMs;
         auto filter=o.composed.impulseResponse;if(o.inverted)for(auto& x:filter)x=-x;
         auto file=directory.getNonexistentChildFile("rc-combined-"+o.speakerPosition,".wav",false);files.push_back(file);
         if(!exportCorrectionFilter({filter,o.composed.sampleRate,mixDelay,o.speakerPosition},file,error))break;
         const auto stableId=measurementPathStableId(o.measurement.key);
         request.channels.push_back({o.outputIndex,file.getFullPathName(),mixDelay,"Acoustic crossover x full correction",o.measurement.outputRole,false,false,
-            stableId,o.speakerPosition,o.measurement.analysisRevision,o.measurement.analysisRevision,o.userGainDb});
+            stableId,o.speakerPosition,o.measurement.analysisRevision,o.measurement.analysisRevision,dsp.gainDb});
         auto it=std::find_if(snapshot.designs.begin(),snapshot.designs.end(),[&](const auto& e){return e.stableId==stableId;});
         if(it!=snapshot.designs.end()){
             it->included=true;it->settings=settings.correction;it->settings.technicalTarget=false;
             it->settings.conditioningMode=o.measurement.acousticTiming.status==AcousticTimingStatus::referenceAligned?CorrectionConditioningMode::referenceAligned:CorrectionConditioningMode::legacy;
-            RoomCorrectionDesignPreview preview;preview.sourceRevision=o.measurement.analysisRevision;preview.appliedDelayMs=mixDelay;preview.appliedGainDb=o.userGainDb;
+            RoomCorrectionDesignPreview preview;preview.sourceRevision=o.measurement.analysisRevision;preview.appliedDelayMs=mixDelay;preview.appliedGainDb=dsp.gainDb;
             preview.composedStages=true;preview.design=o.composed;preview.design.impulseResponse=std::move(filter);it->preview=std::move(preview);
         }
     }

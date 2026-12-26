@@ -138,14 +138,6 @@ bool ManagedOpenSeeFaceSource::start (
         }
 
         const auto receiverStateNow = receiver.snapshot();
-        const auto nowSeconds = OpenSeeFaceUdpReceiver::nowSeconds();
-        if (receiverStateNow.latestPose.has_value()
-            && classifyFreshness (&*receiverStateNow.latestPose, nowSeconds).freshness
-                   == Freshness::fresh)
-        {
-            return true;
-        }
-
         if (receiverStateNow.lastLifecycleError.isNotEmpty())
             return failReadiness ("OpenSeeFace receiver failed while waiting for a pose: "
                                   + receiverStateNow.lastLifecycleError);
@@ -175,6 +167,19 @@ bool ManagedOpenSeeFaceSource::start (
             if (failure.isEmpty())
                 failure = "OpenSeeFace exited before producing a valid pose.";
             return failReadiness (failure);
+        }
+
+        // A final datagram can outlive its sender. Check both endpoints
+        // before accepting a pose or the no-face timeout.
+        if (! receiverStateNow.listening)
+            return failReadiness ("Managed webcam helper or loopback receiver is not running.");
+
+        const auto nowSeconds = OpenSeeFaceUdpReceiver::nowSeconds();
+        if (receiverStateNow.latestPose.has_value()
+            && classifyFreshness (&*receiverStateNow.latestPose, nowSeconds).freshness
+                   == Freshness::fresh)
+        {
+            return true;
         }
 
         // The helper has kept the camera for the whole period. Nobody sitting in

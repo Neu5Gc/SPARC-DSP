@@ -23,7 +23,7 @@ bool installedSceneUsesXtc (const spatial::SpatialGraphDesign&) noexcept;
 class RoutingInteractionController final : private juce::Timer
 {
 public:
-    // Edits with the same kind and channel replace each other while they wait.
+    // A batch replaces only a batch targeting the same set of physical outputs.
     enum class EditKind { eq, gain, delay, filter, calibration, links };
     using Edit = std::function<void (RoutingState&)>;
     using EditResult = std::function<void (bool installed, const juce::String& error)>;
@@ -37,7 +37,8 @@ public:
 
     // An output crossfade takes 50 ms and mouse edits arrive faster. The newest
     // value waits here and is installed as soon as the engine accepts it.
-    void submitEdit (EditKind, ChannelLayer, int channelIndex, Edit, EditResult = {});
+    void submitEdit (EditKind, ChannelLayer, int channelIndex, Edit, EditResult = {},
+                     std::vector<int> batchOutputs = {});
     void cancelEdit (EditKind, ChannelLayer, int channelIndex);
     bool hasPendingEdits() const noexcept { return ! pendingEdits.empty(); }
     void applyPendingEdits (RoutingState&) const;
@@ -53,6 +54,7 @@ private:
         int channel;
         Edit apply;
         EditResult finished;
+        std::vector<int> batchOutputs;
     };
     struct Context
     {
@@ -70,6 +72,7 @@ private:
     std::unique_ptr<juce::FileChooser> pendingFileChooser;
     std::vector<Pending> pendingEdits, failedEdits;
     juce::String failure;
+    bool failureAwaitingFlush = false;
     Context context;
     bool installing = false;
     int waitedTicks = 0;

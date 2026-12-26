@@ -265,7 +265,7 @@ private:
     struct WebcamBackend
     {
         std::function<HeadTrackingCameraListResult (const juce::String&)> listCameras;
-        std::function<std::unique_ptr<ManagedOpenSeeFaceProcess>()> createHelper;
+        std::function<std::unique_ptr<ManagedOpenSeeFaceSource>()> createSource;
         int startupTimeoutMs = 10000;
     } webcamBackend;
     [[nodiscard]] std::unique_ptr<ManagedOpenSeeFaceSource> createWebcamSource() const;

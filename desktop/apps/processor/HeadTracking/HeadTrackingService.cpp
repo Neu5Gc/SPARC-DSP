@@ -486,6 +486,33 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         && managedWebcamSelectionsReferToSamePhysicalCamera (
             previous.managedWebcam, desired.managedWebcam);
 
+    // A helper can exit between readiness and cutover. Recheck under
+    // the publication lock before retiring any active source or reference.
+    std::unique_ptr<ManagedOpenSeeFaceSource> managedToStop;
+    const auto publishWebcam = [this, &managedToStop] (std::unique_ptr<ManagedOpenSeeFaceSource>& source,
+                                                      const HeadTrackingConfig& configToPublish,
+                                                      juce::String& failure)
+    {
+        const juce::ScopedLock lock (stateLock);
+        const auto ready = source->snapshot();
+        if (! ready.requested || ! ready.receiver.listening || ! ready.process.running
+            || ready.lastError.isNotEmpty())
+        {
+            failure = ready.lastError.isNotEmpty() ? ready.lastError
+                : juce::String ("Managed webcam helper or loopback receiver is not running.");
+            return false;
+        }
+
+        managedToStop = std::move (managedWebcamSource);
+        managedWebcamSource = std::move (source);
+        currentConfig = configToPublish;
+        referenceSample.reset();
+        previousReferenceSample.reset();
+        ++referenceGeneration;
+        lastConfigurationError = {};
+        return true;
+    };
+
     if (samePhysicalCamera)
     {
         // A same-device replacement must stop the existing helper first. This
@@ -507,17 +534,10 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         auto candidate = createWebcamSource();
         juce::String candidateError;
         if (candidate->start (makeManagedSourceConfig (desired.managedWebcam, webcamBackend.startupTimeoutMs),
-                              candidateError))
-        {
-            const juce::ScopedLock lock (stateLock);
-            managedWebcamSource = std::move (candidate);
-            currentConfig = std::move (desired);
-            referenceSample.reset();
-            previousReferenceSample.reset();
-            ++referenceGeneration;
-            lastConfigurationError = {};
+                              candidateError)
+            && publishWebcam (candidate, desired, candidateError))
             return true;
-        }
+        candidate.reset(); // Release the same camera before a rollback.
 
         if (currentWorkerShouldExit())
         {
@@ -536,16 +556,9 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         auto rollback = createWebcamSource();
         juce::String rollbackError;
         if (rollback->start (makeManagedSourceConfig (previous.managedWebcam, webcamBackend.startupTimeoutMs),
-                             rollbackError))
+                             rollbackError)
+            && publishWebcam (rollback, previous, rollbackError))
         {
-            const juce::ScopedLock lock (stateLock);
-            managedWebcamSource = std::move (rollback);
-            currentConfig = previous;
-            // Rollback restores configuration, but this is a new helper session.
-            referenceSample.reset();
-            previousReferenceSample.reset();
-            ++referenceGeneration;
-            lastConfigurationError = {};
             error = "Managed webcam reconfiguration failed; the previous configuration was restored: "
                   + candidateError;
             return false;
@@ -563,33 +576,17 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
         return false;
     }
 
-    auto candidate = createWebcamSource();
-    if (! candidate->start (makeManagedSourceConfig (desired.managedWebcam, webcamBackend.startupTimeoutMs), error))
-    {
-        if (! commitIfLatest())
-            return false;
-        retainFailedConfigWhenNoSourceIsActive();
-        return false;
-    }
-
     // A different camera can become ready without disturbing the active one.
     // If superseded during readiness, discard only the unused candidate.
+    auto candidate = createWebcamSource();
+    const auto started = candidate->start (
+        makeManagedSourceConfig (desired.managedWebcam, webcamBackend.startupTimeoutMs), error);
     if (! commitIfLatest())
-    {
-        candidate->stop();
         return false;
-    }
-
-    std::unique_ptr<ManagedOpenSeeFaceSource> managedToStop;
+    if (! started || ! publishWebcam (candidate, desired, error))
     {
-        const juce::ScopedLock lock (stateLock);
-        managedToStop = std::move (managedWebcamSource);
-        managedWebcamSource = std::move (candidate);
-        currentConfig = std::move (desired);
-        referenceSample.reset();
-        previousReferenceSample.reset();
-        ++referenceGeneration;
-        lastConfigurationError = {};
+        retainFailedConfigWhenNoSourceIsActive();
+        return false;
     }
 
     receiver.stopListening();
@@ -600,8 +597,8 @@ bool HeadTrackingService::applyConfigUnderLifecycleLock (
 
 std::unique_ptr<ManagedOpenSeeFaceSource> HeadTrackingService::createWebcamSource() const
 {
-    return std::make_unique<ManagedOpenSeeFaceSource> (
-        webcamBackend.createHelper ? webcamBackend.createHelper() : nullptr);
+    return webcamBackend.createSource ? webcamBackend.createSource()
+                                      : std::make_unique<ManagedOpenSeeFaceSource>();
 }
 
 HeadTrackingConfig HeadTrackingService::config() const

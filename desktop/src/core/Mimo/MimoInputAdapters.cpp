@@ -147,6 +147,8 @@ Capture capturePhysical(const measurements::RoomCorrectionWorkspace::Snapshot& s
             const int peak=path.validatedDirectPeakSample>=0?path.validatedDirectPeakSample:(detected?detected.peakSample:-1);
             require(peak>=0&&peak<(int)path.impulseSamples.size()-1,"Measured direct arrival is unavailable. Select a valid measurement before MIMO generation.");
             const auto& timing=path.acousticTiming;auto& t=times[p];
+            require(measurements::hasConsistentRelativeDelay(timing,path.sampleRate),
+                    "Measured relative delay in samples and milliseconds disagrees.");
             const double origin=timing.status==measurements::AcousticTimingStatus::referenceAligned?timing.referenceOriginSample:peak-timing.relativeDelaySamples;
             bool topology=currentTopology.isNotEmpty()&&path.capturedTopologyIdentifier==currentTopology&&path.capturedOutputChannelCount==(int)routing.outputChannels.size()&&path.capturedOutputRoles.size()==routing.outputChannels.size();
             for(size_t index=0;topology&&index<routing.outputChannels.size();++index)topology=path.capturedOutputRoles[index]==routing.outputChannels[index].role;

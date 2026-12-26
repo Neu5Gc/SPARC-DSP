@@ -304,7 +304,7 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
                                     std::memory_order_release);
     requestedOutputCallbackMs.store (juce::jmax (0.0, outputCallbackMs), std::memory_order_release);
     requested.store (true, std::memory_order_release);
-    running.store (false, std::memory_order_release);
+    setCaptureRunning (false);
     runningSampleRate.store (0.0, std::memory_order_release);
     sourceChannelCount.store (0, std::memory_order_release);
     capturedFrameCount.store (0, std::memory_order_release);
@@ -340,10 +340,19 @@ bool WasapiLoopbackCapture::start (const juce::String& deviceId,
     return true;
 }
 
+void WasapiLoopbackCapture::setCaptureRunning (bool live) noexcept
+{
+    // The producer and the control thread may both observe the same stop.
+    auto generation = getFormatGeneration();
+    while ((generation & 1u) != (live ? 1u : 0u))
+        if (formatGeneration.compare_exchange_weak (generation, generation + 1u, std::memory_order_acq_rel))
+            break;
+}
+
 bool WasapiLoopbackCapture::stop (int timeoutMs)
 {
     requested.store (false, std::memory_order_release);
-    running.store (false, std::memory_order_release);
+    setCaptureRunning (false);
 
     if (isThreadRunning())
     {
@@ -377,7 +386,7 @@ void WasapiLoopbackCapture::readInto (juce::AudioBuffer<float>& destination, int
     const auto measurementContinuity = measurementDiscontinuityCount();
     measurementReadReady.store (false, std::memory_order_release);
 
-    if (! requested.load (std::memory_order_acquire) || ! running.load (std::memory_order_acquire) || numSamples <= 0)
+    if (! requested.load (std::memory_order_acquire) || ! captureRunning() || numSamples <= 0)
         return;
 
     const auto sampleRate = runningSampleRate.load (std::memory_order_acquire);
@@ -515,6 +524,8 @@ void WasapiLoopbackCapture::readInto (juce::AudioBuffer<float>& destination, int
 
     // A suspended reader may have been lapped during this copy. Slot loads
     // are atomic, but the block may contain more than one generation.
+    if (workerTestHooks != nullptr && workerTestHooks->beforeReadValidation != nullptr)
+        workerTestHooks->beforeReadValidation (*this, workerTestHooks->context);
     if (writeFrameIndex.load(std::memory_order_acquire) - (std::uint64_t) firstRenderedFrame >= ringCapacityFrames)
     {
         destination.clear();
@@ -576,7 +587,7 @@ void WasapiLoopbackCapture::readNativeMeasurement (juce::AudioBuffer<float>& des
     measurementReadReady.store (false, std::memory_order_release);
     const auto channels = std::min (getCapturedChannelCount(), destination.getNumChannels());
     const auto rate = runningSampleRate.load (std::memory_order_acquire);
-    if (! requested.load() || ! running.load() || channels == 0 || rate <= 0.0
+    if (! requested.load() || ! captureRunning() || channels == 0 || rate <= 0.0
         || numSamples <= 0 || numSamples > destination.getNumSamples())
         return;
 
@@ -645,7 +656,7 @@ std::uint64_t WasapiLoopbackCapture::measurementDiscontinuityCount() const noexc
 bool WasapiLoopbackCapture::measurementStreamReady() const noexcept
 {
     return requested.load (std::memory_order_acquire)
-        && running.load (std::memory_order_acquire)
+        && captureRunning()
         && sourceChannelCount.load (std::memory_order_acquire) > 0
         && runningSampleRate.load (std::memory_order_acquire) > 0.0
         && ! readNeedsReprime.load (std::memory_order_acquire)
@@ -655,6 +666,10 @@ bool WasapiLoopbackCapture::measurementStreamReady() const noexcept
 
 int WasapiLoopbackCapture::getCapturedChannelCount() const noexcept
 {
+    // A tap format change can stop the producer before stop() joins it.
+    // Only the historical count remains valid between capture sessions.
+    if (! requested.load (std::memory_order_acquire) || ! captureRunning())
+        return 0;
     return juce::jlimit (0,
                          maximumCapturedChannels,
                          sourceChannelCount.load (std::memory_order_acquire));
@@ -672,7 +687,7 @@ LoopbackCaptureDiagnostics WasapiLoopbackCapture::getDiagnostics() const
     LoopbackCaptureDiagnostics diagnostics;
     diagnostics.supported = isSupported();
     diagnostics.requested = requested.load (std::memory_order_acquire);
-    diagnostics.running = diagnostics.requested && running.load (std::memory_order_acquire);
+    diagnostics.running = diagnostics.requested && captureRunning();
     diagnostics.sampleRate = runningSampleRate.load (std::memory_order_acquire);
     diagnostics.sourceChannels = getCapturedChannelCount();
     diagnostics.requestedTargetLatencyMs = requestedTargetLatencyMs.load (std::memory_order_acquire);
@@ -838,7 +853,7 @@ void WasapiLoopbackCapture::run()
     const auto capturedChannels = juce::jmin ((int) mixFormat->nChannels, maximumCapturedChannels);
     sourceChannelCount.store (capturedChannels, std::memory_order_release);
     lastKnownSourceChannelCount.store (capturedChannels, std::memory_order_release);
-    running.store (true, std::memory_order_release);
+    setCaptureRunning (true);
     const auto* extensible = mixFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE
         ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*> (mixFormat)
         : nullptr;
@@ -942,8 +957,8 @@ void WasapiLoopbackCapture::run()
         wait (2);
     }
 
+    setCaptureRunning (false);
     audioClient->Stop();
-    running.store (false, std::memory_order_release);
     releaseCom (captureClient);
     CoTaskMemFree (mixFormat);
     releaseCom (audioClient);
@@ -993,21 +1008,21 @@ void WasapiLoopbackCapture::run()
     sourceChannelCount.store (capturedChannels, std::memory_order_release);
     lastKnownSourceChannelCount.store (capturedChannels, std::memory_order_release);
     selfProcessExcluded.store (startResult.selfProcessExcluded, std::memory_order_release);
-    running.store (true, std::memory_order_release);
+    setCaptureRunning (true);
 
     while (! threadShouldExit())
     {
         wait (200);
         if (!threadShouldExit() && !tap.isRunning())
         {
-            running.store(false, std::memory_order_release);
+            setCaptureRunning (false);
             recordMeasurementDiscontinuity();
             setLastError(juce::String::fromUTF8("시스템 재생음 연결이 바뀌었습니다. 장치와 48 kHz 설정을 확인하세요."));
             break;
         }
     }
 
-    running.store (false, std::memory_order_release);
+    setCaptureRunning (false);
     tap.stop();
 #else
     setLastError ("WASAPI input is only available on Windows.");

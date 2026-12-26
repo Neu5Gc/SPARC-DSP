@@ -59,7 +59,7 @@ def check_bundle(app, expected, tag=None):
         require(isinstance(info.get(key), str) and info[key].strip(), f"Missing {key}")
     require(str(info.get("CFBundleIconFile", "")).strip(), "Missing app icon")
     require(info.get("CFBundleShortVersionString") == source_version(), "App version differs from the source")
-    version(info.get("LSMinimumSystemVersion"))
+    supported_minimum(info.get("LSMinimumSystemVersion"))
 
 
 def source_version():
@@ -72,6 +72,12 @@ def version(text):
     return tuple(int(n) for n in (text + ".0").split(".")[:3])
 
 
+def supported_minimum(text):
+    minimum = version(text)
+    require(minimum <= (14, 2, 0), "The release must support macOS 14.2")
+    return minimum
+
+
 def check_runtime(entitlements, signature, build, minimum):
     """Judge codesign and vtool output. Kept apart from the tools so that tests can run anywhere."""
     granted = plistlib.loads(entitlements) if entitlements.strip() else {}
@@ -79,8 +85,9 @@ def check_runtime(entitlements, signature, build, minimum):
         require(granted.get(key) is True, f"Missing entitlement: {key}")
     flags = re.search(r"flags=0x[0-9a-f]+\(([^)]*)\)", signature)
     require(flags and "runtime" in flags[1].split(","), "Sign with the hardened runtime")
-    oldest = re.search(r"^\s*minos\s+([0-9.]+)", build, re.M)
-    require(oldest and version(oldest[1]) <= version(minimum),
+    promised = supported_minimum(minimum)
+    targets = re.findall(r"^\s*minos\s+(\S+)", build, re.M)
+    require(targets and all(version(target) <= promised for target in targets),
             "The executable needs a newer macOS than Info.plist promises")
 
 def verify_macos(app):

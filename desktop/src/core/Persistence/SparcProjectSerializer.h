@@ -42,7 +42,7 @@ class SparcProjectSerializer
   public:
     static bool saveRoomCorrectionWorkspace (const juce::File &target,
                                              const measurements::RoomCorrectionWorkspace::Snapshot &snapshot,
-                                             juce::String &error);
+                                             juce::String &error, bool allowOverwrite = false);
 
     /** Does not modify snapshot if validation fails. */
     static bool loadRoomCorrectionWorkspace (const juce::File &source,

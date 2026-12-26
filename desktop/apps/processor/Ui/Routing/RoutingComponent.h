@@ -109,6 +109,7 @@ public:
     HardwareOutputFirStatus getHardwareOutputFirStatus (int outputIndex) const;
     void noteRoomCorrectionApplyPending (
         const measurements::RoomCorrectionApplyRequest&);
+    void expireRoomCorrectionApply (const juce::String& requestId);
     std::function<void(const juce::String&)> onRoomCorrectionApplied;
     void adoptSystemPresetRouting();
     void openHardwareOutputEq (int outputIndex);
@@ -178,6 +179,8 @@ private:
         const RoutingState& next);
     void restoreState();
     void tryRestoreSavedRouting();
+    int liveRestoreInputCount() const;
+    void applySavedRouting (std::uint64_t generation, int inputCount);
     RoutingState desiredRoutingState() const;
     void saveState() const;
     bool syncEngineToState (juce::String* failureReason = nullptr);

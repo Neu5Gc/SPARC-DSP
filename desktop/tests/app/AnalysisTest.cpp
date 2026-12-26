@@ -477,12 +477,7 @@ std::shared_ptr<spatial::SpatialGraph> scene (AudioEngine& engine, bool xtcScene
         if (i < 2) d.outputs.push_back ({ i, i, { 1.f } });
     }
     d.outputFilters = filters;
-    if (xtcScene)
-    {
-        auto bank = std::make_shared<RmsFirBank>();
-        bank->taps = { std::vector<float> { 1.f }, { -.1f }, { -.1f }, { 1.f } };
-        d.physicalXtc = bank;
-    }
+    if (xtcScene) d.physicalXtc = engine.getRendererXtcCoefficients();
     juce::String error;
     auto graph = std::make_shared<SpatialGraph>();
     check (graph->prepare (std::move (d), 512, nullptr, error), "Prepare scene: " + error.toStdString());
@@ -582,10 +577,60 @@ void sceneXtcState()
     Checks::toggleDetails (page.a());
     check (xtcLine (page).contains (ko ("사용 중")), "An audible XTC scene is reported as: " + xtcLine (page).toStdString());
     check (page.engine.isXtcBypassed(), "The old switch must stay on for this case");
+    page.engine.setSpeakerOutputSuppressed (true);
+    check (waitFor ([&] { return xtcLine (page).contains (ko ("음소거")); }), "Speaker suppression reported as playing");
+    page.engine.setSpeakerOutputSuppressed (false);
+    check (waitFor ([&] { return xtcLine (page).contains (ko ("사용 중")); }), "Speaker resume not shown");
+    const auto other = makeFixture (0.5f, 400.0f, 1024);
+    auto replacement = page.engine.prepareStaticFilterInstall (*other.filters);
+    check (replacement && page.engine.installPreparedStaticFilters (replacement, true), "Protected replacement");
+    page.a().setAnalysisData (nullptr, nullptr, nullptr);
+    page.settle();
+    check (Checks::summary (page.a()).contains (ko ("음소거")), "Missing scene filter reported as playing");
+    page.load (other);
+    check (xtcLine (page).contains (ko ("음소거")), "A mismatched scene reported as playing");
     // The line follows the scene without a new analysis.
     page.engine.disableSpatialGraph();
-    check (waitFor ([&] { playSilence (page.engine, 4); page.engine.reclaimSpatialTransition(); return ! xtcLine (page).contains (ko ("사용 중")); }, 5000), "The line did not follow the disabled scene");
+    check (waitFor ([&] { playSilence (page.engine, 4); page.engine.reclaimSpatialTransition(); return xtcLine (page).contains (ko ("사용 안 함")); }, 5000), "The line did not follow the disabled scene");
 }
+void analysisWhileSceneWarms()
+{
+    Page page;
+    auto& engine = page.engine;
+    const ScopedOutputs outputs (engine);
+    installOutputs (engine);
+    auto first = engine.prepareStaticFilterInstall (*standard().filters);
+    check (first && engine.installPreparedStaticFilters (first, true), "Install A");
+    const auto a = scene (engine, true);
+    acceptScene (engine, a);
+    page.load (standard());
+    Checks::toggleDetails (page.a());
+
+    const auto replace = [&] (const Fixture& source)
+    {
+        auto prepared = engine.prepareStaticFilterInstall (*source.filters);
+        std::uint64_t id = 0;
+        check (prepared && engine.installPreparedStaticFiltersWithActiveCrossfade (prepared, true, id)
+                   == AudioEngine::ActiveStaticFilterInstallResult::installed && id == 0, "Stage scene FIR");
+    };
+    const auto second = makeFixture (0.4f, 350.f, 1024);
+    replace (second);
+    const auto b = scene (engine, true);
+    juce::String error;
+    check (engine.installSpatialGraph (b, engine.getRoutingRevision(), error), error.toStdString());
+    replace (makeFixture (0.3f, 700.f, 2048));
+    page.load (standard());
+    check (engine.getAcceptedSpatialState().graph == a && xtcLine (page).contains (ko ("이전 필터 사용 중")),
+           "Analysis lost A during B warmup");
+    check (waitFor ([&] {
+        playSilence (engine, 16);
+        engine.reclaimSpatialTransition();
+        return engine.getAcceptedSpatialState().graph == b;
+    }), "B did not finish warming");
+    page.load (second);
+    check (xtcLine (page).contains (ko ("이전 필터 사용 중")), "Analysis reported B muted after C was staged");
+}
+
 void sceneWithoutXtc()
 {
     Page page;
@@ -1277,6 +1322,7 @@ void hiddenWindow()
 const Suite suite { "analysis", {
     { "cancel", cancelObsoleteJob }, { "hidden-job", hiddenPageStopsJob }, { "smoother-equality", smootherEquality },
     { "display-curves", displayCurves }, { "developer-plots", developerPlots }, { "comparison-level", comparisonLevel },
+    { "scene-prewarm", analysisWhileSceneWarms },
     { "scene-xtc", sceneXtcState }, { "scene-plain", sceneWithoutXtc }, { "busy-text", busyText },
     { "design-only", designWithoutFilter }, { "keep-while-busy", keepWhileBusy }, { "korean", koreanPage },
     { "frequency-ticks", frequencyTicks }, { "colours", colours }, { "focus-ring", focusRing }, { "reset-after-fit", resetAfterFit },

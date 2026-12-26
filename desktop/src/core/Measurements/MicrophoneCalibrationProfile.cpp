@@ -668,9 +668,17 @@ MicrophoneCalibrationLoadResult loadMicrophoneCalibrationFile (const juce::File&
         }
         if (! readable[0] || ! readable[1])
             return refuse (row, notNumbers);
-        // "1 000" with a blank as thousands separator would read as 1 Hz and 0 dB.
-        if (row.fields[0].length() <= 3 && row.fields[0].containsOnly ("0123456789")
-            && row.fields[1].length() >= 3 && row.fields[1][0] == '0' && isDigit (row.fields[1][1]) && isDigit (row.fields[1][2]))
+        // A space-grouped frequency such as "1 125 -2.0" is ambiguous
+        // with a level and phase. Explicit tab/CSV columns have no such ambiguity.
+        const auto& first = row.fields[0];
+        const auto leadingDigits = first.substring (anySigned (0) ? 1 : 0);
+        const auto& second = row.fields[1];
+        const auto group = second.initialSectionNotContaining (".,");
+        if (leadingDigits.length() <= 3 && leadingDigits.containsOnly ("0123456789")
+            && group.length() == 3 && group.containsOnly ("0123456789")
+            && (group[0] == '0' || readable[2])
+            && row.text.startsWith (first + " ")
+            && row.text.substring (first.length()).trimCharactersAtStart (" ").startsWith (second))
             return refuse (row, "천 단위를 나눈 빈칸이 있습니다. 숫자 안의 빈칸을 지우세요.");
 
         MicrophoneCalibrationPoint point;

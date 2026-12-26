@@ -5,6 +5,7 @@
 #include "Measurements/RoomCorrectionWorkspace.h"
 #include "PlatformText.h"
 #include "Ui/MainWindow/MeasurementCloseGuard.h"
+#include "Ui/MainWindow/ProcessorWindow.h"
 #include "Ui/MainWindow/SignalWorkbench.h"
 #include "Ui/Mimo/MimoDesigner.h"
 #include "Ui/RoomCorrection/HeadphoneWornMeasurementComponent.h"
@@ -363,8 +364,8 @@ void waitingNamesMissingDevice()
 
 struct Bench
 {
-    explicit Bench (const char* input = "", const char* inputChannels = "0")
-            : desk (savedDevice ("Interface", "11111111", input, inputChannels), false), routing (*desk.store, desk.engine),
+    explicit Bench (const char* input = "", const char* inputChannels = "0", const char* outputChannels = "11111111")
+            : desk (savedDevice ("Interface", outputChannels, input, inputChannels), false), routing (*desk.store, desk.engine),
               session (*desk.store, desk.engine), outputs (*desk.store, desk.engine, routing, session, workspace),
               workbench (host, outputs) {}
     void layout (std::vector<juce::String> positions, int subs)
@@ -589,6 +590,60 @@ void closeGuard()
     check (waitFor ([&] { return closed == 4; }), "The window stays open after the measurement ended");
 }
 
+void closeDuringSave()
+{
+    juce::Component window;
+    ui::MeasurementCloseGuard guard (window);
+    bool measuring = false;
+    int closed = 0, reported = 0, stopped = 0;
+    guard.isMeasuring = [&] { return measuring; };
+    guard.stopMeasuring = [&] { ++stopped; };
+    guard.reportStillMeasuring = [&] { ++reported; };
+    std::function<void()> saved;
+    const auto request = [&]
+    {
+        ui::requestWindowClose (guard, [&] (std::function<void()> ready) { saved = std::move (ready); },
+                                [&] { ++closed; });
+    };
+    request();
+    check (saved && closed == 0, "The close is waiting for the archive write");
+    measuring = true;
+    std::exchange (saved, {})();
+    check (closed == 0 && stopped == 0 && reported == 1, "A measurement started during save must keep the window open");
+    measuring = false;
+    request();
+    check (saved && closed == 0, "A fresh close request must check the project again");
+    saved();
+    check (closed == 1 && reported == 1, "The idle window closes after saving");
+}
+
+void roomMeasurementPorts()
+{
+    Bench bench ("Interface", "11", "11");
+    auto& engine = bench.desk.engine;
+    auto& session = engine.getMeasurementSession();
+    MeasurementComponent room (*bench.desk.store, session, MeasurementComponent::PageMode::omnidirectionalOnly, {}, bench.workspace);
+    auto& omni = *room.getOmnidirectionalMeasurementComponent();
+    ui::connectRoomMeasurementRouting (omni, engine, bench.routing);
+    check (omni.outputRoutingReady(), "The original two ports must be usable");
+    engine.setPlaybackOutputHeld (true);
+    check (! omni.outputRoutingReady(), "A routing hold prevents room measurement");
+    engine.setPlaybackOutputHeld (false);
+    check (omni.outputRoutingReady(), "A released hold with unchanged ports allows measurement");
+
+    // Leave the number of outputs unchanged and start immediately, before a controller timer can run.
+    auto setup = bench.desk.manager().getAudioDeviceSetup();
+    setup.useDefaultOutputChannels = false;
+    setup.outputChannels = 0;
+    setup.outputChannels.setRange (2, 2, true);
+    check (bench.desk.manager().setAudioDeviceSetup (setup, true).isEmpty(), "Switch the active pair");
+    check (bench.desk.outputs() == 2 && bench.outputs.connectionReviewNeeded(), "The new pair needs explicit review");
+    check (! omni.outputRoutingReady(), "A change of physical ports must invalidate the measurement targets");
+    findId<juce::Button> (omni, "measurement.capture.start").onClick();
+    check (! session.isMeasurementWorkflowBusy(), "A room sweep must not start on the previous row indices");
+    check (omni.getInputDiagnosticStatus().contains (ko ("출력 포트")), "Show the reason a sweep was refused");
+}
+
 // Starts a real measurement on a page that is not showing and closes the window.
 void closeWhileMeasuring (Desk& desk, juce::Component& page, juce::Button& start, const std::string& what)
 {
@@ -637,6 +692,8 @@ void closeStopsOwner()
         closeWhileMeasuring (desk, ears, findId<juce::Button> (ears, "measurement.capture.levelCheck"), "Ear level check");
         closeWhileMeasuring (desk, ears, findId<juce::Button> (ears, sweep), "Ear sweep");
         Page room (*desk.store, session, Page::PageMode::omnidirectionalOnly);
+        // This stop-control fixture uses a fixed, known interface without a playback controller.
+        room.getOmnidirectionalMeasurementComponent()->outputRoutingReady = [] { return true; };
         closeWhileMeasuring (desk, room, findId<juce::Button> (*room.getOmnidirectionalMeasurementComponent(), sweep), "Room sweep");
         LayoutSweepMeasurementComponent speakers (session, [] { return spatial::makeLayout (spatial::LayoutKind::stereo); });
         closeWhileMeasuring (desk, speakers, findId<juce::Button> (speakers, sweep), "Speaker sweep");
@@ -895,6 +952,8 @@ Suite suite { "shell", {
     { "release_panel", releasePanel },
     { "release_panel_closed", releasePanelClosed },
     { "close_guard", closeGuard },
+    { "close_during_save", closeDuringSave },
+    { "room_measurement_ports", roomMeasurementPorts },
     { "close_stops_owner", closeStopsOwner },
     { "close_time_limit", closeTimeLimit },
     { "device_texts", deviceTexts },

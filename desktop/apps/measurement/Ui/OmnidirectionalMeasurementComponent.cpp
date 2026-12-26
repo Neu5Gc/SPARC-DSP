@@ -2337,9 +2337,24 @@ void OmnidirectionalMeasurementComponent::releaseMeasurementWorkflow() noexcept
         measurementWorkflowLeaseHeld = false;
 }
 
+bool OmnidirectionalMeasurementComponent::checkOutputRouting()
+{
+    if (! audioEngine.isProcessorIntegrated()) return true;
+    if (outputRoutingReady && outputRoutingReady())
+    {
+        refreshOutputRouting();
+        if (processorTargetOutputCount == audioEngine.getProcessorOutputChannelCount()
+            && (! outputRoutingProvider || outputPreviewRoles == processorTargetRoles))
+            return true;
+    }
+    showRefusal (juce::String::fromUTF8 ("재생 구성에서 현재 장치의 출력 포트와 채널 배정을 확인한 뒤 측정하세요."));
+    return false;
+}
+
 void OmnidirectionalMeasurementComponent::beginLevelCheck()
 {
     workflowProblem.clear();
+    if (! checkOutputRouting()) return;
     if (calibrationLoadActive)
     {
         showRefusal (juce::String::fromUTF8 ("마이크 주파수 응답 보정 파일을 불러올 때까지 기다리세요."));
@@ -2464,6 +2479,7 @@ bool OmnidirectionalMeasurementComponent::prepareVerificationExcitation (juce::S
 void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
 {
     workflowProblem.clear();
+    if (! checkOutputRouting()) return;
     if (roomCorrectionWorkspace == nullptr)
     {
         showRefusal (juce::String::fromUTF8 ("룸 보정 작업 공간을 사용할 수 없습니다."));
@@ -2508,7 +2524,6 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
             showRefusal (juce::String::fromUTF8 ("측정 전에 사용할 수 있는 마이크 입력 장치를 선택하세요."));
         return;
     }
-    refreshOutputRouting();
     updateFixedTimingReference();
     const auto selectedTimingReference = timingReferenceOutputIndex;
     if (! juce::isPositiveAndBelow (selectedTimingReference, processorTargetOutputCount)
@@ -2811,6 +2826,11 @@ void OmnidirectionalMeasurementComponent::startBatchCapture()
         device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(), false);
     plan.gainLinear = dbToGain (verificationCapture ? pendingVerificationPlaybackGainDb : gainSlider.getValue());
     plan.inputChannels = physicalInputs;
+    if (! checkOutputRouting())
+    {
+        resetCaptureSequenceState();
+        return;
+    }
     const auto started = audioEngine.startSegmentedMeasurementCapture (
         std::move (plan),
         [safeThis, generation] (MeasurementCaptureResult result) mutable

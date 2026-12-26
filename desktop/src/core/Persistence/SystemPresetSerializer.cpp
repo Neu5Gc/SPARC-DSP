@@ -574,10 +574,14 @@ SystemPresetAssetLease::~SystemPresetAssetLease()
         directory.deleteRecursively();
 }
 
-bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetSnapshot& snapshot, juce::String& error)
+bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetSnapshot& snapshot,
+                                   juce::String& error, bool allowOverwrite)
 {
     error.clear();
     if (target == juce::File() || target.isDirectory()) return fail (error, "Choose a regular project file target.");
+    const bool replacing = target.existsAsFile();
+    if (replacing && !allowOverwrite)
+        return fail (error, "Project already exists. Choose another file or confirm replacement: " + target.getFullPathName());
     if (!snapshot.xtc.settings.isObject() || !validSavedGeneratorSelections (snapshot.xtc.settings)
         || !snapshot.xtc.provenance.isObject() || !snapshot.metadata.isObject()
         || !validJson (snapshot.xtc.settings) || !validJson (snapshot.xtc.provenance) || !validJson (snapshot.metadata)
@@ -778,7 +782,6 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
     assets.clear();
     SystemPresetSnapshot verified;
     if (!load (archive, staging.directory.getChildFile ("verify"), verified, error)) return false;
-    const bool replacing = target.existsAsFile();
 #if JUCE_WINDOWS
     const auto backup = staging.directory.getChildFile ("previous-system-" + juce::Uuid().toString() + ".backup");
     project_file_publication::NativeOps ops;
@@ -803,15 +806,11 @@ bool SystemPresetSerializer::save (const juce::File& target, const SystemPresetS
         + "; previous-file backup path: " + backup.getFullPathName();
     return fail (error, publicationError);
 #else
-   #if JUCE_MAC
     const bool published = replacing ? archive.replaceFileIn (target) : project_file_publication::moveNew (archive, target);
-   #else
-    const bool published = replacing ? archive.replaceFileIn (target) : archive.moveFileTo (target);
-   #endif
     if (published) return true;
     staging.keep = true;
     return fail (error, "Could not atomically publish system preset. Branch: "
-        + juce::String (replacing ? "replaceFileIn" : "moveFileTo") + "; target: " + target.getFullPathName()
+        + juce::String (replacing ? "replaceFileIn" : "exclusive create") + "; target: " + target.getFullPathName()
         + "; verified archive retained: " + archive.getFullPathName());
 #endif
 }

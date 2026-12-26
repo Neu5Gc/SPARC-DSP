@@ -8,6 +8,7 @@
 #include "Routing/LinkGroupOperations.h"
 #include "UiTheme.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace xtc
@@ -56,10 +57,27 @@ RoutingInteractionController::Context RoutingInteractionController::currentConte
              owner.audioEngine.getOutputTopologyIdentifier() };
 }
 
-void RoutingInteractionController::submitEdit (EditKind kind, ChannelLayer layer, int channel, Edit apply, EditResult finished)
+void RoutingInteractionController::submitEdit (EditKind kind, ChannelLayer layer, int channel, Edit apply, EditResult finished,
+                                                std::vector<int> batchOutputs)
 {
-    if (owner.playbackOutputs != nullptr && owner.playbackOutputs->editStoredRouting (apply))
+    // A new submission after an empty queue starts a separate operation. Old
+    // failures still notify their controls, but must not reject this operation.
+    if (pendingEdits.empty())
+        failureAwaitingFlush = false;
+    if (owner.playbackOutputs != nullptr && owner.playbackOutputs->showsStoredRouting())
     {
+        const auto& stored = owner.playbackOutputs->state().active().routing;
+        const int count = (int) (layer == ChannelLayer::hardwareOutput ? stored.outputChannels.size() : stored.inputChannels.size());
+        const auto valid = [count] (int row) { return juce::isPositiveAndBelow (row, count); };
+        if (((channel >= 0 || batchOutputs.empty()) && !valid (channel))
+            || !std::all_of (batchOutputs.begin(), batchOutputs.end(), valid)
+            || !owner.playbackOutputs->editStoredRouting (apply))
+        {
+            failure = ko ("저장된 출력 배정에 편집을 반영할 수 없습니다. 채널을 다시 확인하세요.");
+            failureAwaitingFlush = true;
+            if (finished) finished (false, failure);
+            return;
+        }
         if (finished)
             finished (true, {});
         owner.sendChangeMessage();
@@ -67,9 +85,16 @@ void RoutingInteractionController::submitEdit (EditKind kind, ChannelLayer layer
     }
     if (pendingEdits.empty())
         context = currentContext();
-    if (kind != EditKind::links)
+    if (! batchOutputs.empty())
+    {
+        // Only the key is sorted. The WAV channel order in apply stays intact.
+        std::sort (batchOutputs.begin(), batchOutputs.end());
+        std::erase_if (pendingEdits, [&] (const Pending& e)
+        { return e.kind == kind && e.layer == layer && e.batchOutputs == batchOutputs; });
+    }
+    else if (kind != EditKind::links && channel >= 0)
         cancelEdit (kind, layer, channel);
-    pendingEdits.push_back ({ kind, layer, channel, std::move (apply), std::move (finished) });
+    pendingEdits.push_back ({ kind, layer, channel, std::move (apply), std::move (finished), std::move (batchOutputs) });
     juce::String error;
     if (! installPendingEdits (error))
         startTimer (15);
@@ -77,7 +102,8 @@ void RoutingInteractionController::submitEdit (EditKind kind, ChannelLayer layer
 
 void RoutingInteractionController::cancelEdit (EditKind kind, ChannelLayer layer, int channel)
 {
-    std::erase_if (pendingEdits, [&] (const auto& e) { return e.kind == kind && e.layer == layer && e.channel == channel; });
+    std::erase_if (pendingEdits, [&] (const auto& e)
+    { return e.kind == kind && e.layer == layer && e.channel == channel && e.batchOutputs.empty(); });
 }
 
 void RoutingInteractionController::applyPendingEdits (RoutingState& state) const
@@ -149,7 +175,8 @@ bool RoutingInteractionController::installPendingEdits (juce::String& error)
 
 void RoutingInteractionController::failPendingEdits (const juce::String& error)
 {
-    failure = error;
+    failure = error.isNotEmpty() ? error : ko ("편집을 반영하지 못했습니다.");
+    failureAwaitingFlush = true;
     failedEdits.insert (failedEdits.end(), std::make_move_iterator (pendingEdits.begin()), std::make_move_iterator (pendingEdits.end()));
     pendingEdits.clear();
     startTimer (15);
@@ -165,6 +192,7 @@ void RoutingInteractionController::timerCallback()
     if (failed.empty())
         return;
     const auto reason = failure;
+    failureAwaitingFlush = false;
     for (const auto& edit : failed)
         if (edit.finished)
             edit.finished (false, reason);
@@ -175,15 +203,20 @@ void RoutingInteractionController::timerCallback()
 bool RoutingInteractionController::flushPendingEdits (juce::String& error)
 {
     // A crossfade ends within a few audio blocks. The limit covers a stopped callback.
-    for (int attempt = 0; ! pendingEdits.empty(); ++attempt)
+    for (int attempt = 0; ! pendingEdits.empty() && ! failureAwaitingFlush; ++attempt)
     {
-        if (installPendingEdits (error))
+        if (installPendingEdits (error) || failureAwaitingFlush)
             break;
-        if (pendingEdits.empty())
-            return false;
         if (attempt == 40)
             return false;
         juce::Thread::sleep (5);
+    }
+    // submitEdit can fail synchronously and move the whole queue to the timer.
+    // Report that refusal once without consuming the deferred control callbacks.
+    if (std::exchange (failureAwaitingFlush, false))
+    {
+        error = failure;
+        return false;
     }
     error.clear();
     return true;
@@ -290,7 +323,8 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
                         if (juce::isPositiveAndBelow (output, (int) state.outputChannels.size()))
                             state.outputChannels[(size_t) output].convolution = filter;
                 },
-                [] (bool installed, const juce::String& reason) { if (! installed) showFirLoadFailure (reason); });
+                [] (bool installed, const juce::String& reason) { if (! installed) showFirLoadFailure (reason); },
+                outputIndices);
         });
 }
 

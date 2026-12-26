@@ -1,5 +1,6 @@
 #include "SparcProjectSerializer.h"
 #include "BoundedJson.h"
+#include "ProjectFilePublication.h"
 
 #include "Measurements/MeasurementResultSet.h"
 #include "Measurements/RoomCorrectionStages.h"
@@ -816,33 +817,35 @@ bool writeText (const juce::File &f, const juce::String &s) { return f.replaceWi
 
 bool SparcProjectSerializer::saveRoomCorrectionWorkspace (const juce::File &requested,
                                                           const RoomCorrectionWorkspace::Snapshot &snapshot,
-                                                          juce::String &error)
+                                                          juce::String &error, bool allowOverwrite)
 {
+    const auto target =
+        requested.hasFileExtension (".sparcproj") ? requested : requested.withFileExtension (".sparcproj");
+    const bool replacing = target.existsAsFile ();
+    if (replacing && !allowOverwrite)
+    {
+        error = "Project already exists. Choose another file or confirm replacement: " + target.getFullPathName ();
+        return false;
+    }
     ProjectSavePlan plan;
     if (!buildProjectSavePlan (snapshot, plan, error))
         return false;
 
-    auto target =
-        requested.hasFileExtension (".sparcproj") ? requested : requested.withFileExtension (".sparcproj");
     if ((target.exists () && !target.existsAsFile ()) ||
         (!target.getParentDirectory ().exists () && !target.getParentDirectory ().createDirectory ()))
     {
         error = "Project target directory is unavailable.";
         return false;
     }
-    const auto dir =
-        target.getSiblingFile (target.getFileName () + ".project-tmp").getNonexistentSibling (false);
+    // Concurrent saves must never share candidate bytes before exclusive publication.
+    const auto dir = target.getSiblingFile (".sparc-project-" + juce::Uuid ().toString ());
     if (!dir.createDirectory ())
     {
         error = "Could not create project staging directory.";
         return false;
     }
-    const auto archive = target.getSiblingFile (target.getFileName () + ".tmp").getNonexistentSibling (false);
-    auto cleanup = [&]
-    {
-        archive.deleteFile ();
-        dir.deleteRecursively ();
-    };
+    const auto archive = dir.getChildFile ("verified-project.tmp");
+    auto cleanup = [&] { dir.deleteRecursively (); };
     std::vector<std::pair<juce::String, juce::File>> entries;
     entries.reserve (plan.wavEntries.size () + 2);
     for (const auto &entry : plan.wavEntries)
@@ -925,17 +928,16 @@ bool SparcProjectSerializer::saveRoomCorrectionWorkspace (const juce::File &requ
         error = "Project verification failed: " + error;
         return false;
     }
-    const bool old = target.existsAsFile ();
-    const auto published = old
+    const auto published = replacing
         ? archive.replaceFileIn (target)
-        : archive.moveFileTo (target);
+        : project_file_publication::moveNew (archive, target);
     if (!published)
     {
         cleanup ();
         error = "Could not publish verified project.";
         return false;
     }
-    dir.deleteRecursively ();
+    cleanup ();
     error.clear ();
     return true;
 }
@@ -1274,6 +1276,14 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
              m.acousticTiming.referenceOutputIndex < 0))
         {
             error = "Invalid path timing or window.";
+            return false;
+        }
+        // Allow rounding to the nearest sample at the recorded rate. Room
+        // prediction uses milliseconds while MIMO aligns in samples.
+        if (std::abs (m.acousticTiming.relativeDelaySamples
+                      - m.acousticTiming.relativeDelayMs * (m.sampleRate / 1000.0)) > 0.5)
+        {
+            error = "Path timing delay in samples and milliseconds disagree.";
             return false;
         }
         if (m.acousticTiming.status == AcousticTimingStatus::referenceAligned

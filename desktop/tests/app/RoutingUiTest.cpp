@@ -11,6 +11,8 @@
 #include "Persistence/SystemPresetSerializer.h"
 #include "InlineFeatureHost.h"
 #include "Ui/RoomCorrection/SpeakerLayoutComponent.h"
+#include "Ui/RoomCorrection/HardwareOutputProcessingComponent.h"
+#include "Ui/RoomCorrection/DeviceResponsePage.h"
 #include "Ui/Routing/BusMatrixSnapshot.h"
 #include "Ui/Routing/ChannelPanelComponent.h"
 #include "Ui/Routing/PeqEditorComponent.h"
@@ -44,6 +46,17 @@ struct PeqTextTestAccess
 
 struct RoutingInlineTestAccess
 {
+    static void consume (RoutingComponent& r) { r.consumePendingRoomCorrectionRequest(); }
+    static void applyAfterReady (RoutingComponent& r, const RoutingState& saved)
+    {
+        r.pendingSavedRouting = saved;
+        r.applySavedRouting (r.audioEngine.getRoutingRestoreGeneration(), (int) saved.inputChannels.size());
+    }
+    static bool retryable (RoutingComponent& r, int width)
+    {
+        return r.pendingSavedRouting && (int) r.desiredRoutingState().inputChannels.size() == width
+            && !r.lastRestoreAttemptGeneration;
+    }
     static PeqEditorComponent* editor (RoutingComponent& r) { return dynamic_cast<PeqEditorComponent*> (r.activeFeatureEditor.getComponent()); }
     static RoutingState& state (RoutingComponent& r) { return r.routingState; }
     static bool sync (RoutingComponent& r, juce::String& e) { return r.syncEngineToState (&e); }
@@ -56,9 +69,11 @@ struct RoutingInlineTestAccess
     static void leave (RoutingComponent& r, int channel) { removeChannelFromLinkGroup (r.routingState.linkGroups, 0, channel); }
 };
 
+// Routing UI owns this friend. EngineTest uses CoreEngineTestAccess.
 struct AudioEngineTestAccess
 {
     static void pollDevice (AudioEngine& e) { e.timerCallback(); }
+    static void useStoppedTap (AudioEngine& e) { e.inputSourceMode.store ((int) ProcessorInputSourceMode::wasapiSystemLoopback); }
 };
 
 struct PlaybackOutputControllerTestAccess
@@ -108,10 +123,14 @@ void pumpMessages (double milliseconds)
 // never creates its own driver types.
 struct FakeOutput final : juce::AudioIODevice
 {
-    explicit FakeOutput (const juce::String& name) : AudioIODevice (name, "RoutingFake"), outs (name == "Two" ? 2 : 8) { current = this; }
+    explicit FakeOutput (const juce::String& deviceName) : AudioIODevice (deviceName, "RoutingFake"), outs (deviceName == "Wide" ? 64 : deviceName == "Two" ? 2 : 8) { current = this; }
     ~FakeOutput() override { close(); if (current == this) current = nullptr; }
     static juce::StringArray names (int count) { juce::StringArray a; for (int i = 0; i < count; ++i) a.add ("Port " + juce::String (i + 1)); return a; }
-    juce::StringArray getOutputChannelNames() override { return names (outs); }
+    juce::StringArray getOutputChannelNames() override
+    {
+        if (getName() == "Ambiguous") return { "A", "A", "", "", "B", "B", "C", "C" };
+        return names (outs);
+    }
     juce::StringArray getInputChannelNames() override { return names (2); }
     juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override { return { 512 }; }
@@ -142,7 +161,7 @@ struct FakeOutputs final : juce::AudioIODeviceType
 {
     FakeOutputs() : AudioIODeviceType ("RoutingFake") {}
     void scanForDevices() override {}
-    juce::StringArray getDeviceNames (bool) const override { return present ? juce::StringArray { "Eight", "Two", "Other" } : juce::StringArray(); }
+    juce::StringArray getDeviceNames (bool) const override { return present ? juce::StringArray { "Eight", "Two", "Other", "Ambiguous", "Wide" } : juce::StringArray(); }
     inline static bool present = true;
     int getDefaultDeviceIndex (bool) const override { return 0; }
     int getIndexOfDevice (juce::AudioIODevice* d, bool) const override { return d ? getDeviceNames (false).indexOf (d->getName()) : -1; }
@@ -160,7 +179,7 @@ struct Desk
     std::shared_ptr<measurements::RoomCorrectionWorkspace> workspace = std::make_shared<measurements::RoomCorrectionWorkspace>();
     std::unique_ptr<SpatialSession> session;
     std::unique_ptr<PlaybackOutputController> outputs;
-    std::vector<float> in = std::vector<float> (512), out = std::vector<float> (512 * 8);
+    std::vector<float> in = std::vector<float> (512), out = std::vector<float> (512 * 64);
 
     Desk()
     {
@@ -184,7 +203,7 @@ struct Desk
             auto* device = FakeOutput::current;
             if (! device || ! device->callback) return;
             const float* ins[2] { in.data(), in.data() };
-            float* outs[8]; for (int i = 0; i < 8; ++i) outs[i] = out.data() + i * 512;
+            float* outs[64]; for (int i = 0; i < device->outs; ++i) outs[i] = out.data() + i * 512;
             device->callback->audioDeviceIOCallbackWithContext (ins, device->activeIn.countNumberOfSetBits(), outs,
                                                                device->activeOut.countNumberOfSetBits(), 512, {});
         }
@@ -372,6 +391,128 @@ void eqMissingFilter()
     checkNear (d.played (1).dsp.gainDb, -3, 1e-9, "The newer routing state was lost");
 }
 
+void rejectedResponseFir()
+{
+    Desk d; d.playback (false); d.settle();
+    const auto previous = d.played (0).speakerCalibration;
+    const auto invalid = d.folder.path.getChildFile ("invalid.wav");
+    check (invalid.replaceWithText ("not a WAV file"), "Cannot create malformed correction FIR");
+    auto draft = previous;
+    draft.enabled = true;
+    draft.convolution = { InputConvolutionMode::customFile, invalid.getFullPathName(), -1 };
+    const auto revision = d.engine.getRoutingRevision();
+    const auto restore = d.engine.getRoutingRestoreGeneration();
+    juce::String error;
+    const auto apply = [&] { return d.routing->setDeviceResponse (0, false, draft, revision, restore, 0, error); };
+    check (! apply() && error.isNotEmpty(), "An immediate FIR failure was reported as success");
+    check (d.played (0).speakerCalibration == previous && d.engine.getRoutingRevision() == revision,
+           "The refused response replaced the installed correction");
+    // Retry before the deferred failure callbacks run.
+    draft.convolution.filePath = d.impulse ("valid.wav").getFullPathName();
+    check (apply() && error.isEmpty(), "The previous failure blocked the next valid response");
+    d.settle();
+    check (d.played (0).speakerCalibration == draft, "The valid response was lost after the timer ran");
+}
+
+void wideOutputBank()
+{
+    Desk d; d.playback (false);
+    std::vector<int> ports (64);
+    for (int i = 0; i < 64; ++i) ports[(size_t) i] = i;
+    d.device ("Wide", ports); d.settle();
+    check (d.outputs->state().layout.outputChannels.size() == 32 && d.engine.getRoutingState().outputChannels.size() == 64,
+           "Expected a 32-row document on a 64-channel device");
+    d.run ([&] { return d.routing->getHardwareOutputCount() == 64; }, "Wide routing snapshot");
+    d.dsp (31).gainDb = -7;
+    d.install ("Edit before layout confirmation");
+    checkNear (d.outputs->capture().active().routing.outputChannels[31].dsp.gainDb, -7, 0, "The new row lost its edit");
+    check (d.saved (31).role == OutputRole::none, "The placeholder became a confirmed speaker");
+    d.settle();
+    std::vector<juce::String> layout (32, "None");
+    layout[0] = "FL"; layout[1] = "FR"; layout[31] = "SPK32";
+    d.layout (layout); d.settle();
+    d.dsp (0).gainDb = -8;
+    d.dsp (31).gainDb = -12;
+    d.install ("Edit the first and last bank rows");
+    d.outputs->select (PlaybackOutputType::headphones);
+    checkNear (d.saved (0).dsp.gainDb, -8, 0, "Switching lost the first row");
+    checkNear (d.saved (31).dsp.gainDb, -12, 0, "Switching lost the last row");
+    d.outputs->select (PlaybackOutputType::speakers);
+    check (d.outputs->showsStoredRouting() && d.played (32).role == OutputRole::speaker, "Expected an extra live output");
+    DeviceResponsePage page (*d.routing, d.engine, d.store, false);
+    auto* targets = find<juce::ComboBox> (page, [] (auto& box) { return box.getComponentID() == "response.targets"; });
+    check (targets && targets->indexOfItemId (32) >= 0 && targets->indexOfItemId (33) < 0, "Editor advertised an unstored output");
+
+    juce::String error;
+    OutputResponseCalibration response;
+    response.enabled = true;
+    const auto apply = [&] (int row)
+    {
+        return d.routing->setDeviceResponse (row, false, response, d.engine.getRoutingRevision(),
+                                             d.engine.getRoutingRestoreGeneration(), 0, error);
+    };
+    const auto before = d.outputs->revision();
+    check (!apply (32) && error.isNotEmpty(), "Output 33 accepted by a 32-row bank");
+    d.routing->editOutputLive (32, false, -17);
+    const auto bad = d.folder.path.getChildFile ("broken.wav");
+    check (bad.replaceWithText ("not audio"), "Write invalid FIR");
+    response.convolution = { InputConvolutionMode::customFile, bad.getFullPathName(), -1 };
+    check (!apply (31) && error.isNotEmpty() && d.outputs->revision() == before
+        && !d.saved (31).speakerCalibration.enabled, "Rejected edits changed the held bank");
+    response.convolution.filePath = d.impulse ("good.wav").getFullPathName();
+    check (apply (31) && error.isEmpty() && d.saved (31).speakerCalibration == response, "Valid held-bank response refused");
+    d.ready ("Reinstall the wide bank");
+    checkNear (d.played (0).dsp.gainDb, -8, 0, "Reinstall lost the first gain");
+    check (d.played (31).speakerCalibration == response, "Reinstall lost output 32's response");
+}
+
+void stoppedTapRestore()
+{
+    Desk d;
+    auto saved = d.engine.getRoutingState();
+    saved.inputChannels.resize (6);
+    AudioEngineTestAccess::useStoppedTap (d.engine);
+    check (!d.engine.getLoopbackCaptureDiagnostics().running, "Tap must be stopped");
+    // Enter immediately after the last readiness check saw six live inputs.
+    Route::applyAfterReady (*d.routing, saved);
+    check (Route::retryable (*d.routing, 6), "Stereo fallback consumed a six-channel restore");
+    saved.inputChannels.resize (2);
+    Route::applyAfterReady (*d.routing, saved);
+    check (Route::retryable (*d.routing, 2), "A matching cached width was mistaken for a running tap");
+}
+
+void queuedFilterBatches()
+{
+    Desk d;
+    RoutingInteractionController edits (*d.routing);
+    const auto first = d.impulse ("first.wav"), second = d.impulse ("second.wav");
+    d.dsp (0).gainDb = -1;
+    d.install ("Prepare an output runtime"); d.settle();
+    d.dsp (0).gainDb = -3;
+    d.install ("Start a crossfade");
+    check (!d.engine.isRoutingRestoreReady(), "Expected a running output transition");
+    int installed = 0;
+    const auto batch = [&] (std::vector<int> targets, const juce::File& file)
+    {
+        edits.submitEdit (RoutingInteractionController::EditKind::filter, ChannelLayer::hardwareOutput, -1,
+            [targets, path = file.getFullPathName()] (RoutingState& state)
+            {
+                for (int target : targets)
+                    state.outputChannels[(size_t) target].convolution = { InputConvolutionMode::customFile, path, -1 };
+            },
+            [&] (bool success, const juce::String&) { if (success) ++installed; }, targets);
+    };
+    batch ({ 1, 2 }, second);
+    batch ({ 3, 4 }, second);
+    batch ({ 2, 1 }, first); // Same set replaces the first batch, preserving the other pair.
+    check (installed == 0 && edits.hasPendingEdits(), "The batches did not wait for the crossfade");
+    d.audio (16);
+    juce::String error;
+    check (edits.flushPendingEdits (error) && installed == 2, "Two independent FIR batches must finish");
+    for (int i = 1; i <= 4; ++i)
+        checkText (d.played (i).convolution.filePath, (i <= 2 ? first : second).getFullPathName(), "FIR batch output");
+}
+
 void stripDrag()
 {
     Desk d;
@@ -483,8 +624,15 @@ void missingFilter()
     const auto message = d.outputs->status();
     d.settle();
     checkText (d.outputs->status(), message, "The message flickers");
-    // Recovery 1: the user clears the filter on the strip.
-    d.routing->clearHardwareOutputConvolution (7);
+    // Use the actual strip list. The previous headphone bank hides output 8.
+    HardwareOutputProcessingComponent page (*d.routing, d.engine);
+    page.setBounds (0, 0, 1000, 900);
+    const auto& rows = page.getDisplayedOutputIndices();
+    check (std::find (rows.begin(), rows.end(), 7) != rows.end(), "Held speaker row is hidden");
+    auto* clear = find<juce::TextButton> (page, [] (auto& b)
+    { return b.getButtonText() == ko ("지우기") && b.isVisible() && b.isEnabled(); });
+    check (clear && clear->onClick, "Missing FIR has no reachable clear action");
+    clear->onClick();
     d.ready ("Clearing the missing filter did not bring playback back");
     check (d.saved (7).convolution.filePath.isEmpty(), "The missing filter is still saved");
     check (d.saved (7, 1).convolution.filePath.isEmpty(), "Headphone correction changed");
@@ -609,6 +757,52 @@ void refusedCorrection()
     const auto role = target->outputRoles[2];
     contains (send (d.impulse ("a.wav"), role, "older settings"), "바뀌", "Changed settings");
     contains (send (d.folder.path.getChildFile ("missing.wav"), role, ""), "출력 3", "Missing filter");
+}
+
+void malformedCorrection()
+{
+    Desk d; d.playback();
+    measurements::RoomCorrectionApplyRequest request;
+    request.requestId = "newer";
+    request.channels.resize (2);
+    request.channels[0].outputChannel = 0;
+    request.channels[1].outputChannel = 2;
+    d.routing->noteRoomCorrectionApplyPending (request);
+    const auto file = measurements::pendingRoomCorrectionRequestFile (d.store.getSharedFilterDirectory());
+    const auto send = [&] (const juce::String& text)
+    {
+        check (file.getParentDirectory().createDirectory().wasOk() && file.replaceWithText (text), "Invalid request fixture");
+        d.run ([&] { return !file.exists(); }, "Request not consumed");
+    };
+    using Phase = measurements::RoomCorrectionApplyPhase;
+    send (R"({"schema":"sparc-room-correction-apply-v3","requestId":"older"})");
+    check (d.routing->getHardwareOutputFirStatus (0).phase == Phase::pending, "Older failure cancelled a newer request");
+    send (R"({"schema":"sparc-room-correction-apply-v3","requestId":"newer"})");
+    for (int i : { 0, 2 })
+        check (d.routing->getHardwareOutputFirStatus (i).phase == Phase::rejected, "Malformed request left a channel pending");
+    request.requestId = "truncated";
+    d.routing->noteRoomCorrectionApplyPending (request);
+    send ("{");
+    check (d.routing->getHardwareOutputFirStatus (2).phase == Phase::rejected, "Truncated request left its watcher pending");
+
+    const auto pending = [&] (int output, const char* id)
+    {
+        request.channels.resize (1);
+        request.channels.front().outputChannel = output;
+        request.requestId = id;
+        d.routing->noteRoomCorrectionApplyPending (request);
+    };
+    pending (0, "orphan-a"); pending (1, "orphan-b"); pending (2, "waiting");
+    const auto broken = file.getSiblingFile ("inflight-measurement-room-correction-broken.json");
+    check (broken.replaceWithText ("{") && file.replaceWithText (R"({"requestId":"waiting"})"), "Create competing requests");
+    Route::consume (*d.routing);
+    check (!broken.exists() && file.existsAsFile(), "Corrupt claim not retired first");
+    for (int i : { 0, 1 })
+        check (d.routing->getHardwareOutputFirStatus (i).phase == Phase::rejected, "Unattributed claim left orphans pending");
+    d.routing->expireRoomCorrectionApply ("orphan-b");
+    check (d.routing->getHardwareOutputFirStatus (2).phase == Phase::pending, "Another request was still on disk");
+    d.routing->expireRoomCorrectionApply ("waiting");
+    check (d.routing->getHardwareOutputFirStatus (2).phase == Phase::rejected, "Timeout did not retire the matching request");
 }
 
 void sceneXtcLabel()
@@ -960,6 +1154,35 @@ struct PairPage
 };
 
 // Round 2, finding 0: a draft whose saved ear is gone cannot be returned to.
+void ambiguousPortDraft()
+{
+    Desk d; d.playback (false);
+    d.outputs->select (PlaybackOutputType::headphones);
+    d.device ("Ambiguous", { 0, 1, 2, 4 }); d.settle();
+    check (d.outputs->configureHeadphoneChannels (0, 1), "Headphones"); d.ready ("Headphones");
+    PairPage pair (d);
+    const auto labels = d.outputs->outputLabels();
+    pair.box (false).setSelectedId (3, juce::sendNotificationSync);
+    check (pair.apply().isEnabled(), "Draft was not editable");
+    d.device ("Ambiguous", { 0, 1, 3, 5 }); d.settle(); pair.page.refresh();
+    check (labels == d.outputs->outputLabels(), "Expected identical display names");
+    check (!pair.apply().isEnabled(), "Draft can move to a different identically named port");
+    contains (pair.text(), "장치 채널", "Missing port conflict");
+}
+
+void contradictoryPorts()
+{
+    Desk d; d.playback (false);
+    persistence::SystemPresetSnapshot snapshot;
+    snapshot.playbackOutputs = d.outputs->capture();
+    auto& state = *snapshot.playbackOutputs;
+    check (state.ports.size() == 8 && state.active().topology == d.engine.getOutputTopologyIdentifier(), "Expected confirmed device");
+    std::swap (state.ports[0], state.ports[1]);
+    d.outputs->restore (snapshot); d.settle();
+    check (d.engine.isPlaybackOutputHeld() && d.outputs->connectionReviewNeeded(), "Contradictory saved ports were confirmed");
+    check (d.outputs->state().active().topology.isEmpty(), "Restore retained an invalid confirmation");
+}
+
 void phonesDraftDropped()
 {
     Desk d; d.playback (false);
@@ -1570,6 +1793,10 @@ void matrixGainForgotten()
 const Suite suite { "routingui", {
     { "eq-drag-survives", eqDrag },
     { "eq-stale-editor", eqMissingFilter },
+    { "response-fir-rejected", rejectedResponseFir },
+    { "wide-output-bank", wideOutputBank },
+    { "stopped-tap-restore", stoppedTapRestore },
+    { "queued-filter-batches", queuedFilterBatches },
     { "strip-final-value", stripDrag },
     { "link-keeps-sub", linkKeepsRole },
     { "device-round-trip", deviceRoundTrip },
@@ -1580,6 +1807,9 @@ const Suite suite { "routingui", {
     { "matrix-then-headphones", matrixThenHeadphones },
     { "missing-matrix", missingMatrix },
     { "refused-correction", refusedCorrection },
+    { "malformed-correction", malformedCorrection },
+    { "ambiguous-port-draft", ambiguousPortDraft },
+    { "contradictory-ports", contradictoryPorts },
     { "scene-xtc-label", sceneXtcLabel },
     { "same-count-device", sameCountDevice },
     { "no-device-quiet", noDevice },

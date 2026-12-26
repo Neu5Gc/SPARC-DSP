@@ -5,7 +5,6 @@
 #include "Audio/VirtualAvr/AvrDecode.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <thread>
@@ -17,13 +16,14 @@ namespace xtc
 {
 struct WasapiLoopbackCaptureTestAccess
 {
-    static void arm(WasapiLoopbackCapture& c)
+    static void arm(WasapiLoopbackCapture& c,int channels=2)
     {
         c.resetRing();
         c.requested=true;
-        c.running=true;
         c.runningSampleRate=48000;
-        c.sourceChannelCount=2;
+        c.sourceChannelCount=channels;
+        c.lastKnownSourceChannelCount=channels;
+        c.setCaptureRunning(true);
         c.effectiveTargetLatencyMs=5;
     }
     static void playback()
@@ -52,7 +52,7 @@ struct WasapiLoopbackCaptureTestAccess
     }
     // The writer passes the reader while readInto() copies: the block then holds
     // samples of two ring generations and must not be played or measured.
-    static bool lapDuringCopy(int written)
+    static void lapDuringCopy(int written)
     {
         constexpr int samples=60000,channels=16,margin=64;
         WasapiLoopbackCapture c;
@@ -64,20 +64,22 @@ struct WasapiLoopbackCaptureTestAccess
         c.readNeedsReprime=false;
         c.readPositionFrames=(double)start;
         juce::AudioBuffer<float> out(channels,samples);
-        std::atomic<bool> copied{false},landed{false};
-        std::array<float,c.maximumCapturedChannels> fresh{};
-        std::thread producer([&]{
-            // readInto() publishes this index immediately before the copy.
-            while(c.lastReadObservedWriteFrameIndex.load()!=filled) {}
-            for(int i=0;i<written;++i) c.writeFrame(fresh,channels);
-            landed=!copied.load();
-        });
+        // Suspend the consumer before it validates the copied block. Join
+        // the writer here so even a missing resync is a definitive failure.
+        WasapiLoopbackCapture::WorkerTestHooks hooks;
+        hooks.context=&written;
+        hooks.beforeReadValidation=[](WasapiLoopbackCapture& capture,void* context){
+            std::thread producer([&]{
+                std::array<float,WasapiLoopbackCapture::maximumCapturedChannels> fresh{};
+                for(int i=0;i<*static_cast<int*>(context);++i) capture.writeFrame(fresh,channels);
+            });
+            producer.join();
+        };
+        c.workerTestHooks=&hooks;
         c.readInto(out,samples);
-        copied=true;
-        producer.join();
+        c.workerTestHooks=nullptr;
+        check(c.writeFrameIndex.load()==filled+(std::uint64_t)written,"Writer did not finish during the read");
         const auto diagnostics=c.getDiagnostics();
-        // On a busy machine the copy can end before the writer has finished.
-        if(!landed || (written>=margin && diagnostics.resyncCount==0)) return false;
         if(written>=margin)
         {
             check(out.getMagnitude(0,samples)==0,"A block of two ring generations was played");
@@ -91,16 +93,29 @@ struct WasapiLoopbackCaptureTestAccess
             check(out.getMagnitude(channels-1,0,samples)==.125f && out.getSample(0,samples-1)==.125f,"Intact block discarded");
             check(diagnostics.resyncCount==0 && c.measurementStreamReady(),"Intact block reported as lapped");
         }
-        return true;
     }
     static void overlap()
     {
-        for(const int written:{63,64,65,4096})
-        {
-            int landed=0;
-            for(int attempt=0;attempt<400 && landed<5;++attempt) landed+=lapDuringCopy(written);
-            check(landed==5,"No copy was discarded or kept as expected after "+std::to_string(written)+" frames");
-        }
+        for(const int written:{63,64,65,4096}) lapDuringCopy(written);
+    }
+    static void stoppedFormat()
+    {
+        WasapiLoopbackCapture c;
+        arm(c);
+        c.lastKnownSourceChannelCount=6;
+        c.sourceChannelCount=6;
+        check(c.getCapturedChannelCount()==6,"Active tap format");
+        const auto initial=c.getFormatGeneration();
+        c.setCaptureRunning(false); // Worker noticed a format change before the control thread stopped it.
+        const auto stopped=c.getFormatGeneration();
+        c.setCaptureRunning(false);
+        check(initial!=stopped && stopped==c.getFormatGeneration(),"Repeated stop changed the generation");
+        check(c.getCapturedChannelCount()==0 && c.getDiagnostics().sourceChannels==0,"Stale capture format");
+        check(c.getLastKnownCapturedChannelCount()==6,"Lost last known input width");
+        c.sourceChannelCount=2;
+        c.setCaptureRunning(true);
+        check(stopped!=c.getFormatGeneration(),"Restart did not enable a fresh restore attempt");
+        check(c.getCapturedChannelCount()==2,"New capture format");
     }
     static void native()
     {
@@ -168,8 +183,34 @@ struct WasapiLoopbackCaptureTestAccess
 #endif
 };
 
-struct AsioInputTestAccess
+struct CaptureEngineTestAccess
 {
+    static void stoppedRouting()
+    {
+        AudioEngine engine;
+        engine.inputSourceMode=(int)ProcessorInputSourceMode::wasapiSystemLoopback;
+        engine.audioDeviceRunning=true;
+        auto& capture=engine.loopbackCapture;
+        WasapiLoopbackCaptureTestAccess::arm(capture);
+        auto saved=engine.getRoutingState();
+        saved.inputChannels.resize(6);
+        saved.inputChannels[5].dsp.gainDb=-4.0;
+        juce::String error;
+        check(engine.isRoutingRestoreReady(),"Expected a live capture");
+        const auto generation=engine.getRoutingRestoreGeneration();
+        const auto revision=engine.getRoutingRevision();
+        capture.stop(); // Producer lost after readiness, before the pending document is applied.
+        check(!engine.setRoutingState(saved,error) && error.isNotEmpty() && engine.getRoutingRevision()==revision,
+              "Stopped capture committed a stereo fallback");
+        check(!engine.isRoutingRestoreReady() && generation!=engine.getRoutingRestoreGeneration(),
+              "Capture stop did not invalidate the restore attempt");
+        WasapiLoopbackCaptureTestAccess::arm(capture,6);
+        check(engine.isRoutingRestoreReady() && engine.setRoutingState(saved,error),"Live multichannel restore failed");
+        const auto installed=engine.getRoutingState();
+        check(installed.inputChannels.size()==6,"Restored channel six was lost");
+        checkNear(installed.inputChannels[5].dsp.gainDb,-4.0,0.0,"Channel six gain");
+    }
+
     static void latency()
     {
         using namespace spatial;
@@ -292,8 +333,10 @@ const Suite suite{"capture",{
     {"silence",Capture::silent},
     {"wide",Capture::stride},
     {"overlap",Capture::overlap},
+    {"stopped-format",Capture::stoppedFormat},
+    {"stopped-routing",CaptureEngineTestAccess::stoppedRouting},
     {"measurement",Capture::native},
-    {"reference",AsioInputTestAccess::latency},
+    {"reference",CaptureEngineTestAccess::latency},
     {"status",[]{AudioEngine e;check(!e.getDeviceRecoveryStatus().contains("Primary:"),"English recovery heading");}}
 }};
 }

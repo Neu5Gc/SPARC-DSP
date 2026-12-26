@@ -1,6 +1,7 @@
 #include "SceneEndpointEditor.h"
 #include "RoutingComponent.h"
 #include "PlaybackOutputController.h"
+#include "Audio/Routing/RoutingDsp.h"
 
 #include "ChannelPanelComponent.h"
 #include "PeqEditorComponent.h"
@@ -288,6 +289,17 @@ juce::String effectiveRequestId (
     return request.requestId.isNotEmpty()
         ? request.requestId
         : "legacy-" + request.createdUtc;
+}
+
+// Read only the envelope. A failed validation must not supply channel numbers.
+juce::String applyRequestFileId (const juce::File& file)
+{
+    const auto envelope = juce::JSON::parse (file);
+    const auto id = envelope["requestId"].isString() ? envelope["requestId"].toString() : juce::String();
+    if (id.isEmpty() && envelope["schema"].toString() == "sparc-room-correction-apply-v2"
+        && envelope["createdUtc"].isString() && envelope["createdUtc"].toString().isNotEmpty())
+        return "legacy-" + envelope["createdUtc"].toString();
+    return id;
 }
 
 juce::String effectiveMeasurementStableId (
@@ -993,6 +1005,21 @@ void RoutingComponent::noteRoomCorrectionApplyPending (
         saveRoomCorrectionApplyState();
 }
 
+void RoutingComponent::expireRoomCorrectionApply (const juce::String& requestId)
+{
+    if (requestId.isEmpty()) return;
+    bool changed = false;
+    for (auto& state : roomCorrectionApplyState.outputs)
+    {
+        if (state.latestRequestId != requestId
+            || state.latestPhase != measurements::RoomCorrectionApplyPhase::pending) continue;
+        state.latestPhase = measurements::RoomCorrectionApplyPhase::rejected;
+        state.latestReason = juce::String::fromUTF8 ("보정 적용 요청을 읽을 수 없거나 대기 시간이 지났습니다. 다시 생성하세요.");
+        changed = true;
+    }
+    if (changed) saveRoomCorrectionApplyState();
+}
+
 void RoutingComponent::openHardwareOutputEq (int outputIndex)
 {
     if (juce::isPositiveAndBelow (outputIndex, (int) routingState.outputChannels.size()))
@@ -1063,18 +1090,34 @@ bool RoutingComponent::setDeviceResponse (int index, bool tactile, const OutputR
         error = juce::String::fromUTF8 ("측정·출력 상태가 바뀌었습니다. 현재 배정을 다시 확인하세요.");
         return false;
     }
-    auto& output = routingState.outputChannels[(size_t) index];
-    if (!physicalResponseCalibration (output) || tactile != (output.role == OutputRole::tr)
+    const auto edited = editedRoutingState();
+    if (!juce::isPositiveAndBelow (index, (int) edited.outputChannels.size())
+        || !physicalResponseCalibration (edited.outputChannels[(size_t) index])
+        || tactile != (edited.outputChannels[(size_t) index].role == OutputRole::tr)
         || !validOutputResponseCalibration (calibration))
     {
         error = juce::String::fromUTF8 ("이 출력에 적용할 수 없는 보정입니다.");
         return false;
     }
+    // Stored and bypassed responses skip runtime preparation. Use the same
+    // mono loader here, including the channel, length and finite-sample checks.
+    if (calibration.convolution.mode == InputConvolutionMode::customFile
+        && (!calibration.enabled || (playbackOutputs && playbackOutputs->showsStoredRouting())))
+    {
+        MonoConvolutionBlock probe (audioEngine.getFormatManager(), 1, 0);
+        probe.setConfig (calibration.convolution);
+        probe.prepare (audioEngine.getCurrentOutputSampleRate(), audioEngine.maximumCallbackBlockSize());
+        if (!probe.matchesLoadedConfig (calibration.convolution))
+        {
+            error = juce::String::fromUTF8 ("보정 FIR을 읽을 수 없습니다. 모노 파일을 확인하세요.");
+            return false;
+        }
+    }
     interactionController->submitEdit (RoutingInteractionController::EditKind::calibration, ChannelLayer::hardwareOutput, index,
         [index, tactile, calibration] (RoutingState& state)
         {
-            auto& edited = state.outputChannels[(size_t) index];
-            (tactile ? edited.trCalibration : edited.speakerCalibration) = calibration;
+            auto& output = state.outputChannels[(size_t) index];
+            (tactile ? output.trCalibration : output.speakerCalibration) = calibration;
         });
     if (interactionController->flushPendingEdits (error)) return true;
     interactionController->cancelEdit (RoutingInteractionController::EditKind::calibration, ChannelLayer::hardwareOutput, index);
@@ -1380,7 +1423,26 @@ void RoutingComponent::consumePendingRoomCorrectionRequest()
     juce::String error;
     if (! measurements::readRoomCorrectionApplyRequest (requestFile, request, error))
     {
+        const auto id = applyRequestFileId (requestFile);
         rejectRequest (error);
+        if (id.isNotEmpty())
+            expireRoomCorrectionApply (id);
+        else
+        {
+            // A truncated claim has no identity. Only expire outputs that
+            // cannot be answered by another pending or in-flight request.
+            const auto folder = requestFile.getParentDirectory();
+            std::set<juce::String> unanswered;
+            for (const auto& state : roomCorrectionApplyState.outputs)
+                if (state.latestPhase == measurements::RoomCorrectionApplyPhase::pending)
+                    unanswered.insert (state.latestRequestId);
+            const auto pending = measurements::pendingRoomCorrectionRequestFile (folder);
+            if (pending.existsAsFile()) unanswered.erase (applyRequestFileId (pending));
+            for (const auto& file : folder.findChildFiles (juce::File::findFiles, false, "inflight-measurement-room-correction-*.json"))
+                unanswered.erase (applyRequestFileId (file));
+            for (const auto& orphan : unanswered)
+                expireRoomCorrectionApply (orphan);
+        }
         return;
     }
     requestParsed = true;
@@ -1614,7 +1676,7 @@ void RoutingComponent::loadRoomCorrectionApplyState()
 
 void RoutingComponent::saveRoomCorrectionApplyState()
 {
-    if(appStateStore.isProjectSession())return;
+    if(appStateStore.isProjectSession()){sendChangeMessage();return;}
     roomCorrectionApplyState.updatedUtc =
         juce::Time::getCurrentTime().toISO8601 (true);
     juce::String error;
@@ -1793,11 +1855,22 @@ void RoutingComponent::restoreState()
     refreshRoutingValidationConsole();
 }
 
+int RoutingComponent::liveRestoreInputCount() const
+{
+    const auto mode = audioEngine.getInputSourceMode();
+    if (mode != ProcessorInputSourceMode::wasapiSystemLoopback && mode != ProcessorInputSourceMode::wasapiPhysicalInput)
+        return audioEngine.getActiveInputChannelCount();
+    const auto capture = audioEngine.getLoopbackCaptureDiagnostics();
+    return capture.running && capture.sourceChannels > 0 ? capture.sourceChannels : -1;
+}
+
 void RoutingComponent::tryRestoreSavedRouting()
 {
     if (! pendingSavedRouting)
         return;
-    if (! audioEngine.isRoutingRestoreReady()
+    const auto generation = audioEngine.getRoutingRestoreGeneration();
+    const int inputCount = liveRestoreInputCount();
+    if (inputCount < 0 || ! audioEngine.isRoutingRestoreReady()
         || audioEngine.getMeasurementSession().isMeasurementWorkflowBusy())
     {
         const juce::String waiting = juce::String::fromUTF8 ("저장된 출력 설정이 장치 준비를 기다리는 중입니다. 저장된 설정은 그대로 있습니다.");
@@ -1812,16 +1885,32 @@ void RoutingComponent::tryRestoreSavedRouting()
     }
 
     audioEngine.ensureRoutingStateMatchesCurrentDevice();
-    if (! audioEngine.isRoutingRestoreReady())
+    if (! audioEngine.isRoutingRestoreReady() || generation != audioEngine.getRoutingRestoreGeneration()
+        || inputCount != liveRestoreInputCount())
         return;
-    const auto generation = audioEngine.getRoutingRestoreGeneration();
     // A failed FIR must not be reloaded on every meter/visibility tick. Retry
     // once after a new device lifecycle, or let a successful explicit edit win.
     if (lastRestoreAttemptGeneration == generation)
         return;
+    applySavedRouting (generation, inputCount);
+}
+
+void RoutingComponent::applySavedRouting (std::uint64_t generation, int inputCount)
+{
     lastRestoreAttemptGeneration = generation;
     juce::String error;
-    if (! audioEngine.setRoutingState (*pendingSavedRouting, error))
+    const bool installed = audioEngine.setRoutingState (*pendingSavedRouting, error);
+    auto actual = audioEngine.getRoutingState();
+    // The producer may stop while FIRs are being prepared. Neither a cached
+    // width nor the stereo fallback confirms a successful restore. A tap can
+    // also recover without changing the output device generation.
+    if (generation != audioEngine.getRoutingRestoreGeneration() || inputCount != liveRestoreInputCount()
+        || (installed && (int) actual.inputChannels.size() != inputCount))
+    {
+        lastRestoreAttemptGeneration.reset();
+        return;
+    }
+    if (! installed)
     {
         savedRoutingRestoreStatus = juce::String::fromUTF8 ("저장된 출력 설정을 적용하지 못했습니다. 저장된 설정은 그대로 있습니다. ") + error;
         savedRoutingRestoreFailed = true;
@@ -1833,7 +1922,7 @@ void RoutingComponent::tryRestoreSavedRouting()
     lastRestoreAttemptGeneration.reset();
     savedRoutingRestoreStatus.clear();
     savedRoutingRestoreFailed = false;
-    routingState = audioEngine.getRoutingState();
+    routingState = std::move (actual);
     observedRoutingRevision = audioEngine.getRoutingRevision();
     saveState();
     refreshChannelPanelsAfterStateChange();
@@ -1966,7 +2055,13 @@ void RoutingComponent::refreshLinkState()
 RoutingState RoutingComponent::editedRoutingState() const
 {
     if (playbackOutputs != nullptr && playbackOutputs->showsStoredRouting())
-        return playbackOutputRouting (playbackOutputs->state(), routingState);
+    {
+        const auto& bank = playbackOutputs->state();
+        auto state = playbackOutputRouting (bank, routingState);
+        if (state.outputChannels.size() > bank.active().routing.outputChannels.size())
+            state.outputChannels.resize (bank.active().routing.outputChannels.size());
+        return state;
+    }
     auto state = routingState;
     applyPendingEditsTo (state);
     return state;

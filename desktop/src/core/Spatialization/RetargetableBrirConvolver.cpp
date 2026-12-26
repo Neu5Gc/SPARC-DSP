@@ -127,6 +127,9 @@ struct RetargetableBrirConvolver::State
     std::atomic<int> readyHead{-1};
     const std::atomic<std::uint64_t>* latestGeneration=nullptr;
     std::array<std::uint64_t,liveSlots> slotGeneration{};
+    // Slot indices are reused by the publisher. Expose only the generation
+    // copied while the process owner still holds the corresponding slot.
+    std::atomic<std::uint64_t> committedGeneration{0}, appliedGeneration{0};
     std::array<std::uint64_t,liveSlots> slotReadySample{};
     std::atomic<std::uint64_t> publishedInputSample{0};
     std::uint64_t inputSample=0;
@@ -175,6 +178,12 @@ struct RetargetableBrirConvolver::State
         if(live&&currentHead!=requestedHead)slotOwner[(size_t)currentHead].store(0,std::memory_order_release);
         // Invalid history is ignored, not physically cleared across the bank.
         write = valid = fill = tailProgress = 0; fault = false; currentHead = latchedHead = requestedHead;
+        if (live)
+        {
+            const auto retained = slotGeneration[(size_t)currentHead];
+            committedGeneration.store(retained, std::memory_order_release);
+            appliedGeneration.store(retained, std::memory_order_release);
+        }
         for (auto& ear : pendingOutput) ear.fill(0);
         for (auto& ear : overlap) ear.fill(0);
         counters = {};
@@ -191,6 +200,7 @@ struct RetargetableBrirConvolver::State
     void commit(int head)noexcept
     {
         requestedHead=head;counters.lastPoseCommitSample=inputSample;
+        committedGeneration.store(slotGeneration[(size_t)head], std::memory_order_release);
         const auto readyAt=slotReadySample[(size_t)head];
         if(readyAt<=inputSample)counters.maximumObservedReadyToCommitSamples=std::max(counters.maximumObservedReadyToCommitSamples,inputSample-readyAt);
     }
@@ -361,6 +371,8 @@ struct RetargetableBrirConvolver::State
         }
         if(live&&changing)slotOwner[(size_t)currentHead].store(0,std::memory_order_release);
         currentHead = next; ++counters.partitions;
+        if (live && changing)
+            appliedGeneration.store(slotGeneration[(size_t)currentHead], std::memory_order_release);
         write = (write + 1) % ringSize; fill = 0;
         return true;
     }
@@ -508,6 +520,10 @@ bool RetargetableBrirConvolver::prepareLive(int maximumCallback,const std::vecto
 }
 void RetargetableBrirConvolver::setLiveGenerationSource(const std::atomic<std::uint64_t>* latest) noexcept
 {if(state)state->latestGeneration=latest;}
+std::uint64_t RetargetableBrirConvolver::committedLiveGeneration() const noexcept
+{return state ? state->committedGeneration.load(std::memory_order_acquire) : 0;}
+std::uint64_t RetargetableBrirConvolver::appliedLiveGeneration() const noexcept
+{return state ? state->appliedGeneration.load(std::memory_order_acquire) : 0;}
 bool RetargetableBrirConvolver::publishLiveFilters(const std::vector<Response>& filters,std::uint64_t generation) noexcept
 {
     if(!state||!state->live||filters.size()!=(size_t)state->inputs)return false;

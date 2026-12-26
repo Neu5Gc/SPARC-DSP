@@ -192,6 +192,148 @@ void edgeBoost()
                3 - c.outputs[0].maximumCombinedBoostDb, .001, "Legacy and staged headroom disagree");
 }
 
+void narrowShelfPeak()
+{
+    CorrectionDesignResult design;
+    design.valid = true;
+    design.sampleRate = 48000;
+    design.impulseResponse.resize (4096);
+    design.impulseResponse[0] = 1;
+    design.frequenciesHz = { 20., 25., 20000. };
+    design.filterComplex.assign (3, 1.);
+    ChannelDspConfig dsp;
+    dsp.peqBands.front() = { true, PeqBandType::lowShelf, 25, 3, 100 };
+    // Independent 0.1 mHz sweep of the *playback* float biquad. The unit
+    // impulse has unity magnitude, so no FFT or peak interpolation is needed.
+    const auto biquad = correctionEqCoefficients (48000, dsp.peqBands.front());
+    const auto* k = biquad->getRawCoefficients();
+    double maximum = 0;
+    for (int i = 0; i <= 100000; ++i)
+    {
+        const auto z = std::polar (1., -juce::MathConstants<double>::twoPi * (20. + i * .0001) / 48000.);
+        const auto h = (double (k[0]) + double (k[1]) * z + double (k[2]) * z * z)
+                     / (1. + double (k[3]) * z + double (k[4]) * z * z);
+        maximum = std::max (maximum, std::abs (h));
+    }
+    const auto reference = 20 * std::log10 (maximum);
+    // Coefficient rounding near DC is platform dependent.
+    check (reference > 30., "Shelf fixture did not produce a narrow resonance: " + std::to_string (reference));
+    checkNear (roomCorrectionPeakDb (design, dsp), reference, .00001, "Q=100 shelf resonance");
+    const auto gain = roomCorrectionHeadroomGainDb (design, dsp, 3);
+    checkNear (reference + gain, 3., .00001, "Shelf after headroom");
+    dsp.peqBands.front().enabled = false;
+    checkNear (roomCorrectionHeadroomGainDb (design, dsp, 3), 0., 0., "Disabled shelf reduced headroom");
+}
+
+void cascadeHeadroom()
+{
+    using Type = PeqBandType;
+    const auto verify = [] (const std::string& name, double rate, const std::vector<PeqBandConfig>& bands,
+                            const std::vector<float>& taps, double lo, double hi)
+    {
+        ChannelDspConfig dsp;
+        dsp.peqBands = bands;
+        CorrectionDesignResult design;
+        design.valid = true;
+        design.sampleRate = rate;
+        design.impulseResponse = taps;
+        design.frequenciesHz = { 20., 6000., 20000. };
+        const auto fir = [&] (double hz)
+        {
+            std::complex<double> h {};
+            for (size_t i = 0; i < taps.size(); ++i)
+                if (taps[i] != 0.f)
+                    h += (double) taps[i] * std::polar (1., -juce::MathConstants<double>::twoPi * hz * (double) i / rate);
+            return h;
+        };
+        for (auto hz : design.frequenciesHz) design.filterComplex.push_back (fir (hz));
+
+        // Independent complex response sweep, including both band edges and
+        // a fine grid across the competing resonances. Use playback rounding.
+        std::vector<juce::dsp::IIR::Coefficients<float>::Ptr> sections;
+        for (const auto& band : bands) sections.push_back (correctionEqCoefficients (rate, band));
+        double maximum = 0.;
+        const auto sample = [&] (double hz)
+        {
+            auto h = fir (hz);
+            const auto z = std::polar (1., -juce::MathConstants<double>::twoPi * hz / rate);
+            for (const auto& section : sections)
+            {
+                const auto* k = section->getRawCoefficients();
+                h *= (double (k[0]) + double (k[1]) * z + double (k[2]) * z * z)
+                   / (1. + double (k[3]) * z + double (k[4]) * z * z);
+            }
+            maximum = std::max (maximum, std::abs (h));
+        };
+        for (int i = 20; i <= 20000; ++i) sample (i);
+        for (int i = 0; i <= 100000; ++i) sample (lo + (hi - lo) * i / 100000.);
+        const auto reference = 20. * std::log10 (maximum);
+        check (reference > 3., name + " did not exercise the limit");
+        checkNear (roomCorrectionPeakDb (design, dsp), reference, .001, name + " peak");
+        const auto limited = reference + roomCorrectionHeadroomGainDb (design, dsp, 3.);
+        check (limited <= 3. && limited >= 2.999, name + " limited to " + std::to_string (limited));
+    };
+
+    // Stacking notches splits a single resonance into two peaks outside
+    // the individual pole widths. The separate bell wins on the coarse grid.
+    std::vector<PeqBandConfig> bands (8, { true, Type::notch, 100., 0., 100. });
+    bands.push_back ({ true, Type::highPass, 100., 0., 100. });
+    bands.push_back ({ true, Type::bell, 6000., 24., 10. });
+    verify ("Split high pass", 48000., bands, { 1.f }, 96., 104.);
+
+    bands.assign (12, { true, Type::notch, 375., 0., 75. });
+    bands.push_back ({ true, Type::lowPass, 375., 0., 75. });
+    bands.push_back ({ true, Type::bell, 165., 18., 44. });
+    verify ("Split low pass", 44100., bands, { 1.f, -.3f }, 350., 400.);
+
+    bands.assign (5, { true, Type::notch, 20.1, 0., 100. });
+    bands.push_back ({ true, Type::lowPass, 20.1, 0., 100. });
+    verify ("Low edge", 44100., bands, { 1.f }, 20., 22.);
+    bands.assign (7, { true, Type::notch, 19990., 0., 100. });
+    bands.push_back ({ true, Type::highPass, 19990., 0., 100. });
+    verify ("High edge", 48000., bands, { 1.f }, 19700., 20000.);
+
+    std::vector<float> echo (113);
+    echo.front() = .8f;
+    echo.back() = -.4f;
+    verify ("Shelves with FIR", 96000., {
+        { true, Type::lowShelf, 800., 9., 86. }, { true, Type::highShelf, 820., 12., 92. },
+        { true, Type::highPass, 430., 0., 60. }, { true, Type::lowPass, 690., 0., 70. },
+        { true, Type::bell, 605., -15., 40. } }, echo, 400., 720.);
+}
+
+void competingPeaks()
+{
+    CorrectionDesignResult design;
+    design.valid = true;
+    design.sampleRate = 48000;
+    // Two symmetric tones, one exactly on a 65536-point bin, the other
+    // halfway between bins. The weaker tone wins on the sampled grid.
+    for (int i = 0; i < 4096; ++i)
+    {
+        const auto phase = juce::MathConstants<double>::twoPi * (i - 2047.5) / 4096.;
+        design.impulseResponse.push_back ((float) (.000689384638704 * std::cos (512 * phase)
+                                                 + .000690153133545 * std::cos (1024.03125 * phase)));
+    }
+    const auto direct = [&] (double hz)
+    {
+        std::complex<double> sum {};
+        for (int i = 0; i < 4096; ++i)
+            sum += double (design.impulseResponse[(size_t) i]) * std::polar (1., -juce::MathConstants<double>::twoPi * hz * i / 48000.);
+        return sum;
+    };
+    design.frequenciesHz = { 6000., 12000., 12000. + 48000. / 65536 };
+    for (auto hz : design.frequenciesHz) design.filterComplex.push_back (direct (hz));
+    const auto grid = std::abs (design.filterComplex.front());
+    checkNear (20 * std::log10 (grid), 2.9966, 1.e-6, "First tone on grid");
+    check (std::abs (design.filterComplex[1]) < grid && std::abs (design.filterComplex[2]) < grid,
+           "Second tone must be hidden on both neighbouring bins");
+    const auto reference = 20 * std::log10 (std::abs (direct (12000.37892)));
+    checkNear (reference, 3.006706, 1.e-6, "Second tone off grid");
+    checkNear (roomCorrectionPeakDb (design, {}), reference, 1.e-6, "Competing inter-bin peak");
+    checkNear (reference + roomCorrectionHeadroomGainDb (design, {}, 3), 3., 1.e-6, "Dual peak after headroom");
+}
+
 void sweepReview()
 {
     Room room (2);
@@ -230,6 +372,51 @@ void namedRefusal()
     room.paths.back().sampleRate = 44100;
     const auto error = room.cross().error;
     check (error.contains ("FR") && error.contains ("48"), "No FR sample rate remedy: " + error.toStdString());
+}
+
+void requestTokens()
+{
+    ScopedFolder folder;
+    const auto file = pendingRoomCorrectionRequestFile (folder.path);
+    RoomCorrectionApplyRequest request;
+    request.sampleRate = 48000;
+    request.expectedOutputChannelCount = 1;
+    request.expectedOutputRoles = { OutputRole::tr };
+    request.expectedTopologyIdentifier = "topology";
+    request.requestId = "tokens";
+    request.channels.push_back ({ 0, "test.wav", 0, "quoted \"-.5\" \\ }", OutputRole::tr, true, true, "tr", "TR", 1, 1 });
+    juce::String error;
+    check (writeRoomCorrectionApplyRequest (file, request, error), error.toStdString());
+    auto json = juce::JSON::parse (file);
+    auto* channel = json["channels"][0].getDynamicObject();
+    check (channel != nullptr, "Missing channel");
+    const auto read = [&] (const juce::String& text)
+    {
+        check (file.replaceWithText (text), "Cannot write token fixture");
+        const auto valid = readRoomCorrectionApplyRequest (file, request, error);
+        if (! valid) check (request.channels.empty() && error.isNotEmpty(), "Failed request retained channels");
+        return valid;
+    };
+
+    channel->setProperty ("gainDb", "token");
+    const auto gain = juce::JSON::toString (json);
+    for (const auto* token : { "-.5", ".5", "01", "+1", "1.", "1e", "1e+", "- 1", "2x" })
+        check (! read (gain.replace ("\"token\"", token)), "Malformed gain accepted: " + std::string (token));
+    const auto valid = gain.replace ("\"token\"", "-5.0e-1");
+    check (! read (valid + " 123"), "Trailing data accepted");
+    check (read (valid + " \r\n") && request.channels.front().restrictedRoleExplicitlyAuthorised
+           && request.channels.front().allowTrOutput, "Valid request with quoted text rejected");
+    checkNear (request.channels.front().gainDb, -0.5, 1.e-12, "Exponent gain changed");
+
+    channel->setProperty ("gainDb", 0);
+    for (const auto* key : { "restrictedRoleExplicitlyAuthorised", "allowTrOutput" })
+    {
+        channel->setProperty (key, "token");
+        const auto approval = juce::JSON::toString (json);
+        for (const auto* token : { "{}", "[]", "1", "0", "\"true\"", "null" })
+            check (! read (approval.replace ("\"token\"", token)), std::string (key) + " accepted " + token);
+        channel->setProperty (key, true);
+    }
 }
 
 void requestIndex()
@@ -401,8 +588,11 @@ const Suite suite { "roomcorrection", {
     { "exported-gain", exportedGain },
     { "sweep-review", sweepReview }, { "window-rate", rateWindow },
     { "named-refusal", namedRefusal }, { "request-index", requestIndex },
+    { "request-tokens", requestTokens },
     { "fresh-layout", freshLayout }, { "dedicated-only", dedicatedOnly }, { "feed-boundaries", feedBoundaries },
     { "stale-subs", staleSubs }, { "one-sided-sub", oneSidedSub },
-    { "fractional-delay", fractionalDelay }, { "edge-boost", edgeBoost }
+    { "fractional-delay", fractionalDelay }, { "edge-boost", edgeBoost },
+    { "narrow-shelf", narrowShelfPeak }, { "cascade-headroom", cascadeHeadroom },
+    { "competing-peaks", competingPeaks }
 } };
 }

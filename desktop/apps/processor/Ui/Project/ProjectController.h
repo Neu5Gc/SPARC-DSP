@@ -15,6 +15,10 @@ class ProjectComponent;
 namespace measurements { class RoomCorrectionWorkspace; }
 namespace persistence {struct SystemPresetSnapshot;}
 
+// A native chooser returns a path, without proof that replacement was approved.
+enum class SaveTargetDecision { cancel, create, replace };
+void confirmChosenSaveTarget(juce::ScopedMessageBox&,const juce::File&,std::function<void(SaveTargetDecision)>);
+
 // Owns Project capture, background save/load, dirty state and installation.
 // Dependencies must outlive the controller. Construct and call on the message
 // thread; no UI child ownership or audio callback work is performed here.
@@ -32,7 +36,8 @@ public:
     // Equivalent file-based intents for callers without a native file chooser.
     // New/Open still ask about unsaved edits; Save retains newer edits as dirty.
     void openProjectFile(const juce::File&);
-    void saveProjectFile(const juce::File&);
+    // A new destination stays exclusive through queued capture and publication.
+    void saveProjectFile(const juce::File&,bool allowOverwrite=false);
     void newProject();
     bool isBusy() const noexcept;
     void adoptPlaybackRuntimeRouting();
@@ -48,6 +53,7 @@ public:
 
 private:
     friend struct ProjectShutdownChecks;
+    double settleTimeoutMs=15000.0;
     struct JobShutdownState
     {
         int graceMilliseconds = 5000;

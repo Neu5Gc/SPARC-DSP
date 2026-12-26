@@ -39,6 +39,10 @@ juce::String precise (double value)
     return end.ec == std::errc{} ? juce::String::fromUTF8(text, (int)(end.ptr - text)) : juce::String{};
 }
 juce::String ko (const char* text) { return juce::String::fromUTF8(text); }
+bool filterSwitch (const juce::String& token)
+{
+    return token.equalsIgnoreCase("ON") || token.equalsIgnoreCase("OFF");
+}
 bool numberedFilter (const juce::String& line)
 {
     if (!line.startsWithIgnoreCase("Filter")) return false;
@@ -85,12 +89,34 @@ public:
             nameFollows = true;
             return true;
         }
-        if (header(line) || !line.containsChar(':')) { nameFollows = false; return true; }
+        if (header(line)) { nameFollows = false; return true; }
+        if (line.startsWithIgnoreCase("Filter"))
+        {
+            // A word after "Filter" can be a title or a header. Keep numeric
+            // slots and unnumbered ON/OFF directives strict even without ':'.
+            const auto suffix = line.substring(6).trimStart();
+            if (suffix.isEmpty() || !suffix.getCharPointer().isLetter())
+                return inNotes && line.startsWithIgnoreCase("Filter:") && closesNotes(lines, next);
+            if (!line.containsChar(':'))
+            {
+                auto words = juce::StringArray::fromTokens(suffix, " \t", "");
+                words.removeEmptyStrings();
+                // Even a bad slot can precede a recognisable filter body.
+                if (filterSwitch(words[0]) || (words.size() > 1 && filterSwitch(words[1]) && hasFilterFields(words)))
+                    return false;
+            }
+        }
+        if (!line.containsChar(':')) { nameFollows = false; return true; }
         const bool usersLine = inNotes || std::exchange(nameFollows, false);
         const auto command = line.upToFirstOccurrenceOf(":", false, false).trim();
         juce::StringArray tokens;
         tokens.addTokens(line.fromFirstOccurrenceOf(":", false, false), " \t", "");
         tokens.removeEmptyStrings();
+        // "FilterX: ON ..." and "Filter x: OFF ..." still need number
+        // validation. A labelled note can say "Filter placement: on the wall".
+        if (command.startsWithIgnoreCase("Filter") && !tokens.isEmpty() && filterSwitch(tokens[0]))
+            return inNotes && juce::CharacterFunctions::isWhitespace(command[6])
+                   && !hasFilterFields(tokens) && closesNotes(lines, next);
         if (command.equalsIgnoreCase("Preamp"))
         {
             // Among the notes a positive value is a microphone gain, not an EQ level.
@@ -98,11 +124,16 @@ public:
             return usersLine && (tokens.size() != 2 || !tokens[1].equalsIgnoreCase("dB") || !readNumber(tokens[0], gain)
                                  || (gain > 0.0 && inNotes && closesNotes(lines, next)));
         }
-        if (command.equalsIgnoreCase("Filter")) return usersLine && !tokens.contains("Fc", true);
-        return !numberedFilter(line) && (usersLine || !soundCommand(command));
+        return usersLine || !soundCommand(command);
     }
 
 private:
+    static bool hasFilterFields (const juce::StringArray& words)
+    {
+        for (auto field : { "None", "Fc", "Gain", "Q", "BW" })
+            if (words.contains(field, true)) return true;
+        return false;
+    }
     static bool equaliserLine (const juce::String& line)
     { return line.startsWithIgnoreCase("Equaliser:") || line.startsWithIgnoreCase("Equalizer:"); }
     bool inNotes = false, nameFollows = false;
@@ -169,7 +200,7 @@ RewEqImportResult importRewEqText (const juce::String& text)
         preamble.reset();
         const auto number = command.substring(6).trim();
         if (number.isNotEmpty() && !number.containsOnly("0123456789")) return reject(lineNumber, ko("필터 번호가 잘못되었습니다."));
-        if (tokens.size() < 2 || (!tokens[0].equalsIgnoreCase("ON") && !tokens[0].equalsIgnoreCase("OFF")))
+        if (tokens.size() < 2 || !filterSwitch(tokens[0]))
             return reject(lineNumber, ko("필터는 ON 또는 OFF와 지원하는 종류로 시작해야 합니다."));
         if (result.config.peqBands.size() >= maximumPeqBandCount)
             return reject(lineNumber, ko("밴드가 ") + juce::String((int)maximumPeqBandCount) + ko("개를 넘어 가져오지 않았습니다."));

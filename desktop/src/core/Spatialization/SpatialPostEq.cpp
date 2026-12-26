@@ -85,6 +85,14 @@ double bankDb (const std::vector<PostEqBiquad>& bank, double f)
     double result = 0; for (const auto& c : bank) result += responseDb (c, z); return result;
 }
 struct Curve { std::vector<double> hz, db; };
+juce::StringArray curveFields (const juce::String& line)
+{
+    const bool csv = line.containsChar (',');
+    auto parts = juce::StringArray::fromTokens (line, csv ? "," : " \t", "");
+    if (csv) parts.trim(); // Empty fields still own a column, including before FRD phase.
+    else parts.removeEmptyStrings();
+    return parts;
+}
 bool readCurve (const juce::String& name, Curve& curve, juce::String& error)
 {
     if (name.isEmpty()) return true;
@@ -98,7 +106,7 @@ bool readCurve (const juce::String& name, Curve& curve, juce::String& error)
         line = line.trim();
         if (line.isEmpty() || line.startsWithChar ('#') || line.startsWithChar (';') || line.startsWithChar ('*')) continue;
         for (const auto marker : { '#', ';' }) { const auto pos = line.indexOfChar (marker); if (pos >= 0) line = line.substring (0, pos); }
-        auto parts = juce::StringArray::fromTokens (line, " ,\t", ""); parts.removeEmptyStrings();
+        const auto parts = curveFields (line);
         if ((parts.size() != 2 && !(parts.size() == 3 && file.hasFileExtension ("frd")))
             || (columns && columns != parts.size()))
         { error = juce::String::fromUTF8 ("Hz와 dB 두 열을 사용하세요. FRD는 세 번째 열에 위상을 쓸 수 있습니다."); return false; }
@@ -134,9 +142,8 @@ bool readHeadphoneMagnitude(const juce::File& file,std::array<Curve,2>& curves,j
             header=phase=true;columns=3;continue;
         }
         if(comment)continue;
-        auto parts=line.containsChar(',')?juce::StringArray::fromTokens(line,",",""):juce::StringArray::fromTokens(line," \t","");
-        if(!line.containsChar(','))parts.removeEmptyStrings();
-        for(auto& part:parts){part=part.trim();if(part.isEmpty()){error="Missing headphone CSV field.";return false;}}
+        const auto parts=curveFields(line);
+        for(const auto& part:parts)if(part.isEmpty()){error="Missing headphone CSV field.";return false;}
 
         const bool hasHeader=parts.size()>0&&(parts[0].equalsIgnoreCase("frequencyHz")||parts[0].equalsIgnoreCase("Hz"));
         if(hasHeader)

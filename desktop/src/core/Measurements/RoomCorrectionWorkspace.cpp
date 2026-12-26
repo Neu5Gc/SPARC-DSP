@@ -2,6 +2,7 @@
 
 #include "Measurements/OmnidirectionalMeasurementPolicy.h"
 
+#include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
 #include <cmath>
 
@@ -77,6 +78,31 @@ juce::String outputFilter (const OutputChannelConfig& output)
         : output.convolution.filePath + "|" + juce::String (output.convolution.sourceChannelIndex);
 }
 
+// Projects can re-home the WAV. Identify the mono float samples written by
+// exportCorrectionFilter, independent of the asset path and INFO metadata.
+juce::String firIdentity (const float* samples, int count, double sampleRate)
+{
+    return juce::String (sampleRate) + ":" + juce::SHA256 (samples, (size_t) count * sizeof (float)).toHexString();
+}
+
+bool matchesInstalledFir (const juce::var& item, const OutputChannelConfig& output)
+{
+    // In-memory gain-only snapshots have no FIR. Persisted records without
+    // an identity are discarded on restore, before a row can be associated.
+    if (! item.hasProperty ("firIdentity")) return true;
+    const auto& filter = output.convolution;
+    if (filter.mode != InputConvolutionMode::customFile || filter.sourceChannelIndex > 0
+        || ! juce::File::isAbsolutePath (filter.filePath)) return false;
+    auto stream = juce::File (filter.filePath).createInputStream();
+    if (! stream) return false;
+    std::unique_ptr<juce::AudioFormatReader> reader (juce::WavAudioFormat().createReaderFor (stream.release(), true));
+    if (! reader || reader->numChannels != 1 || ! reader->usesFloatingPointData || reader->bitsPerSample != 32
+        || reader->lengthInSamples <= 0 || reader->lengthInSamples > 65536) return false;
+    juce::AudioBuffer<float> samples (1, (int) reader->lengthInSamples);
+    return reader->read (&samples, 0, samples.getNumSamples(), 0, true, false)
+        && firIdentity (samples.getReadPointer (0), samples.getNumSamples(), reader->sampleRate) == item["firIdentity"].toString();
+}
+
 /** The row of a stored gain, or -1. */
 int storedGainRow (const juce::var& item, const RoutingState& routing)
 {
@@ -98,6 +124,12 @@ void RoomCorrectionWorkspace::stageApply(juce::String requestId, Snapshot value)
 {
     pendingAppliedId = std::move(requestId); pendingApplied = std::move(value);
 }
+void RoomCorrectionWorkspace::discardPendingApply (const juce::String& requestId)
+{
+    if (pendingAppliedId != requestId) return;
+    pendingApplied.reset();
+    pendingAppliedId.clear();
+}
 void RoomCorrectionWorkspace::recordOutputGains(Snapshot& applying, const RoutingState& user) const
 {
     juce::Array<juce::var> gains;
@@ -111,6 +143,10 @@ void RoomCorrectionWorkspace::recordOutputGains(Snapshot& applying, const Routin
         item->setProperty ("position", user.outputChannels[(size_t) output].speakerPosition);
         item->setProperty ("user", user.outputChannels[(size_t) output].dsp.gainDb);
         item->setProperty ("installed", entry.preview->appliedGainDb);
+        const auto& design = entry.preview->design;
+        if (! design.impulseResponse.empty())
+            item->setProperty ("firIdentity", firIdentity (design.impulseResponse.data(),
+                (int) design.impulseResponse.size(), design.sampleRate));
         gains.add (juce::var (item));
     }
     if (const auto* earlier = applied ? applied->stagedWorkflow["outputGains"].getArray() : nullptr)
@@ -124,6 +160,19 @@ void RoomCorrectionWorkspace::recordOutputGains(Snapshot& applying, const Routin
     applying.stagedWorkflow.getDynamicObject()->setProperty ("outputGains", gains);
 }
 
+bool RoomCorrectionWorkspace::hasUnobservedFilter (int output) const
+{
+    // A partial apply may carry forward older gain records. Only the new
+    // filters are known to have been present without a routing observation.
+    return appliedAwaitingFollow && applied
+        && std::any_of (applied->designs.begin(), applied->designs.end(), [output] (const auto& entry)
+        {
+            return entry.included && entry.preview && ! entry.preview->design.impulseResponse.empty()
+                && entry.key.target.domain == MeasurementTargetDomain::hardwareOutput
+                && entry.key.target.logicalIndex == output;
+        });
+}
+
 RoutingState RoomCorrectionWorkspace::withUserGains(RoutingState routing) const
 {
     const auto* stored = applied ? applied->stagedWorkflow["outputGains"].getArray() : nullptr;
@@ -135,6 +184,16 @@ RoutingState RoomCorrectionWorkspace::withUserGains(RoutingState routing) const
         const auto number = [] (const juce::var& v) { return v.isDouble() || v.isInt() || v.isInt64(); };
         const auto row = storedGainRow (item, routing);
         if (row < 0 || ! number (user) || ! number (installed)) continue;
+        // The first observation validates content. Thereafter followOutputGains
+        // tracks this exact file, including a single transition to removed.
+        const auto& output = live[(size_t) row];
+        const auto bound = (size_t) row < followedFilters.size() ? followedFilters[(size_t) row] : juce::String();
+        const bool removedAfterApply = bound.isEmpty() && output.convolution.mode == InputConvolutionMode::off
+            && row == (int) item["output"] && hasUnobservedFilter (row);
+        if (! removedAfterApply
+            && (bound.isEmpty() ? ! matchesInstalledFir (item, output)
+                                : output.convolution.mode != InputConvolutionMode::off && outputFilter (output) != bound))
+            continue;
         const auto userDb = (double) user, installedDb = (double) installed;
         // 0 dB is also the default and the reset value, so it does not tell a cut from the user's choice.
         // An unchanged number keeps its exact value.
@@ -156,6 +215,7 @@ void RoomCorrectionWorkspace::followOutputGains (const RoutingState& live, const
     const auto placeholder = [&] (int row)
     { return rows[(size_t) row].speakerPosition.isEmpty() && outputFilter (rows[(size_t) row]).isEmpty(); };
     const auto before = followedFilters;
+    appliedAwaitingFollow = false;
     const auto earlier = [&] (int row) { return row < (int) before.size() ? before[(size_t) row] : juce::String(); };
     followedFilters.resize (std::max (before.size(), rows.size()));
     for (int i = 0; i < (int) followedFilters.size(); ++i)
@@ -186,9 +246,20 @@ void RoomCorrectionWorkspace::followOutputGains (const RoutingState& live, const
     {
         if (! item.isObject() || ! item["output"].isInt() || (int) item["output"] < 0) { changed = true; continue; }
         const auto output = (int) item["output"];
-        // The file of a FIR changes when a project is opened. Until the output was seen, only its name identifies it.
+        // On first observation a matching name locates the candidate WAV; if the
+        // output was renamed before the first observation, fall back to exact FIR identity.
         const auto filter = earlier (output);
-        const auto named = filter.isEmpty() ? storedGainRow (item, live) : -1;
+        auto named = filter.isEmpty() ? storedGainRow (item, live) : -1;
+        if (filter.isEmpty() && item.hasProperty ("firIdentity")
+            && (named < 0 || ! shown (named) || ! matchesInstalledFir (item, rows[(size_t) named])))
+        {
+            named = -1;
+            if (shown (output) && matchesInstalledFir (item, rows[(size_t) output]))
+                named = output;
+            else
+                for (int i = 0; i < (int) rows.size(); ++i)
+                    if (shown (i) && matchesInstalledFir (item, rows[(size_t) i])) { named = i; break; }
+        }
         const auto count = kept.size();
         bool found = false;
         for (int i = 0; i < (int) rows.size(); ++i)
@@ -198,7 +269,8 @@ void RoomCorrectionWorkspace::followOutputGains (const RoutingState& live, const
             if (now.isEmpty() || ! shown (i)
                 || ! (filter.isEmpty() ? i == named : now == filter && (i == output || earlier (i) != filter))) continue;
             found = true;
-            if (sameGain ((double) item["installed"], rows[(size_t) i].dsp.gainDb)) add (item, i);
+            if (sameGain ((double) item["installed"], rows[(size_t) i].dsp.gainDb)
+                && (filter.isNotEmpty() || matchesInstalledFir (item, rows[(size_t) i]))) add (item, i);
         }
         if (! found && (! shown (output) || (placeholder (output) && item["position"].toString().isNotEmpty()))) kept.add (item);
         changed = changed || kept.size() == count;
@@ -225,7 +297,8 @@ bool RoomCorrectionWorkspace::hasUnrecordedCut (const RoutingState& live, int ou
 void RoomCorrectionWorkspace::completeApply(const juce::String& requestId)
 {
     if (pendingApplied && requestId == pendingAppliedId) {
-        applied = std::move(pendingApplied); pendingApplied.reset(); followedFilters.clear();
+        applied = std::move(pendingApplied); discardPendingApply (requestId); followedFilters.clear();
+        appliedAwaitingFollow = true;
         appliedId = requestId; verification.reset(); publishChange();
     }
 }
@@ -235,8 +308,21 @@ void RoomCorrectionWorkspace::setVerificationSnapshot(Snapshot value, juce::Stri
 }
 void RoomCorrectionWorkspace::restoreRuntimeSnapshots(std::optional<Snapshot> a, std::optional<Snapshot> v, juce::String revision)
 {
+    if (const auto* gains = a ? a->stagedWorkflow["outputGains"].getArray() : nullptr)
+    {
+        juce::Array<juce::var> identified;
+        for (const auto& item : *gains)
+            if (item["firIdentity"].isString() && item["firIdentity"].toString().isNotEmpty())
+                identified.add (item);
+        if (identified.size() != gains->size())
+        {
+            a->stagedWorkflow = a->stagedWorkflow.clone();
+            if (identified.isEmpty()) a->stagedWorkflow.getDynamicObject()->removeProperty ("outputGains");
+            else a->stagedWorkflow.getDynamicObject()->setProperty ("outputGains", identified);
+        }
+    }
     applied = std::move(a); verification = std::move(v); appliedId = std::move(revision);
-    followedFilters.clear(); pendingApplied.reset(); pendingAppliedId.clear(); publishChange();
+    followedFilters.clear(); appliedAwaitingFollow = false; pendingApplied.reset(); pendingAppliedId.clear(); publishChange();
 }
 
 bool RoomCorrectionWorkspace::replaceTarget (MeasurementTargetKey target,
