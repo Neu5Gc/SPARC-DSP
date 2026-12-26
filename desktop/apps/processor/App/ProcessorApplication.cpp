@@ -1,6 +1,9 @@
 #include "ProcessorApplication.h"
 #include "AdaptiveXtc/MasterFlagshipXtcRenderer.h"
 #include "Spatialization/FrontalExternalizationProcessor.h"
+#include "Diagnostics/BlindBrirQualityVerifier.h"
+#include "AdaptiveXtc/SpeakerHeadphoneBridge.h"
+#include "AdaptiveXtc/MultiRateXtcRenderer.h"
 #include "Diagnostics/BrirQualityVerifier.h"
 #include "AdaptiveXtc/BeatBacchXtcRenderer.h"
 #include "AdaptiveXtc/ReverberantXtcRenderer.h"
@@ -94,6 +97,18 @@ juce::StringArray checkDspModules()
     using Verifier = diagnostics::BrirQualityVerifier;
     if (Verifier::verify (probe, block, probe, block).issue != Verifier::Clean)
         failures.add ("BrirQualityVerifier");
+    using Blind = diagnostics::BlindBrirQualityVerifier;
+    if (Blind::verify (probe, block, 48000, 1).issue != Blind::Clean)
+        failures.add ("BlindBrirQualityVerifier");
+    using Bridge = adaptive::SpeakerHeadphoneBridge;
+    const Bridge::Coefficients unity { 1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0 };
+    if (! std::make_unique<Bridge>()->prepare (48000, unity))
+        failures.add ("SpeakerHeadphoneBridge");
+    adaptive::MultiRateXtcRenderer multi;
+    const float identity[4 * adaptive::MultiRateXtcRenderer::N] { 1, 0, 0, 1 };
+    for (int fs : { 44100, 48000, 88200, 96000 })
+        if (! multi.prepare (fs, identity, multi.taps (fs)))
+            failures.add ("MultiRateXtcRenderer");
     return failures;
 }
 

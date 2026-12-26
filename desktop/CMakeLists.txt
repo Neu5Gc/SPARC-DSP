@@ -152,7 +152,8 @@ if(BUILD_TESTING)
                  AutoRoomCalibratorTest ReverberantXtcRendererTest
                  LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest
                  SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest
-                 MasterFlagshipXtcRendererTest BrirQualityVerifierTest FrontalExternalizationProcessorTest)
+                 MasterFlagshipXtcRendererTest BrirQualityVerifierTest FrontalExternalizationProcessorTest
+                 BlindBrirQualityVerifierTest SpeakerHeadphoneBridgeTest MultiRateXtcRendererTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

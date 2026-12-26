@@ -264,6 +264,9 @@ target_sources(xtc_core PRIVATE
     Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
     AdaptiveXtc/MasterFlagshipXtcRenderer.h AdaptiveXtc/MasterFlagshipXtcRenderer.cpp
     Spatialization/FrontalExternalizationProcessor.h Spatialization/FrontalExternalizationProcessor.cpp
+    Diagnostics/BlindBrirQualityVerifier.h Diagnostics/BlindBrirQualityVerifier.cpp
+    AdaptiveXtc/SpeakerHeadphoneBridge.h AdaptiveXtc/SpeakerHeadphoneBridge.cpp
+    AdaptiveXtc/MultiRateXtcRenderer.h AdaptiveXtc/MultiRateXtcRenderer.cpp
     Diagnostics/BrirQualityVerifier.h Diagnostics/BrirQualityVerifier.cpp
     Spatialization/Fine32DynamicRenderer.h Spatialization/Fine32DynamicRenderer.cpp
     Spatialization/NearfieldDistanceProcessor.h Spatialization/NearfieldDistanceProcessor.cpp
@@ -272,7 +275,7 @@ target_sources(xtc_core PRIVATE
     RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
     Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    set_property(SOURCE AdaptiveXtc/MasterFlagshipXtcRenderer.cpp Spatialization/FrontalExternalizationProcessor.cpp
+    set_property(SOURCE AdaptiveXtc/MultiRateXtcRenderer.cpp AdaptiveXtc/MasterFlagshipXtcRenderer.cpp Spatialization/FrontalExternalizationProcessor.cpp
         Spatialization/Fine32DynamicRenderer.cpp Xtc/Adaptive/AnchorXtcRenderer.cpp
         APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
 endif()
