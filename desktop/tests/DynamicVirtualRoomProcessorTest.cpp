@@ -343,7 +343,11 @@ int main(int argc, char** argv)
     std::vector<double> us(blocks);
     using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
-    const auto oldMask = SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(1) << 18);
+    // Let Windows schedule the callback on an available core under desktop load.
+    // Keep wall-clock deadlines and count every preemption against the budget.
+    const int oldPriority = GetThreadPriority(GetCurrentThread());
+    const bool raised = oldPriority != THREAD_PRIORITY_ERROR_RETURN && oldPriority < THREAD_PRIORITY_HIGHEST &&
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     const unsigned csr = _mm_getcsr();
     _mm_setcsr(csr | 0x8040);
 #endif
@@ -384,8 +388,8 @@ int main(int argc, char** argv)
     watching = false;
 #ifdef _WIN32
     _mm_setcsr(csr);
-    if (oldMask)
-        SetThreadAffinityMask(GetCurrentThread(), oldMask);
+    if (raised)
+        SetThreadPriority(GetCurrentThread(), oldPriority);
 #endif
     std::sort(us.begin(), us.end());
     auto percentile = [&](double p)

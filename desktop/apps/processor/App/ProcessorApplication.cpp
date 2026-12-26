@@ -1,4 +1,7 @@
 #include "ProcessorApplication.h"
+#include "AdaptiveXtc/AsymmetricRoomXtcRenderer.h"
+#include "AdaptiveXtc/MultiListener3PersonXtcRenderer.h"
+#include "AdaptiveXtc/MasterFlagshipV2Renderer.h"
 #include "AdaptiveXtc/MasterFlagshipXtcRenderer.h"
 #include "Spatialization/FrontalExternalizationProcessor.h"
 #include "Diagnostics/BlindBrirQualityVerifier.h"
@@ -89,6 +92,19 @@ juce::StringArray checkDspModules()
     if (! master.prepare (bank, false)
         || master.process (mono, mono, stereo, stereo + block, block, nullptr) != 1)
         failures.add ("MasterFlagshipXtcRenderer");
+    adaptive::AsymmetricRoomXtcRenderer roomXtc;
+    adaptive::MultiListener3PersonXtcRenderer sofa;
+    adaptive::MasterFlagshipV2Renderer masterV2;
+    float speakers[9][block] {};
+    float* planes[9];
+    for (int i = 0; i < 9; ++i)
+        planes[i] = speakers[i];
+    if (! roomXtc.prepare (bank) || ! roomXtc.process (mono, mono, planes[0], planes[1], block))
+        failures.add ("AsymmetricRoomXtcRenderer");
+    if (! sofa.prepare (bank, 9) || ! sofa.process (mono, mono, planes, block))
+        failures.add ("MultiListener3PersonXtcRenderer");
+    if (! masterV2.prepare (48000, bank, 192) || ! masterV2.process (mono, mono, planes[0], planes[1], 0, false))
+        failures.add ("MasterFlagshipV2Renderer");
     if (! frontal.prepare (ir) || ! frontal.setConfig ({})
         || ! frontal.process (mono, mono, stereo, block))
         failures.add ("FrontalExternalizationProcessor");

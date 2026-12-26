@@ -153,7 +153,8 @@ if(BUILD_TESTING)
                  LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest
                  SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest
                  MasterFlagshipXtcRendererTest BrirQualityVerifierTest FrontalExternalizationProcessorTest
-                 BlindBrirQualityVerifierTest SpeakerHeadphoneBridgeTest MultiRateXtcRendererTest)
+                 BlindBrirQualityVerifierTest SpeakerHeadphoneBridgeTest MultiRateXtcRendererTest
+                 AsymmetricRoomXtcRendererTest MultiListener3PersonXtcRendererTest MasterFlagshipV2RendererTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

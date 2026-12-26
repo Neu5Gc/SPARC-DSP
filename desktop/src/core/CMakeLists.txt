@@ -262,6 +262,10 @@ target_sources(xtc_core PRIVATE
     Spatialization/HeadphoneHpTfProcessor.h Spatialization/HeadphoneHpTfProcessor.cpp
     Spatialization/VocalLockUpmixer.h Spatialization/VocalLockUpmixer.cpp
     Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
+    AdaptiveXtc/PlanarXtcFir.h
+    AdaptiveXtc/AsymmetricRoomXtcRenderer.h AdaptiveXtc/AsymmetricRoomXtcRenderer.cpp
+    AdaptiveXtc/MultiListener3PersonXtcRenderer.h AdaptiveXtc/MultiListener3PersonXtcRenderer.cpp
+    AdaptiveXtc/MasterFlagshipV2Renderer.h AdaptiveXtc/MasterFlagshipV2Renderer.cpp
     AdaptiveXtc/MasterFlagshipXtcRenderer.h AdaptiveXtc/MasterFlagshipXtcRenderer.cpp
     Spatialization/FrontalExternalizationProcessor.h Spatialization/FrontalExternalizationProcessor.cpp
     Diagnostics/BlindBrirQualityVerifier.h Diagnostics/BlindBrirQualityVerifier.cpp
@@ -275,7 +279,8 @@ target_sources(xtc_core PRIVATE
     RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
     Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    set_property(SOURCE AdaptiveXtc/MultiRateXtcRenderer.cpp AdaptiveXtc/MasterFlagshipXtcRenderer.cpp Spatialization/FrontalExternalizationProcessor.cpp
+    set_property(SOURCE AdaptiveXtc/AsymmetricRoomXtcRenderer.cpp AdaptiveXtc/MultiListener3PersonXtcRenderer.cpp AdaptiveXtc/MasterFlagshipV2Renderer.cpp
+        AdaptiveXtc/MultiRateXtcRenderer.cpp AdaptiveXtc/MasterFlagshipXtcRenderer.cpp Spatialization/FrontalExternalizationProcessor.cpp
         Spatialization/Fine32DynamicRenderer.cpp Xtc/Adaptive/AnchorXtcRenderer.cpp
         APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
 endif()
