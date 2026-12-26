@@ -154,6 +154,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
     {
         // A new input clock cannot inherit old-object FIR state. Retain only
         // the last output value for a bounded 128-sample transition, not the FIR.
+        if(nextGen)nextGen->reset();
         transitionStart=lastOutput;inputTransition=128;convolver.reset();mono.reset();if(tracked)tracked->reset();if(trackedStereo)trackedStereo->reset();externalKnown=false;
         if(measuredYaw)measuredYaw->reset();
         externalStream=external!=nullptr;externalEpoch=external?external[0].epoch:0;++epochRevision;
@@ -187,6 +188,8 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
             const float value=sourceInput.getSample(ear,n);if(!std::isfinite(value))return false;
             if(stereoPorts[(size_t)ear]>=0)basisBuffer.setSample(stereoPorts[(size_t)ear],n,value);
         }
+
+        if(nextGen&&!external)nextGen->upmix(sourceInput,basisBuffer,samples);
         position+=samples;publishedSample.store(position,std::memory_order_release);
         return render(output,samples);
     }
@@ -272,6 +275,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
                 for(int out=0;out<basisCount;++out)if(gains[(size_t)out]!=0)basisBuffer.addSample(out,n,value*gains[(size_t)out]);
             }
         }
+
         position+=samples;publishedSample.store(position,std::memory_order_release);
         return render(output,samples);
     }
@@ -294,6 +298,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
             for(int c=0;c<basisCount;++c)if(v.current[(size_t)c]!=0)basisBuffer.addSample(c,n,sample*v.current[(size_t)c]);
         }
     }
+    if(nextGen&&inputCount==2)nextGen->upmix(sourceInput,basisBuffer,samples);
     position+=samples;publishedSample.store(position,std::memory_order_release);
     return render(output,samples);
 }
@@ -303,6 +308,7 @@ bool SceneRuntime::render(juce::AudioBuffer<float>& output,int samples)noexcept
     const bool ok=measuredYaw?measuredYaw->process(basisBuffer.getArrayOfReadPointers(),basisCount,trackedEars.getArrayOfWritePointers(),samples)
         :trackedStereo?trackedStereo->process(basisBuffer.getArrayOfReadPointers(),trackedEars.getArrayOfWritePointers(),samples)
         :tracked->process(basisBuffer.getArrayOfReadPointers(),trackedEars.getArrayOfWritePointers(),samples);
+    if(ok&&tracked&&nextGen)nextGen->binaural(basisBuffer,trackedEars,samples);
     for(int c=0;c<outputCount;++c)output.clear(c,0,samples);
     for(int ear=0;ear<2;++ear)output.copyFrom(trackedOutputs[(size_t)ear],0,trackedEars,ear,0,samples);
     return finishOutput(ok,output,samples);

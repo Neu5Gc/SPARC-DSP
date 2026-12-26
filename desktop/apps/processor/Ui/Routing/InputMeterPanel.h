@@ -22,6 +22,8 @@ public:
         scroll.setTitle (juce::String::fromUTF8 ("입력 신호 목록 스크롤"));
     }
 
+    // In the renderer the persistent dock already announces idle input.
+    bool dockShowsPending = false;
     void showInput (PlaybackInputPresentation next)
     {
         if (data == next) return;
@@ -70,6 +72,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         using juce::String;
+        if (dockShowsPending && data.signals.empty() && !data.blocked && !data.expired) return;
         paintCard (g, getLocalBounds());
         auto area = getLocalBounds().reduced (16, 10);
         auto heading = area.removeFromTop (26);

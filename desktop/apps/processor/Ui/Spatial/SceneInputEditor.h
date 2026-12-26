@@ -19,7 +19,7 @@ public:
         hint.setText(juce::String::fromUTF8("위에서 본 방향 · 앞쪽이 위 · +방위각은 왼쪽. 드래그는 방위각만 바꿉니다. 고도는 숫자로 입력하세요."),juce::dontSendNotification);
         for(auto* c:std::initializer_list<juce::Component*>{&title,&hint,&canvas,&inspectorView,&status,&save,&add,&remove})addAndMakeVisible(c);
         inspectorView.setViewedComponent(&inspector,false);inspectorView.setScrollBarsShown(true,false);
-        for(auto* c:std::initializer_list<juce::Component*>{&source,&identity,&input,&kind,&redirect})inspector.addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<juce::Component*>{&sourceLabel,&source,&identity,&input,&kind,&redirect})inspector.addAndMakeVisible(c);
         const char* sectionIds[]{"position","source","bass"};
         const juce::String sectionNames[]{juce::String::fromUTF8("위치"),juce::String::fromUTF8("소스 속성"),juce::String::fromUTF8("전체 저역")};
         for(size_t i=0;i<sections.size();++i)
@@ -29,6 +29,8 @@ public:
             button.onClick=[this,i]{selectInspectorSection((int)i);};ui::styleSecondaryButton(button);
         }
         source.setComponentID("scene.source");input.setComponentID("scene.input");kind.setComponentID("scene.kind");
+        sourceLabel.setText(juce::String::fromUTF8("선택 소스"),juce::dontSendNotification);
+        sourceLabel.setFont(juce::FontOptions(16.f,juce::Font::bold));
         source.setTitle(juce::String::fromUTF8("선택한 입력 소스"));input.setTitle(juce::String::fromUTF8("PCM 입력 채널"));kind.setTitle(juce::String::fromUTF8("소스 역할"));
         identity.setJustificationType(juce::Justification::centredLeft);
         for(int i=0;i<inputs;++i)input.addItem("PCM "+juce::String(i+1),i+1);
@@ -117,7 +119,9 @@ public:
         inspector.setSize(std::max(1,inspectorView.getMaximumVisibleWidth()),contentHeight);
         // A newly needed scrollbar can reduce the usable width after setSize.
         inspector.setSize(std::max(1,inspectorView.getMaximumVisibleWidth()),contentHeight);
-        auto r=inspector.getLocalBounds().reduced(4);source.setBounds(r.removeFromTop(34));r.removeFromTop(8);
+        auto r=inspector.getLocalBounds().reduced(4);auto selection=r.removeFromTop(34);
+        sourceLabel.setBounds(selection.removeFromLeft(82));
+        source.setBounds(selection);r.removeFromTop(8);
         auto row=r.removeFromTop(32);
         for(size_t i=0;i<sections.size();++i){const int w=row.getWidth()/(int)(sections.size()-i);sections[i].setBounds(row.removeFromLeft(w).reduced(1,0));}
         r.removeFromTop(4);identity.setBounds(r.removeFromTop(48));
@@ -144,7 +148,7 @@ private:
         for(size_t i=0;i<values.size();++i){const bool visible=i<2?inspectorSection==0:inspectorSection==1;values[i].setVisible(visible);labels[i].setVisible(visible);}
         redirect.setVisible(inspectorSection==2);
         for(size_t i=0;i<bass.size();++i){bass[i].setVisible(inspectorSection==2);bassLabels[i].setVisible(inspectorSection==2);}
-        const char* descriptions[]{"선택 소스 · 방향 배치\n방위각 +는 왼쪽, 고도 +는 위쪽", "선택 소스 · PCM 연결과 음량\n거리는 설명용, 퍼짐은 방향 분산", "장면 전체 · 모든 소스에 적용\n저역 출력과 헤드폰 혼합"};
+        const char* descriptions[]{"방위각 +는 왼쪽, 고도 +는 위쪽", "거리는 설명용, 퍼짐은 방향 분산", "장면 전체 · 모든 소스에 적용\n저역 출력과 헤드폰 혼합"};
         identity.setText(juce::String::fromUTF8(descriptions[inspectorSection]),juce::dontSendNotification);
         inspectorView.setViewPosition(0,0);resized();
         if(auto* focused=juce::Component::getCurrentlyFocusedComponent();focused&&inspector.isParentOf(focused)&&!focused->isShowing()&&isShowing())
@@ -259,7 +263,7 @@ private:
     SceneSettings settings;int inputs;std::function<void(const SceneSettings&)> apply;Canvas canvas;
     bool compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
     juce::Component inspector;juce::Viewport inspectorView;juce::ComboBox source,input,kind;std::array<juce::TextButton,3> sections;
-    juce::Label title,hint,identity,status;std::array<juce::Label,5> labels;std::array<juce::Slider,5> values;
+    juce::Label title,hint,sourceLabel,identity,status;std::array<juce::Label,5> labels;std::array<juce::Slider,5> values;
     std::array<juce::Label,3> bassLabels;std::array<juce::Slider,3> bass;juce::ToggleButton redirect;
     juce::TextButton save{juce::String::fromUTF8("장면 적용")},add{juce::String::fromUTF8("소스 추가")},remove{juce::String::fromUTF8("선택 소스 삭제")};
 };

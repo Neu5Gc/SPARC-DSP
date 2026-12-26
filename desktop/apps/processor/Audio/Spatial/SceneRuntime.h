@@ -1,4 +1,5 @@
 #pragma once
+#include "NextGenSpatial.h"
 #include "Spatialization/Scene.h"
 #include "Spatialization/MimoConvolver.h"
 #include <atomic>
@@ -14,6 +15,8 @@ namespace xtc::spatial
 class SceneRuntime
 {
 public:
+    // Non-owning, lifetime bounded by the parent graph.
+    NextGenSpatial* nextGen=nullptr;
     bool prepare(const std::vector<SceneSource>&,const SpatialLayout&,int inputs,int outputs,int block,
                  const std::vector<MimoConvolver::Path>&,juce::String&,
                  avr::DolbyRenderTarget=avr::DolbyRenderTarget::speakers,

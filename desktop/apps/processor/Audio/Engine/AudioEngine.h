@@ -20,6 +20,7 @@
 #include "MeasurementAudioEngine.h"
 
 #include <atomic>
+#include <future>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -28,6 +29,16 @@
 namespace xtc
 {
 struct AudioEngineTestAccess;
+
+struct NextGenDspSettings
+{
+    bool robustPoseTracker=false, dualPathUpmixer=false, fine32DynamicRenderer=false, anchorXtcRenderer=false;
+};
+struct NextGenSigma
+{
+    float sigma_pos_mm=0, sigma_rot_deg=0;
+    unsigned flags=head_tracking::PoseUncertaintySnapshot::invalid;
+};
 
 struct AudioStageDiagnostics
 {
@@ -100,6 +111,11 @@ class AudioEngine : public juce::AudioIODeviceCallback,
                     private juce::Timer
 {
 public:
+    void setNextGenDspSettings(NextGenDspSettings) noexcept;
+    NextGenDspSettings getNextGenDspSettings() const noexcept;
+    NextGenSigma getNextGenSigma() const noexcept;
+    // Serialized producer, same monotonic clock as JUCE high resolution milliseconds / 1000.
+    void receiveNextGenPose(const head_tracking::RobustPoseInput&,double endSeconds) noexcept;
     static constexpr float minimumXtcInputGainDb = -80.0f;
     static constexpr float maximumXtcInputGainDb = 12.0f;
 
@@ -398,6 +414,20 @@ public:
     void audioDeviceError (const juce::String&) override;
 
 private:
+    static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
+    std::atomic<unsigned> nextGenBits{0};
+    std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
+    head_tracking::RobustPoseTracker poseTracker;
+    head_tracking::PoseUncertaintySnapshot callbackPose;
+    NextGenDspSettings callbackSettings;
+    spatial::ListenerRotation lastListener;
+    double lastPoseTime=-1;
+    void receiveListener(const spatial::ListenerPose&) noexcept;
+    void beginNextGenBlock(double now,bool measurement) noexcept;
+    void serviceFine32();
+    std::weak_ptr<spatial::SpatialGraph> fineTarget;
+    std::future<std::shared_ptr<const spatial::Fine32PackedBank>> fineBuild;
+    std::atomic<bool> cancelFine{false};
     friend struct AudioEngineTestAccess;
     friend struct AsioInputTestAccess;
     friend struct SpatialEngineTestAccess;

@@ -142,8 +142,69 @@ bool OutputChainProcessor::OutputRuntime::matchesConvolution (
     return config.role==OutputRole::none?convolution.isOff():convolution.matchesLoadedConfig (expected);
 }
 
+namespace
+{
+// Conservative single centre anchor for stereo speakers. AnchorXtcRenderer
+// adds its residual to dry at sample 200. Cancel a delayed contralateral
+// component (0.25 ms) and taper it to zero at either uncertainty limit.
+using Anchor=adaptive::AnchorXtcRenderer;
+constexpr float mmAxis[]{0,65}, degreeAxis[]{0,10};
+constexpr auto stereoAnchor=[]
+{
+    std::array<Anchor::Filter,4> cells{};
+    cells[0].z[0][1][Anchor::dryDelay-96+12]=-.15f;
+    cells[0].z[2][0][Anchor::dryDelay-96+12]=-.15f;
+    return cells;
+}();
+}
+
+void OutputChainProcessor::resetAnchor() noexcept
+{
+    if(anchorMix!=0||anchorPriming!=0)anchor.reset();
+    anchorMix=0;
+    anchorPriming=0;
+}
+
+bool OutputChainProcessor::renderAnchor(const juce::AudioBuffer<float>& input,
+    juce::AudioBuffer<float>& output,const head_tracking::PoseUncertaintySnapshot& pose,bool requested) noexcept
+{
+    if(!anchorReady||input.getNumChannels()<2||output.getNumChannels()<2
+        ||output.getNumSamples()<input.getNumSamples())return false;
+    if(!requested&&anchorMix==0){resetAnchor();return false;}
+    if(anchorMix==0&&anchorPriming==0)anchorPriming=Anchor::dryDelay;
+    using Snap=head_tracking::PoseUncertaintySnapshot;
+    Anchor::Config config;
+    config.enabled=requested&&pose.sequence!=0&&!(pose.flags&(Snap::invalid|Snap::warmup|Snap::blind|Snap::stale|Snap::clipped));
+    config.sigma_pos_mm=float(pose.sigmaPositionMillimetres);
+    config.sigma_rot_deg=float(pose.sigmaRotationDegrees);
+    anchor.setConfig(config); // invalid or out-of-bank sigma also fades to delayed dry
+    for(int offset=0;offset<input.getNumSamples();offset+=128)
+    {
+        const int count=std::min(128,input.getNumSamples()-offset);
+        float scratch[3][128];
+        float* dst[]{scratch[0],scratch[1],scratch[2]};
+        const float* src[]{input.getReadPointer(0,offset),input.getReadPointer(1,offset)};
+        if(!anchor.process(src,dst,count))return false;
+        for(int n=0;n<count;++n)
+        {
+            if(anchorPriming>0){if(--anchorPriming==0)anchorPriming=-1;continue;}
+            anchorMix=std::clamp(anchorMix+(requested?1.f:-1.f)/384.f,0.f,1.f);
+            for(int ear=0;ear<2;++ear)
+            {
+                const float dry=output.getSample(ear,offset+n);
+                output.setSample(ear,offset+n,anchorMix==1?scratch[2*ear][n]:dry+anchorMix*(scratch[2*ear][n]-dry));
+            }
+        }
+    }
+    if(!requested&&anchorMix==0)resetAnchor();
+    return anchorMix>0;
+}
+
 void OutputChainProcessor::prepare (double sampleRate, int maximumBlockSize, size_t channelCount)
 {
+    resetAnchor();
+    anchorReady=sampleRate==48000&&juce::SystemStats::hasAVX2()&&juce::SystemStats::hasFMA3()
+        &&anchor.prepare({stereoAnchor.data(),stereoAnchor.size(),{mmAxis,2},{degreeAxis,2}},sampleRate);
     currentSampleRate = std::isfinite (sampleRate) && sampleRate > 0.0 ? sampleRate : currentSampleRate;
     currentBlockSize = juce::jmax (64, maximumBlockSize);
     if(mimo)
@@ -186,6 +247,7 @@ void OutputChainProcessor::prepare (double sampleRate, int maximumBlockSize, siz
 
 void OutputChainProcessor::reset()
 {
+    resetAnchor();
     resetInputHistory();
     for (auto& slot : preparedRuntimeSlots)
     {
@@ -201,6 +263,7 @@ void OutputChainProcessor::reset()
 
 void OutputChainProcessor::resetInputHistory() noexcept
 {
+    resetAnchor();
     if(mimo)mimo->reset();
     for (auto& processor : channelProcessors)
         processor.reset();

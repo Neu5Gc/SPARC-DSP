@@ -36,7 +36,7 @@ public:
         if(!lastHeadphones||*lastHeadphones!=s.headphones)
         {
             lastHeadphones=s.headphones;
-            const char* names[]={s.headphones?"FL/FR":"일반","공간","2ch XTC","공간 XTC"};
+            const char* names[]={"채널기반 재생","공간음향 재생","스테레오 XTC","공간음향 XTC"};
             const char* hints[]={s.headphones?"헤드폰에 FL/FR만 전달":"실제 스피커에 채널과 객체를 배치",
                 s.headphones?"가상공간을 두 귀로 렌더링":"실제 스피커로 공간 처리",
                 s.headphones?"FL/FR만 가상 스피커 XTC로 재생":"FL/FR만 실제 스피커 XTC로 재생",
@@ -59,9 +59,9 @@ public:
     }
     void resized() override
     {
-        const int half=getWidth()/2;
-        for(int i=0;i<4;++i)
-            buttons[(size_t)i].setBounds((i%2)*half,34*(i/2),half-2,31);
+        auto row=getLocalBounds();
+        for(size_t i=0;i<buttons.size();++i)
+            buttons[i].setBounds(row.removeFromLeft(row.getWidth()/int(buttons.size()-i)).reduced(3,0));
     }
 private:
     std::array<juce::TextButton,4> buttons;

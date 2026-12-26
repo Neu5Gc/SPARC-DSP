@@ -1133,6 +1133,14 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
             if(phone&&ear>=0){if(!postEq[(size_t)o].prepare(candidate.postEqFilters[(size_t)bank],error))return false;earOutputs[(size_t)ear]=o;}
             else if(!postEq[(size_t)o].prepare({},error))return false;
         }
+        nextGen.reset();
+        if(!config.spatialBypassed&&!candidate.measuredYaw&&!candidate.trackedStereo&&!candidate.physicalXtc)
+        {
+            nextGen=std::make_unique<NextGenSpatial>();
+            nextGen->prepare(candidate.sceneBasis,config.stereoListening||candidate.matrixInputs==2);
+            runtime->nextGen=nextGen.get();
+        }
+        upmixBypassRequested.store(config.upmixBypassed);
         description=std::move(candidate);blockCapacity=block;sceneRuntime=std::move(runtime);
         latency=sceneRuntime->latencySamples()+description.referenceDelaySamples;warmup=sceneRuntime->warmupSamples();
         stages={};stages[0].state=stages[2].state=4; // Included in the compiled Scene; not independently timed.
@@ -1261,6 +1269,12 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
                       &&candidate.outputBindings[(size_t)path.output].role!=OutputRole::tr)))
                 monitoredOutputs[(size_t)path.output]=true;
     peakMonitor.requestReset();
+    nextGen.reset();
+    if(!host&&!inputBus.pluginHost()&&candidate.configuration.rendererMode==RendererMode::legacy)
+    {
+        nextGen=std::make_unique<NextGenSpatial>();
+        nextGen->prepare(makeLayout(candidate.configuration.virtualLayout),candidate.configuration.inputCount==2);
+    }
     plugin=std::move(host);description=std::move(candidate);blockCapacity=block;
     pluginOutput.setSize(description.matrixInputs,block);virtualBus.setSize(description.virtualChannels,block);earBus.setSize(4,block);physical.setSize(description.physicalOutputs,block);
     // A matrix containing only direct (one-tap) routes has no partition delay.
@@ -1384,8 +1398,10 @@ bool SpatialGraph::process(const juce::AudioBuffer<float>& source,int samples,co
             upmixDryPosition=read;
         }
     }
+    if(ok&&nextGen)nextGen->upmix(source,virtualBus,samples);
     recordStage(0,virtualBus,true);
     if(ok&&!directSpeakers)ok=binaural.process(virtualBus.getArrayOfReadPointers(),description.virtualChannels,earBus.getArrayOfWritePointers(),4,samples);
+    if(ok&&nextGen&&!directSpeakers&&!description.binaural.empty())nextGen->binaural(virtualBus,earBus,samples);
     recordStage(1,directSpeakers?virtualBus:earBus,!directSpeakers&&!description.binaural.empty());
     if(ok)ok=outputMatrix.process(directSpeakers?virtualBus.getArrayOfReadPointers():earBus.getArrayOfReadPointers(),directSpeakers?description.virtualChannels:4,physical.getArrayOfWritePointers(),description.physicalOutputs,samples);
     recordStage(2,physical,!description.outputs.empty());
@@ -1432,5 +1448,5 @@ bool SpatialGraph::matchesOutputs(const std::vector<OutputChannelConfig>& output
         if(a.role!=b.role||a.speakerPosition!=b.speakerPosition||a.source!=b.source)return false;}
     return true;
 }
-void SpatialGraph::reset(){if(sceneRuntime)sceneRuntime->reset();upmixDryDelay.clear();upmixDryPosition=0;upmixDryMix=upmixBypassRequested.load()?1.0f:0.0f;for(auto& eq:postEq)eq.reset();upmix.reset();inputBus.reset();binaural.reset();outputMatrix.reset();if(plugin)plugin->reset();if(outputMatrices)outputMatrices->reset();pluginInput.clear();virtualBus.clear();earBus.clear();physical.clear();auxiliaryDelay.clear();delayedInputs.clear();auxiliaryPosition=0;fault=false;}
+void SpatialGraph::reset(){if(nextGen)nextGen->reset();if(sceneRuntime)sceneRuntime->reset();upmixDryDelay.clear();upmixDryPosition=0;upmixDryMix=upmixBypassRequested.load()?1.0f:0.0f;for(auto& eq:postEq)eq.reset();upmix.reset();inputBus.reset();binaural.reset();outputMatrix.reset();if(plugin)plugin->reset();if(outputMatrices)outputMatrices->reset();pluginInput.clear();virtualBus.clear();earBus.clear();physical.clear();auxiliaryDelay.clear();delayedInputs.clear();auxiliaryPosition=0;fault=false;}
 }

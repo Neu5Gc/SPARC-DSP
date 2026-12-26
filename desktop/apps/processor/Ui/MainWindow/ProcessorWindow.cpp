@@ -282,7 +282,9 @@ public:
         auto rendererToAdd=std::make_unique<spatial::SpatialRendererComponent>(session->configuration());
         renderer=rendererToAdd.get();
         renderer->onHeadTrackingRequested=[this]{if(!ui::usesCanonicalNavigation(*this))tabs.setCurrentTabIndex(ui::spatial_tabs::headTracking);};
-        renderer->setInputMonitor(std::make_unique<LiveInputMonitorComponent>(engineToUse));
+        auto monitor=std::make_unique<LiveInputMonitorComponent>(engineToUse);
+        monitor->dockShowsPending=true;
+        renderer->setInputMonitor(std::move(monitor));
         renderer->onApplyPreset=[this](const spatial::SpatialConfiguration& prepared)
         {
             session->editRendererControls(prepared);
@@ -1449,6 +1451,13 @@ public:
         };
 
         workbench=std::make_unique<ui::SignalWorkbench>(tabs,*playbackOutputs);
+        workbench->themeChanged=[this](bool dark)
+        {
+            projectToolbar.setComponentEffect(dark?&toolbarPalette:nullptr);
+            if(auto* window=findParentComponentOfClass<juce::DocumentWindow>())
+                window->setBackgroundColour(dark?juce::Colour(0xff1e1f22):juce::Colour(0xffe3e5e8));
+        };
+        workbench->themeChanged(true);
         auto& assignments=roomCorrectionPage->detachOutputAssignments();
         const juce::Component::SafePointer<SpeakerLayoutComponent> assignmentOwner(&assignments);
         spatialPage->sweepMeasurement(false).setPlaybackSource([this]() -> const PlaybackOutputState*
@@ -1744,6 +1753,17 @@ public:
     }
     bool showReviewRoute(const juce::String& route)
     {
+        if(ux_lab::isReviewMode()&&workbench&&route.startsWith("studio-"))
+        {
+            workbench->setDark(route!="studio-light");
+            if(route=="studio-dark"||route=="studio-light")return showReviewRoute("playback");
+            if(!showReviewRoute("spatial"))return false;
+            auto& renderer=spatialPage->rendererControls();
+            auto* toggle=dynamic_cast<juce::Button*>(reviewControl(renderer,"renderer.switchRoom"));
+            if(!toggle)return false;
+            toggle->setToggleState(route=="studio-source",juce::sendNotificationSync);
+            return true;
+        }
         if(route=="source-mimo-visible-check"&&ux_lab::isReviewMode()&&workbench)
         {
             const auto editRevision=spatialPage->spatialSession().editRevision(),outputRevision=playbackOutputs->revision(),routingRevision=audioEngine.getRoutingRevision();
@@ -2343,6 +2363,7 @@ private:
     juce::String dockMeterText;
     std::unique_ptr<ui::SignalWorkbench> workbench;
     std::unique_ptr<ProjectController> projectController;
+    ui::EditorPalette toolbarPalette{ui::StudioTheme{}};
     ProjectToolbarComponent projectToolbar;
     SetupReturnBanner setupReturnBanner;
     ui::TabPageEditLock playbackEditingLock;
@@ -2536,7 +2557,7 @@ juce::Result ProcessorWindow::checkConstructionUnwind (const juce::File& scratch
 
 ProcessorWindow::ProcessorWindow (AppStateStore& stateStore)
     : juce::DocumentWindow (juce::String(app_identity::processorName)+" "+SPARC_DSP_VERSION_STRING,
-                            juce::Colour (0xfff4efe6),
+                            juce::Colour (0xff1e1f22),
                             juce::DocumentWindow::allButtons),
       appStateStore (stateStore)
 {
@@ -2579,6 +2600,8 @@ juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
 {
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};
+    if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--studio-review"))
+        return {"studio-dark","studio-light","studio-room","studio-source"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--journey-review"))
         return {"xtc","xtc-report","source-mimo"};
     return {"home","setup","playback","input","spatial","measurement","tracking","rc","project","export","options","audio-status","spatial-measurement","headphone-measurement","worn-measurement","workbench-route-context-check"};

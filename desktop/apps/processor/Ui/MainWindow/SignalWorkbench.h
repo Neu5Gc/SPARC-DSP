@@ -3,6 +3,7 @@
 #include "UiTheme.h"
 #include "UxLabKorean.h"
 #include "PlaybackContext.h"
+#include "StudioTheme.h"
 #include "MeasurementComponent.h"
 #include "Ui/Spatial/ListeningShortcuts.h"
 #include "InlineFeatureHost.h"
@@ -95,17 +96,18 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
         juce::Rectangle<int> titleBounds() const { return getLocalBounds().reduced(10,0).withTrimmedLeft(4); }
         void paintButton(juce::Graphics& graphics,bool over,bool down) override
         {
-            auto fill=getToggleState()?ui::selectionColour():ui::cardColour();
-            if(!isEnabled())fill=ui::disabledControlColour();
+            const auto* owner=findParentComponentOfClass<SignalWorkbench>();
+            if(!owner)return;
+            const auto& theme=owner->palette;
+            auto fill=getToggleState()?theme.choice():theme.rail();
+            if(!isEnabled())fill=theme.rail();
             else if(down)fill=fill.darker(.04f);
-            else if(over)fill=fill.interpolatedWith(ui::selectionColour(),.65f);
-            graphics.setColour(fill);graphics.fillRect(getLocalBounds());
-            graphics.setColour(getToggleState()?ui::mutedTextColour():ui::borderColour().withAlpha(.45f));
-            graphics.drawRect(getLocalBounds(),1);
+            else if(over)fill=fill.interpolatedWith(theme.choice(),.65f);
+            graphics.setColour(fill);graphics.fillRoundedRectangle(getLocalBounds().toFloat(),5.f);
             if(getToggleState())
-            {graphics.setColour(isEnabled()?ui::textColour():ui::mutedTextColour());graphics.fillRect(0,0,4,getHeight());}
-            if(hasKeyboardFocus(true)){graphics.setColour(ui::focusColour());graphics.drawRect(getLocalBounds().reduced(1),2);}
-            graphics.setColour(isEnabled()?ui::textColour():ui::mutedTextColour());graphics.setFont(titleFont());
+            {graphics.setColour(theme.focus());graphics.fillRect(0,0,4,getHeight());}
+            if(hasKeyboardFocus(true)){graphics.setColour(theme.focus());graphics.drawRect(getLocalBounds().reduced(1),2);}
+            graphics.setColour(isEnabled()?theme.ink():theme.secondary().withAlpha(.65f));graphics.setFont(titleFont());
             graphics.drawFittedText(getButtonText(),titleBounds(),
                 indentedLeaf?juce::Justification::centredLeft:juce::Justification::centred,1,1.f);
         }
@@ -121,6 +123,11 @@ public:
         bodyViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);body.addAndMakeVisible(host);body.addChildComponent(playbackContext);
         playbackContext.onChanged=[this]{refresh();};
         addAndMakeVisible(shortcuts);
+        shortcuts.setLookAndFeel(&palette);
+        addAndMakeVisible(themeButton);
+        themeButton.setComponentID("workbench.theme");
+        themeButton.setLookAndFeel(&palette);
+        themeButton.onClick=[this]{setDark(!palette.dark);};
         shortcuts.select=[this](int index)
         {
             if(updating||controller.editsLocked()||!playbackContext.readListening)return;
@@ -253,9 +260,29 @@ public:
         body.addChildComponent(sectionReason);sectionReason.setFont(juce::FontOptions(ui::secondaryFontSize));sectionReason.setMinimumHorizontalScale(1.f);
         sectionReason.setJustificationType(juce::Justification::topLeft);sectionReason.setComponentID("workbench.lowband.reason");
         setPresentation(workbenchDestinations().front());refresh();
+        setDark(true);
     }
     ~SignalWorkbench() override
-    {stopTimer();sharedEditors.reset();bodyViewport.setViewedComponent(nullptr,false);functionViewport.setViewedComponent(nullptr,false);body.removeChildComponent(&host);if(outputAssignments)body.removeChildComponent(outputAssignments.getComponent());}
+    {shortcuts.setLookAndFeel(nullptr);themeButton.setLookAndFeel(nullptr);stopTimer();sharedEditors.reset();bodyViewport.setViewedComponent(nullptr,false);functionViewport.setViewedComponent(nullptr,false);body.removeChildComponent(&host);if(outputAssignments)body.removeChildComponent(outputAssignments.getComponent());}
+    std::function<void(bool)> themeChanged;
+    void setDark(bool dark)
+    {
+        palette.dark=dark;
+        themeButton.setButtonText(juce::String::fromUTF8(dark?"라이트":"다크"));
+        themeButton.setTitle(themeButton.getButtonText()+juce::String::fromUTF8(" 테마로 전환"));
+        themeButton.setTooltip(themeButton.getTitle());
+        for(auto* label:{&title,&description,&outputStatus,&outputMeter,&stateSummary,&categoryHeading,&functionHeading})
+            label->setColour(juce::Label::textColourId,label==&title?palette.ink():palette.secondary());
+        for(auto& label:gainLabels)label.setColour(juce::Label::textColourId,palette.ink());
+        for(auto& label:railGroups)label.setColour(juce::Label::textColourId,palette.secondary());
+        measurementToolsHeading.setColour(juce::Label::textColourId,palette.secondary());
+        for(auto* c:std::initializer_list<juce::Component*>{&bodyViewport,&inputMeter,&outputType,&trChoice,
+                &stateToggle,&stateText,&measurementMethod,&measurementTarget,&measurementMethodLabel,&measurementTargetLabel})
+            c->setComponentEffect(dark?&editorPalette:nullptr);
+        for(auto& gain:gains)gain.setComponentEffect(dark?&editorPalette:nullptr);
+        if(themeChanged)themeChanged(dark);
+        repaint();
+    }
     std::function<bool(bool)> selectLayoutMicrophones;
     std::function<void(const WorkbenchDestination&)> onNavigate;
     std::function<void()> onReviewOutput; // Compatibility only; no second output-review entry.
@@ -376,12 +403,17 @@ public:
         }
         trChoice.setVisible(hasTr);if(!hasTr)trChoice.setBounds({});
         const auto [stripWidth,columns,rows]=InputDockLayout::forWidth(getWidth(),gainCount);
-        dockBounds=area.removeFromTop(114+(rows-1)*58);auto listening=dockBounds.reduced(12,6);
+        dockBounds=area.removeFromTop(158+(rows-1)*58);
+        auto listening=dockBounds.reduced(12,6);
+        auto top=listening.removeFromTop(40);
+        themeButton.setBounds(top.removeFromRight(88).reduced(0,3));
+        top.removeFromRight(18);
+        shortcuts.setBounds(top);
+        listening.removeFromTop(4);
         auto output=listening.removeFromLeft(compact?158:180);
-        outputType.setBounds(output.removeFromTop(32));listening.removeFromLeft(12);
-        output.removeFromTop(5);shortcuts.setBounds(output.removeFromTop(65));
-        auto status=listening.removeFromBottom(22);
-        outputMeter.setBounds(listening.removeFromBottom(24));
+        outputType.setBounds(output.removeFromTop(40));listening.removeFromLeft(12);
+        auto status=listening.removeFromBottom(22).withLeft(output.getX());
+        outputMeter.setBounds(listening.removeFromBottom(24).withLeft(output.getX()));
         outputStatus.setBounds(status);
         inputMeter.setBounds(listening.removeFromRight(stripWidth).withHeight(52));
         listening.removeFromRight(12);
@@ -498,11 +530,12 @@ public:
     }
     void paint(juce::Graphics& graphics) override
     {
-        graphics.fillAll(ui::bodyColour());graphics.setColour(ui::cardColour());graphics.fillRect(dockBounds);
-        graphics.setColour(ui::borderColour());graphics.drawHorizontalLine(dockBounds.getBottom()-1,0.f,(float)getWidth());
+        graphics.fillAll(palette.background());graphics.setColour(palette.rail());graphics.fillRect(dockBounds);
+        graphics.setColour(palette.bar());graphics.fillRect(dockBounds.withHeight(50));
+        graphics.setColour(palette.line());graphics.drawHorizontalLine(dockBounds.getBottom()-1,0.f,(float)getWidth());
         const int rail=navigationWidth();
-        graphics.setColour(ui::cardColour().interpolatedWith(ui::bodyColour(),.5f));graphics.fillRect(0,dockBounds.getBottom(),rail,getHeight()-dockBounds.getBottom());
-        graphics.setColour(ui::borderColour());graphics.drawVerticalLine(rail,(float)dockBounds.getBottom(),(float)getHeight());
+        graphics.setColour(palette.rail());graphics.fillRect(0,dockBounds.getBottom(),rail,getHeight()-dockBounds.getBottom());
+        graphics.setColour(palette.line());graphics.drawVerticalLine(rail,(float)dockBounds.getBottom(),(float)getHeight());
         graphics.drawHorizontalLine(functionHeading.getY()-6,8.f,(float)rail-8.f);
     }
     void refresh()
@@ -774,7 +807,7 @@ private:
         const int headingHeight=24+12+28+4;
         const int available=std::max(0,availableHeight-headingHeight);
         navigationGap=available>=rows*36+(rows-1)*4?4:3;
-        navigationRowHeight=juce::jlimit(30,36,(available-(rows-1)*navigationGap)/rows);
+        navigationRowHeight=juce::jlimit(36,44,(available-(rows-1)*navigationGap)/rows);
     }
     int navigationWidth() const noexcept { return juce::jlimit(196,264,juce::roundToInt(getWidth()*0.24f)); }
     bool pageBelongsToOutput(WorkbenchPage page) const
@@ -1005,6 +1038,9 @@ private:
     void timerCallback() override{if(isShowing())refresh();else stopTimer();}
     std::unique_ptr<ui::InlineFeatureHost> sharedEditors;std::optional<WorkbenchDestination> pendingDestination;
     std::optional<juce::Point<int>> inlineReturnScroll;
+    StudioTheme palette;
+    EditorPalette editorPalette{palette};
+    juce::TextButton themeButton;
     juce::Component body,functionContent;juce::Viewport bodyViewport,functionViewport;
     juce::Component& host;PlaybackOutputController& controller;PlaybackContext playbackContext;ListeningShortcuts shortcuts;bool updating=false,stateExpanded=false;juce::String trKey;
     WorkbenchDestination current=workbenchDestinations().front();WorkbenchSpace selectedSpace=WorkbenchSpace::workbench;

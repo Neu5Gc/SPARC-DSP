@@ -173,6 +173,7 @@ private:
     std::unique_ptr<xtc::HeadphonePresetControls> headphonePresets;
     juce::Label assetsTitle, brirAssetLabel{{},"BRIR"}, orirAssetLabel{{},"ORIR"};
     juce::TextEditor brirAssets, orirAssets;
+    juce::TextButton viewSwitch;
     std::unique_ptr<SceneView> scene;
     std::unique_ptr<SceneInputEditor> sceneEditor;
     bool workbenchMode=false;
