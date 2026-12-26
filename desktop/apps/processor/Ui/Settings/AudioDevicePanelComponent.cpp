@@ -711,9 +711,17 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     inputSourceLabel.setColour (juce::Label::textColourId, ui::textColour());
     inputSettingsCard.addAndMakeVisible (inputSourceLabel);
 
+#if JUCE_WINDOWS
     inputSourceCombo.addItem ("SPARC Virtual AVR", 3);
     inputSourceCombo.addItem (juce::String::fromUTF8("물리 입력"), 1);
     inputSourceCombo.addItem (juce::String::fromUTF8("시스템 재생음 (WASAPI)"), 2);
+#elif JUCE_MAC
+    inputSourceCombo.addItem (juce::String::fromUTF8("물리 입력 (Core Audio)"), 1);
+    if (WasapiLoopbackCapture::isSupported())
+        inputSourceCombo.addItem (juce::String::fromUTF8("시스템 재생음 (Core Audio Tap)"), 2);
+#else
+    inputSourceCombo.addItem (juce::String::fromUTF8("물리 입력"), 1);
+#endif
     inputSourceCombo.onChange = [this]
     {
         if (isDeviceEditingBlocked()) { refreshInputSourceControls(); return; }
@@ -1213,7 +1221,11 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
     inputSourceCombo.setTooltip (mode == ProcessorInputSourceMode::virtualAvr
         ? juce::String::fromUTF8("선택한 입력: SPARC Virtual AVR · Windows 오디오를 자동 입력으로 받습니다.")
         : mode == ProcessorInputSourceMode::wasapiSystemLoopback
+#if JUCE_MAC
+            ? juce::String::fromUTF8("선택한 입력: 시스템 재생음 · Core Audio Process Tap으로 다른 앱의 소리를 받습니다 (SPARC 출력 제외).")
+#else
             ? juce::String::fromUTF8("선택한 입력: 시스템 재생음 · WASAPI 루프백으로 아래 장치의 Windows 소리를 받습니다.")
+#endif
             : juce::String::fromUTF8("선택한 입력: 물리 입력 · 선택한 오디오 장치의 입력 채널을 사용합니다."));
 
     const auto loopbackEnabled = mode != ProcessorInputSourceMode::virtualAvr && layoutMode==LayoutMode::options;
@@ -1349,6 +1361,14 @@ void AudioDevicePanelComponent::refreshLoopbackDeviceList()
     loopbackDeviceCombo.clear (juce::dontSendNotification);
 
     constexpr int primaryInputId=10000;
+#if ! JUCE_WINDOWS
+    if (physical)
+    {
+        loopbackDeviceCombo.addItem (juce::String::fromUTF8 ("Core Audio 장치 입력"), primaryInputId);
+        loopbackDeviceCombo.setSelectedId (primaryInputId, juce::dontSendNotification);
+        return;
+    }
+#endif
     if(physical)loopbackDeviceCombo.addItem (audio_device::usesAsio (audioEngine.getDeviceManager())
         ? juce::String::fromUTF8 ("ASIO 공유 장치 입력") : juce::String::fromUTF8 ("기본 오디오 장치 입력"), primaryInputId);
     int selectedComboId=physical&&audioEngine.getInputSourceMode()!=ProcessorInputSourceMode::wasapiPhysicalInput?primaryInputId:0;
@@ -1366,8 +1386,12 @@ void AudioDevicePanelComponent::refreshLoopbackDeviceList()
 
     if(selectedComboId==0&&selectedId.isNotEmpty())
     {loopbackDevices.push_back({selectedId,juce::String::fromUTF8("저장된 소스 사용 불가"),false});selectedComboId=(int)loopbackDevices.size();loopbackDeviceCombo.addItem(juce::String::fromUTF8("저장된 소스 사용 불가"),selectedComboId);}
+#if JUCE_MAC
+    const auto defaultLabel = juce::String::fromUTF8("macOS 시스템 전체 오디오 (SPARC 제외)");
+#else
     const auto defaultLabel = physical ? juce::String::fromUTF8("Windows 기본 입력")
                                        : juce::String::fromUTF8("Windows 기본 재생 장치");
+#endif
     loopbackDevices.push_back({{}, defaultLabel, true});
     const auto followDefaultId = (int) loopbackDevices.size();
     loopbackDeviceCombo.addItem(defaultLabel, followDefaultId);
@@ -1386,7 +1410,14 @@ void AudioDevicePanelComponent::applyInputSourceSelection()
     }
 
     auto mode = (ProcessorInputSourceMode) juce::jlimit (0, 2, inputSourceCombo.getSelectedId() - 1);
+#if JUCE_WINDOWS
     if(mode==ProcessorInputSourceMode::physicalInput&&loopbackDeviceCombo.getSelectedId()!=10000)mode=ProcessorInputSourceMode::wasapiPhysicalInput;
+#elif JUCE_MAC
+    if (mode != ProcessorInputSourceMode::wasapiSystemLoopback || ! WasapiLoopbackCapture::isSupported())
+        mode = ProcessorInputSourceMode::physicalInput;
+#else
+    mode = ProcessorInputSourceMode::physicalInput;
+#endif
 
     juce::String deviceId;
     const auto loopbackIndex = loopbackDeviceCombo.getSelectedId() - 1;
@@ -1524,18 +1555,28 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
 
     const auto diagnostics = audioEngine.getLoopbackCaptureDiagnostics();
     if (! diagnostics.supported)
+#if JUCE_MAC
+        return juce::String::fromUTF8("시스템 오디오 루프백은 macOS 14.2 이상에서 사용할 수 있습니다.");
+#else
         return juce::String::fromUTF8("WASAPI 시스템 루프백은 Windows에서만 사용할 수 있습니다.");
+#endif
 
     if (diagnostics.lastError.isNotEmpty())
         return juce::String::fromUTF8("입력 오류: ") + diagnostics.lastError;
 
     if (! diagnostics.running)
+#if JUCE_MAC
+        return juce::String::fromUTF8("Core Audio 시스템 오디오 탭 시작 중 또는 대기 중. 출력과 동일하게 48 kHz여야 합니다.");
+#else
         return juce::String::fromUTF8("Windows 입력 시작 중 또는 장치 대기 중. 입력·출력 모두 48 kHz여야 합니다.");
+#endif
 
     juce::String warning;
     if (auto* outputDevice = audioEngine.getDeviceManager().getCurrentAudioDevice())
     {
-        if (audioEngine.getInputSourceMode()==ProcessorInputSourceMode::wasapiSystemLoopback&&diagnostics.deviceName.isNotEmpty()
+        if (audioEngine.getInputSourceMode()==ProcessorInputSourceMode::wasapiSystemLoopback
+            && ! diagnostics.selfProcessExcluded
+            && diagnostics.deviceName.isNotEmpty()
             && outputDevice->getName().equalsIgnoreCase (diagnostics.deviceName))
         {
             warning = juce::String::fromUTF8("경고: 루프백 소스와 활성 출력 장치가 같습니다. 피드백·이중 처리가 발생할 수 있습니다. ");
@@ -1544,6 +1585,7 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
 
     return warning
          + (audioEngine.isUsingPhysicalInput()?juce::String::fromUTF8("물리 입력 사용 중: "):juce::String::fromUTF8("루프백 사용 중: ")) + diagnostics.deviceName
+         + (diagnostics.selfProcessExcluded ? juce::String::fromUTF8(" (자기 출력 제외)") : juce::String())
          + " | " + juce::String (diagnostics.sampleRate, 0) + " Hz"
          + " | " + juce::String (diagnostics.sourceChannels) + " ch"
          + juce::String::fromUTF8(" | 버퍼 ") + juce::String (diagnostics.bufferFillMs, 1) + " ms"

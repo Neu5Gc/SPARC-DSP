@@ -717,7 +717,7 @@ bool ProcessorApplication::moreThanOneInstanceAllowed()
 
 void ProcessorApplication::initialise (const juce::String& commandLine)
 {
-    auto arguments = juce::StringArray::fromTokens(commandLine, true);
+    auto arguments = juce::JUCEApplicationBase::getCommandLineParameterArray();
     arguments.removeEmptyStrings();
     for(auto& argument:arguments) argument=argument.unquoted();
     launchMode = parseLaunchMode(commandLine);

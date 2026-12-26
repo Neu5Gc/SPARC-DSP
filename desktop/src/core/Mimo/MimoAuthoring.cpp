@@ -27,7 +27,12 @@ juce::String designKey(const juce::var& recipe)
 juce::File cacheDirectory()
 {return app_paths::getSharedDataDirectory().getChildFile("MIMO");}
 juce::File findRuntime()
-{return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("mimo");}
+{
+    const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    const auto bundled = exe.getParentDirectory().getSiblingFile ("Resources").getChildFile ("mimo");
+    if (bundled.isDirectory()) return bundled;
+    return exe.getSiblingFile ("mimo");
+}
 juce::var loadSchema(const juce::File& runtime,juce::String& error)
 {
     const auto file=runtime.getChildFile("app_schema.json");

@@ -223,7 +223,7 @@ bool claimPendingRoomCorrectionApplyRequest (const juce::File& sharedFilterDirec
                                              juce::File& claimedRequestFile,
                                              juce::String& error)
 {
-    claimedRequestFile = {};
+    claimedRequestFile = juce::File{};
     error.clear();
 
     juce::Array<juce::File> inFlightFiles;

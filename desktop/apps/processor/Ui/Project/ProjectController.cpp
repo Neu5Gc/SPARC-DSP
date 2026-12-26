@@ -254,7 +254,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         if(projectDevicesChanged&&rollbackState){++*projectGeneration;spatialSession.cancelProjectPreparation();restorePreviousProject(juce::String::fromUTF8("프로젝트 작업이 취소되어 이전 프로젝트와 장치를 복원했습니다."));return;}
         ++*projectGeneration;spatialSession.cancelProjectPreparation();
         pending.reset();projectGraph.reset();projectMeasurement.reset();projectTracking.reset();projectBusy=false;afterSuccessfulSave={};closeAfterSave={};
-        rollbackState.reset();queuedOpen={};queuedSave={};queuedFresh.reset();saveOperation.reset();preparingSaveDialog=false;
+        rollbackState.reset();queuedOpen=juce::File{};queuedSave=juce::File{};queuedFresh.reset();saveOperation.reset();preparingSaveDialog=false;
         engine.setSystemPresetMuted(false);startTimer(500);setStatus(juce::String::fromUTF8("프로젝트 작업이 취소되었습니다. 현재 설정을 유지합니다."));
     }
     void endOpening(juce::String status)
@@ -501,7 +501,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             if(deviceWaitDeadlineMs==0)deviceWaitDeadlineMs=now+15000.0;
             if(now>=deviceWaitDeadlineMs)
             {
-                queuedOpen={};queuedFresh.reset();
+                queuedOpen=juce::File{};queuedFresh.reset();
                 endOpening(juce::String::fromUTF8("오디오 입출력 복원이 15초 안에 끝나지 않아 프로젝트 열기를 중단했습니다. 장치 설정에서 현재 입력·출력을 선택한 뒤 프로젝트를 다시 여세요."));
                 return;
             }

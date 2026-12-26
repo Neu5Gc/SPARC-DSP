@@ -1,12 +1,14 @@
 #include "BrirData.h"
 #include "Spatialization/SweepResponseManifest.h"
 #include <juce_cryptography/juce_cryptography.h>
+#if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #undef near
 #undef far
+#endif
 
 #include <algorithm>
 #include <cmath>

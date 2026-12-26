@@ -51,7 +51,11 @@ inline PlaybackInputPresentation readPlaybackInput (
             if(mode==ProcessorInputSourceMode::wasapiSystemLoopback)
             {
                 const auto input=engine.getLoopbackCaptureDiagnostics();count=input.sourceChannels;
+#if JUCE_MAC
+                presentation.title="Core Audio Tap / "+juce::String(count)+juce::String::fromUTF8("채널");
+#else
                 presentation.title="WASAPI loopback / "+juce::String(count)+juce::String::fromUTF8("채널");
+#endif
                 presentation.note=juce::String::fromUTF8("캡처한 채널 순서입니다. 이 입력은 모니터에 스피커 마스크를 제공하지 않습니다.");
                 presentation.source = juce::String::fromUTF8 ("시스템 소리");
                 describeCapture (presentation, input);

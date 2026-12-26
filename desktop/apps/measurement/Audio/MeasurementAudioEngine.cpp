@@ -447,24 +447,24 @@ void MeasurementAudioEngine::setProcessorOutputChannelCount (int count)
 
 void MeasurementAudioEngine::setProcessorOutputConfiguration (std::vector<OutputRole> roles)
 {
-    if (roles.size() > 64)
-        roles.resize (64);
-    processorOutputRoles.store (
-        std::make_shared<const std::vector<OutputRole>> (std::move (roles)),
-        std::memory_order_release);
+    const auto count = (int) std::min<size_t> (roles.size(), processorOutputRoles.size());
+    const juce::SpinLock::ScopedLockType lock (processorOutputRolesLock);
+    processorOutputRoleCount = count;
+    for (int i = 0; i < count; ++i)
+        processorOutputRoles[(size_t) i] = roles[(size_t) i];
 }
 
 int MeasurementAudioEngine::getProcessorOutputChannelCount() const noexcept
 {
-    const auto roles = processorOutputRoles.load (std::memory_order_acquire);
-    return roles != nullptr ? (int) roles->size() : 0;
+    const juce::SpinLock::ScopedLockType lock (processorOutputRolesLock);
+    return processorOutputRoleCount;
 }
 
 OutputRole MeasurementAudioEngine::getProcessorOutputRole (int outputIndex) const noexcept
 {
-    const auto roles = processorOutputRoles.load (std::memory_order_acquire);
-    return roles != nullptr && juce::isPositiveAndBelow (outputIndex, (int) roles->size())
-        ? (*roles)[(size_t) outputIndex] : OutputRole::speaker;
+    const juce::SpinLock::ScopedLockType lock (processorOutputRolesLock);
+    return juce::isPositiveAndBelow (outputIndex, processorOutputRoleCount)
+        ? processorOutputRoles[(size_t) outputIndex] : OutputRole::speaker;
 }
 
 bool MeasurementAudioEngine::isProcessorOutputTr (int outputIndex) const noexcept

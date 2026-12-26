@@ -22,7 +22,9 @@ add_library(sparc_spatial_runtime STATIC
     Audio/Spatial/IrExport.cpp)
 target_include_directories(sparc_spatial_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sparc_spatial_runtime PUBLIC sparc_mimo_ui xtc_core ${XTC_COMMON_JUCE_LIBS})
-target_link_libraries(sparc_spatial_runtime PRIVATE winhttp shell32 ole32 uuid)
+if(WIN32)
+    target_link_libraries(sparc_spatial_runtime PRIVATE winhttp shell32 ole32 uuid)
+endif()
 xtc_apply_common_definitions(sparc_spatial_runtime)
 
 set(SPARC_MEASUREMENT_SOURCES
@@ -61,6 +63,7 @@ set(SPARC_PROCESSOR_SOURCES
     Audio/Convolution/StaticStftProcessor.h
     Audio/Loopback/WasapiLoopbackCapture.cpp
     Audio/Loopback/WasapiLoopbackCapture.h
+    Audio/Loopback/CoreAudioProcessTap.h
     Audio/Output/AuxOutputDeviceSink.cpp
     Audio/Output/AuxOutputDeviceSink.h
     Audio/Routing/RoutingDsp.cpp
@@ -157,6 +160,16 @@ juce_add_gui_app(SPARCDSP
     PRODUCT_NAME "SPARC DSP"
     COMPANY_NAME "SPARC DSP"
     BUNDLE_ID "com.sparcdsp.app"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SPARC DSP uses audio input for playback routing and acoustic measurements."
+    PLIST_TO_MERGE [[
+        <plist>
+            <dict>
+                <key>NSAudioCaptureUsageDescription</key>
+                <string>SPARC DSP captures system audio via Core Audio Process Tap to apply spatial processing without capturing its own output.</string>
+            </dict>
+        </plist>
+    ]]
 )
 
 if (WIN32)
@@ -181,6 +194,15 @@ target_sources(SPARCDSP
         ${SPARC_PROCESSOR_SOURCES}
         ${SPARC_MEASUREMENT_SOURCES}
 )
+
+if (APPLE)
+    target_sources(SPARCDSP
+        PRIVATE
+            Audio/Loopback/CoreAudioProcessTap.mm
+    )
+    set_source_files_properties(Audio/Loopback/CoreAudioProcessTap.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
 
 target_include_directories(SPARCDSP
     PRIVATE
@@ -210,14 +232,21 @@ xtc_apply_common_definitions(SPARCDSP)
 
 target_link_libraries(SPARCDSP PRIVATE sparc_virtual_avr)
 
+if (APPLE)
+    set(SPARC_RESOURCE_DIR "$<TARGET_BUNDLE_CONTENT_DIR:SPARCDSP>/Resources")
+else()
+    set(SPARC_RESOURCE_DIR "$<TARGET_FILE_DIR:SPARCDSP>")
+endif()
+
 add_custom_command(TARGET SPARCDSP POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SPARC_RESOURCE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
+        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "${SPARC_RESOURCE_DIR}"
     VERBATIM)
 
 # MIMO runs in the native core. Only the option schema is an app resource.
 set(mimo_source "${CMAKE_SOURCE_DIR}/tools/lowband_mimo_generator")
-set(mimo_out "$<TARGET_FILE_DIR:SPARCDSP>/mimo")
+set(mimo_out "${SPARC_RESOURCE_DIR}/mimo")
 add_custom_target(sparc_mimo_resources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${mimo_out}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${mimo_source}/app_schema.json" "${mimo_out}/"
