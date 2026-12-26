@@ -179,10 +179,12 @@ inline juce::String playbackOutputSetupError(const PlaybackOutputState& state,in
 }
 inline std::array<float,32> playbackOutputGains(const PlaybackOutputState& state)
 {
-    std::array<float,32> gains;const auto& bank=state.active();
+    std::array<float,32> gains{};
+    if (state.systemDb <= -60.0) return gains;
+    const auto& bank=state.active();
     for(size_t i=0;i<gains.size();++i)
     {
-        double db=std::clamp(state.systemDb,-100.0,0.0);
+        double db=std::clamp(state.systemDb,-60.0,0.0);
         const bool headphone=state.selected==PlaybackOutputType::headphones&&((int)i==bank.headphoneLeft||(int)i==bank.headphoneRight);
         if(!headphone&&i<state.layout.outputChannels.size()&&state.layout.outputChannels[i].role==OutputRole::tr)
             db+=std::clamp(bank.trGroupDb,-100.0,0.0)+std::clamp(bank.trDb[i],-100.0,0.0);

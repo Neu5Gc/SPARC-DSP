@@ -27,7 +27,8 @@ public:
         refresh();
     }
 
-    std::function<void()> onChanged;
+    std::function<void()> onChanged, onHeightChanged;
+    int contentHeight() const noexcept { return statusLabel.isVisible() ? preferredHeight : ui::controlHeight; }
     std::function<bool()> isBlocked;
 
     void refresh()
@@ -35,17 +36,22 @@ public:
         const auto name = engine.measurementMicrophoneName();
         chooseButton.setButtonText (juce::String::fromUTF8 ("측정 마이크: ")
             + (name.isEmpty() ? juce::String::fromUTF8 ("기본 오디오 장치 입력") : name) + "...");
-        auto status = lastError.isEmpty() ? engine.measurementMicrophoneStatus() : lastError;
-        if (engine.measurementMicrophoneId().isNotEmpty())
+        const bool independent = engine.measurementMicrophoneId().isNotEmpty();
+        const bool showStatus = independent || lastError.isNotEmpty();
+        const bool reflow = showStatus != statusLabel.isVisible();
+        auto status = lastError.isNotEmpty() ? lastError : independent ? engine.measurementMicrophoneStatus() : juce::String();
+        if (independent)
             status += juce::String::fromUTF8 ("\n독립 마이크 클록: 음향 전파 지연 인증은 별도 검증이 필요합니다.");
         statusLabel.setText (status, juce::dontSendNotification);
         statusLabel.setTooltip (status);
+        statusLabel.setVisible (showStatus);
+        if (reflow && onHeightChanged) onHeightChanged();
     }
 
     void resized() override
     {
         auto area = getLocalBounds();
-        chooseButton.setBounds (area.removeFromTop (34));
+        chooseButton.setBounds (area.removeFromTop (ui::controlHeight));
         area.removeFromTop (4);
         statusLabel.setBounds (area);
     }

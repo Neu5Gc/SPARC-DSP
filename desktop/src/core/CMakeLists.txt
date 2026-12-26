@@ -258,6 +258,10 @@ target_sources(xtc_core PRIVATE
     HeadTracking/RobustPoseTracker.h HeadTracking/RobustPoseTracker.cpp
     Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
     Spatialization/Fine32DynamicRenderer.h Spatialization/Fine32DynamicRenderer.cpp
+    Spatialization/NearfieldDistanceProcessor.h Spatialization/NearfieldDistanceProcessor.cpp
+    Spatialization/DynamicVirtualRoomProcessor.h Spatialization/DynamicVirtualRoomProcessor.cpp
+    Spatialization/BayesianHrtfSelector.h Spatialization/BayesianHrtfSelector.cpp
+    RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
     Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     set_property(SOURCE Spatialization/Fine32DynamicRenderer.cpp Xtc/Adaptive/AnchorXtcRenderer.cpp

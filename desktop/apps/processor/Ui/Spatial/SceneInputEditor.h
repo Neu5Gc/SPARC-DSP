@@ -143,16 +143,38 @@ public:
             numbers[i].setEnabled(editable&&hasSelection());
         }
     }
-    void setInspectorOnly(bool value)
+    // The overhead room view and the legacy canvas edit the same draft.
+    bool beginPlanDrag(const juce::String& id)
     {
-        if(inspectorOnly==value)return;
-        inspectorOnly=value;
+        if(!planInspector||!editable||!isEnabled())return false;
+        for(size_t i=0;i<settings.sources.size();++i)
+        {
+            auto& item=settings.sources[i];
+            if(item.kind==SceneSourceKind::lfe||juce::String(item.id)!=id)continue;
+            cancelDrag();selected=int(i);source.setSelectedId(selected+1,juce::dontSendNotification);
+            syncInspector();dragStart=item.pose;dragging=true;dragMoved=false;
+            return true;
+        }
+        return false;
+    }
+    void movePlanSource(juce::Point<float> delta){canvas.dragDelta(delta);}
+    void finishPlanDrag()
+    {
+        if(!dragging)return;
+        dragging=false;
+        if(dragMoved&&editable&&isEnabled())edited();
+    }
+    void setInspectorOnly(bool value,bool plan=false)
+    {
+        if(inspectorOnly==value&&planInspector==plan)return;
+        cancelDrag();
+        inspectorOnly=value;planInspector=plan;
         for(int i=0;i<2;++i)values[i].setTextBoxStyle(value?juce::Slider::NoTextBox:juce::Slider::TextBoxRight,false,68,28);
         if(value)selectInspectorSection(0);else resized();
     }
     void paint(juce::Graphics& g) override
     {
-        if(inspectorOnly)ui::StudioTheme::card(g,getLocalBounds(),{});
+        if(inspectorOnly||planInspector)ui::StudioTheme::card(g,getLocalBounds(),{});
         else g.fillAll(ui::cardColour());
     }
     void resized() override
@@ -173,6 +195,17 @@ public:
             const int inspectorWidth=std::min(compact?300:320,std::max(280,a.getWidth()/3));inspectorView.setBounds(a.removeFromRight(inspectorWidth));a.removeFromRight(16);
             const int side=std::min(a.getWidth(),a.getHeight());canvas.setBounds(compact?a.withSizeKeepingCentre(side,side):a);
         }
+        if(planInspector)
+        {
+            auto pane=getLocalBounds().reduced(14,10);
+            title.setBounds(pane.removeFromTop(25));
+            hint.setBounds({});canvas.setBounds({});
+            auto buttons=pane.removeFromBottom(34);
+            add.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2,0));
+            remove.setBounds(buttons.reduced(2,0));
+            status.setBounds(pane.removeFromBottom(34));
+            inspectorView.setBounds(pane);
+        }
         if(inspectorOnly)
         {
             for(auto* c:std::initializer_list<juce::Component*>{&canvas,&title,&hint,&add,&remove,&status})c->setBounds({});
@@ -189,14 +222,14 @@ public:
         {
             inspector.setSize(std::max(1,inspectorView.getWidth()),198);
             auto col=inspector.getLocalBounds().reduced(5,2);
-            auto head=col.removeFromTop(36);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
+            auto head=col.removeFromTop(38);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
             for(size_t i=0;i<2;++i)
             {
-                col.removeFromTop(8);
-                auto line=col.removeFromTop(34);
-                nudge[i*2+1].setBounds(line.removeFromRight(34));
+                col.removeFromTop(6);
+                auto line=col.removeFromTop(38);
+                nudge[i*2+1].setBounds(line.removeFromRight(38));
                 auto number=line.removeFromRight(80);
-                nudge[i*2].setBounds(line.removeFromRight(34));labels[i].setBounds(line);
+                nudge[i*2].setBounds(line.removeFromRight(38));labels[i].setBounds(line);
                 auto slider=col.removeFromTop(34);
                 values[i].setBounds(slider);
                 numbers[i].setBounds(number);
@@ -327,11 +360,15 @@ private:
         {if(!owner.dragging||!owner.editable||!isEnabled())return;dragTo(event.position);}
         void dragTo(juce::Point<float> point)
         {
-            if(!owner.dragging||!owner.hasSelection())return;const auto d=point-centre;if(d.getDistanceFromOrigin()<8)return;
+            dragDelta(point-centre);
+        }
+        void dragDelta(juce::Point<float> d)
+        {
+            if(!owner.dragging||!owner.hasSelection()||d.getDistanceFromOrigin()<8)return;
             owner.dragMoved=true;owner.settings.sources[(size_t)owner.selected].pose.azimuth=std::atan2(-d.x,-d.y)*180./juce::MathConstants<double>::pi;
             owner.syncInspector();refreshGeometry();repaint();
         }
-        void mouseUp(const juce::MouseEvent&) override{if(owner.dragging){owner.dragging=false;if(owner.dragMoved)owner.edited();}}
+        void mouseUp(const juce::MouseEvent&) override{owner.finishPlanDrag();}
         bool keyPressed(const juce::KeyPress& key) override{return owner.keyPressed(key);}
         void paint(juce::Graphics& g) override
         {
@@ -342,8 +379,8 @@ private:
             if(!owner.editable){g.drawFittedText(juce::String::fromUTF8("수신 장면 · 메타데이터 읽기 전용\n입력 신호는 모니터에서 확인하세요"),getLocalBounds().reduced(24),juce::Justification::centred,3);return;}
             for(size_t i=0;i<nodes.size();++i)
             {
-                const auto p=nodes[i];const bool selected=(int)i==owner.selected;g.setColour(selected?ui::signalColour():ui::accentColour());
-                g.fillEllipse(p.x-8,p.y-8,16,16);if(selected){g.setColour(ui::signalColour());g.drawEllipse(p.x-13,p.y-13,26,26,2);}
+                const auto p=nodes[i];const bool isSelected=(int)i==owner.selected;g.setColour(isSelected?ui::signalColour():ui::accentColour());
+                g.fillEllipse(p.x-8,p.y-8,16,16);if(isSelected){g.setColour(ui::signalColour());g.drawEllipse(p.x-13,p.y-13,26,26,2);}
                 g.setColour(ui::textColour());const auto& s=owner.settings.sources[i];g.drawText(s.id+(s.kind==SceneSourceKind::lfe?" · LFE":s.kind==SceneSourceKind::object?" · Object":" · BED"),(int)p.x-52,(int)p.y+14,104,23,juce::Justification::centred);
             }
             g.setColour(ui::textColour());g.setFont(13);g.drawText(juce::String::fromUTF8("PCM 초기 방향 · LFE는 비방향 · 실시간 객체 수 아님"),8,getHeight()-29,getWidth()-16,24,juce::Justification::centred);
@@ -353,6 +390,7 @@ private:
     SceneSettings settings;int inputs;std::function<void(const SceneSettings&)> apply;Canvas canvas;
     std::array<studio::Button,4> nudge;
     std::array<juce::Label,2> numbers;
+    bool planInspector=false;
     bool inspectorOnly=false,compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
     juce::Component inspector;juce::Viewport inspectorView;juce::ComboBox source,input,kind;std::array<juce::TextButton,3> sections;
     juce::Label title,hint,sourceLabel,identity,status;std::array<juce::Label,5> labels;std::array<juce::Slider,5> values;

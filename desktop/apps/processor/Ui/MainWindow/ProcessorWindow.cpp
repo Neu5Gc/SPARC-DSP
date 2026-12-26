@@ -46,6 +46,7 @@
 #include "Ui/RoomCorrection/RoomMeasurementTabs.h"
 #include "Persistence/SystemPresetSerializer.h"
 #include "UiTheme.h"
+#include "Ui/Spatial/SpatialImpulseImportComponent.h"
 #include "Ui/StudioModal.h"
 #include "Ui/Xtc/MainComponent.h"
 #include "Ui/Xtc/StudioXtc.h"
@@ -83,6 +84,48 @@ public:
         if (onCurrentTabChanged)
             onCurrentTabChanged (newCurrentTabIndex);
     }
+};
+
+class PeakHistory final : public juce::Component, private juce::Timer
+{
+public:
+    explicit PeakHistory(AudioEngine& audio):engine(audio)
+    {
+        addAndMakeVisible(reset);
+        reset.onClick=[this]{engine.resetRuntimeOutputPeak();};
+    }
+    void visibilityChanged() override
+    {
+        if(isVisible())startTimerHz(15);else stopTimer();
+    }
+    void resized() override {reset.setBounds(getWidth()-164,14,144,38);}
+    void paint(juce::Graphics& g) override
+    {
+        using namespace studio;
+        const auto peak=engine.getRuntimeOutputPeak();
+        const bool fresh=peak.hasData&&juce::Time::getMillisecondCounter()-peak.updatedMs<500;
+        auto area=getLocalBounds().removeFromTop(290);
+        card(g,area,tr("출력 피크 · 최종 보호 전"));
+        area.reduce(22,18);area.removeFromTop(48);
+        const auto meter=[&](const char* title,float value)
+        {
+            auto row=area.removeFromTop(55);
+            text(g,tr(title),row.removeFromLeft(110),15,true);
+            text(g,value<=-150?tr("대기"):juce::String(value,1)+" dBFS",row.removeFromRight(110),15,false,juce::Justification::centredRight);
+            auto track=row.withSizeKeepingCentre(row.getWidth(),12).toFloat();
+            g.setColour(ui::subtleColour());g.fillRoundedRectangle(track,6);
+            g.setColour(value>=0?ui::dangerColour():value>=-6?ui::warningColour():ui::signalColour());
+            g.fillRoundedRectangle(track.withWidth(track.getWidth()*juce::jlimit(0.f,1.f,(value+60.f)/60.f)),6);
+        };
+        meter("현재 피크",fresh?peak.peakDb:-160.f);meter("최대 피크",peak.maximumDb);
+        area.removeFromTop(20);
+        text(g,tr("클리핑  ")+juce::String((juce::int64)peak.clippedSamples)+tr("     보호  ")+juce::String((juce::int64)peak.protectedSamples)
+             +tr("     비정상 샘플  ")+juce::String((juce::int64)peak.nonFiniteSamples),area.removeFromTop(38));
+    }
+private:
+    void timerCallback() override {if(isShowing())repaint();}
+    AudioEngine& engine;
+    studio::Button reset{"기록 초기화"};
 };
 
 class SpatializerPage final : public juce::Component, private juce::Timer, private juce::AsyncUpdater
@@ -309,6 +352,8 @@ public:
         auto& speaker=processPageOwned->detachContentForExternalHost();
         speaker.setSpatializerHeaderHeight(0);
         const juce::Component::SafePointer<MainComponent> safeSpeaker(&speaker);
+        peakHistory=std::make_unique<PeakHistory>(*engine);
+        addChildComponent(*peakHistory);
         studioXtc=std::make_unique<StudioXtc>(speaker,*renderer);
         renderer->setOutputTools(studioXtc.get(),[this](int width){return studioXtc->preferredHeight(width);});
         renderer->showXtcExpert=[this]{return studioXtc->expanded();};
@@ -620,7 +665,10 @@ public:
         auto area=getLocalBounds();
         // Project status lives in A / Result details. Legacy preset actions remain
         // reachable on other legacy pages without duplicating the Spatializer header.
-        const bool showSession=!appStateStore.isProjectSession()
+        const bool peaks=workbenchRoute==ui::WorkbenchPage::peaks;
+        peakHistory->setVisible(peaks);peakHistory->setBounds(area);
+        tabs.setVisible(!peaks);
+        const bool showSession=!peaks&&!ui::usesCanonicalNavigation(*this)&&!appStateStore.isProjectSession()
             &&tabs.getCurrentTabIndex()!=ui::spatial_tabs::process;
         session->setVisible(showSession);
         session->setBounds(showSession?area.removeFromTop(72):juce::Rectangle<int>{});
@@ -629,6 +677,8 @@ public:
 
     LayoutSweepMeasurementComponent& sweepMeasurement(bool headphones)
     {return *static_cast<LayoutSweepMeasurementComponent*>(measurementTabs->getTabContentComponent(headphones?2:0));}
+    auto& trackingMonitor(){return trackingPage->getContent();}
+    juce::Viewport* trackingViewport(){return trackingPage->getContent().findParentComponentOfClass<juce::Viewport>();}
     MeasurementComponent& stereoMeasurement() {return binauralPage->getContent();}
     bool requiresBrirPreparation() const {return SpatialSession::requiresPreparedBrirSource(session->configuration());}
     bool selectLayoutMicrophones(bool binaural)
@@ -715,6 +765,7 @@ private:
     }
     ui::WorkbenchPage currentWorkbenchPage() const
     {
+        if(workbenchRoute==ui::WorkbenchPage::peaks)return workbenchRoute;
         const int index=tabs.getCurrentTabIndex();
         if(index==ui::spatial_tabs::analysis)return ui::WorkbenchPage::analysis;
         if(index==ui::spatial_tabs::headTracking)return ui::WorkbenchPage::tracking;
@@ -763,6 +814,7 @@ private:
     SpatialAnalysisPage* spatialAnalysis=nullptr;
     ScrollablePage<MainComponent>* processPage = nullptr;
     std::unique_ptr<ScrollablePage<MainComponent>> processPageOwned;
+    std::unique_ptr<PeakHistory> peakHistory;
     std::unique_ptr<StudioXtc> studioXtc;
     ScrollablePage<AnalysisComponent>* analysisPage = nullptr;
     ScrollablePage<MeasurementComponent>* binauralPage = nullptr;
@@ -887,7 +939,16 @@ public:
         const bool showTransfer = playbackOutputs && (aliases || section == 4 || section == 6);
         for (juce::Component* item : std::initializer_list<juce::Component*> { &importOutput, &exportOutput, &outputContext })
             item->setVisible (showTransfer);
-        if(showTransfer){auto bar=area.removeFromTop(46).reduced(12,5);if(aliases){mimoDesign.setBounds(bar.removeFromRight(180));bar.removeFromRight(8);}importOutput.setBounds(bar.removeFromRight(150));bar.removeFromRight(8);exportOutput.setBounds(bar.removeFromRight(150));bar.removeFromRight(8);if(aliases){openMeasurements.setBounds(bar.removeFromRight(170));bar.removeFromRight(8);}outputContext.setBounds(bar);}
+        if(showTransfer)
+        {
+            auto bar=area.removeFromTop(46).reduced(aliases?12:0,5);
+            if(aliases){mimoDesign.setBounds(bar.removeFromRight(180));bar.removeFromRight(8);}
+            else if(section==4) bar.removeFromRight(4 + getLookAndFeel().getDefaultScrollbarWidth());
+            importOutput.setBounds(bar.removeFromRight(150));bar.removeFromRight(8);
+            exportOutput.setBounds(bar.removeFromRight(150));bar.removeFromRight(8);
+            if(aliases){openMeasurements.setBounds(bar.removeFromRight(170));bar.removeFromRight(8);}
+            outputContext.setBounds(bar);
+        }
         tabs.setBounds(area);
     }
     void parentHierarchyChanged() override { resized(); }
@@ -1132,7 +1193,8 @@ public:
         headTrackingConfig.enabled = ! ux_lab::isReviewMode() && mainViewState.headTrackingEnabled;
         headTrackingConfig.openTrackPort = mainViewState.headTrackingOpenTrackPort;
         headTrackingConfig.staleTimeoutSeconds = mainViewState.headTrackingStaleTimeoutMs * 0.001;
-        headTrackingConfig.inputSource = head_tracking::HeadTrackingInputSource::managedWebcam;
+        headTrackingConfig.inputSource = head_tracking::headTrackingInputSourceFromStableId(mainViewState.headTrackingInputSourceId)
+            .value_or(head_tracking::HeadTrackingInputSource::openTrackUdp);
         headTrackingConfig.managedWebcam.cameraIndex = mainViewState.headTrackingWebcamCameraIndex;
         headTrackingConfig.managedWebcam.cameraName = mainViewState.headTrackingWebcamCameraName;
         // Release-local tracking runtime; never restore paths into older packages.
@@ -1540,7 +1602,14 @@ public:
         workbench->measuredBrirRequired=[this]{return spatialPage->requiresBrirPreparation();};
         spatialPage->onWorkbenchPageChanged=[this](ui::WorkbenchPage page){if(workbench&&tabs.getCurrentTabIndex()==1)workbench->presentPage(page);};
         roomCorrectionPage->onWorkbenchPageChanged=[this](ui::WorkbenchPage page){if(workbench&&tabs.getCurrentTabIndex()==2)workbench->presentPage(page);};
-        optionsPage->getContent().setMeasurementLink([this]{if(workbench)workbench->go(ui::WorkbenchPage::binauralMeasurement);});
+        spatialPage->trackingMonitor().requestTracker=[this](bool webcam,bool enable,auto completion){
+            return optionsPage->getContent().trackerPreferences().requestTracker(webcam,enable,std::move(completion));
+        };
+        spatialPage->trackingMonitor().showPreferences=[this]{
+            if(!workbench)return;
+            workbench->go(ui::WorkbenchPage::preferences);
+            optionsPage->getContent().showTrackerPreferences();
+        };
         spatialPage->stereoMeasurement().useStudioResult=[this]
         {
             if(!workbench||playbackOutputs->editsLocked())return;
@@ -1550,21 +1619,11 @@ public:
                 workbench->go(ui::WorkbenchPage::xtc);
             }
         };
-        spatialPage->xtcOverview().chooseResult=[this]
-        {
-            auto& measurement=spatialPage->stereoMeasurement();
-            juce::PopupMenu menu;
-            menu.addItem(1,juce::String::fromUTF8("최근 양 귀 측정"),bool(measurement.studioResult()));
-            menu.addItem(2,juce::String::fromUTF8("양 귀 측정으로 이동"));
-            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&spatialPage->xtcOverview()),
-                [safe=juce::Component::SafePointer<RootTabbedContent>(this)](int id)
-                {
-                    if(!safe||!safe->workbench)return;
-                    if(id==1)safe->spatialPage->stereoMeasurement().useStudioResult();
-                    if(id==2)safe->workbench->go(ui::WorkbenchPage::binauralMeasurement);
-                });
+        workbench->openMaterials=[this]{showMaterials();};
+        spatialPage->xtcOverview().chooseResult=workbench->openMaterials;
+        spatialPage->xtcOverview().onLoadError=[this](juce::String error){
+            if(workbench)ui::StudioModal::showMessage(*workbench,studio::tr("BRIR WAV 가져오기 실패"),error);
         };
-        workbench->xtcAudible=[this]{return !audioEngine.isXtcBypassed()&&audioEngine.getActiveOutputChannelCount()>0;};
         workbench->readDockStatus=[this]{return workbenchDockStatus();};
         workbench->onRecovery=[this](PlaybackRecoveryAction action)
         {
@@ -1805,6 +1864,101 @@ public:
         {
             ui::StudioModal::dismissTop(*workbench);
             workbench->setDark(route.contains("dark"));
+            if(route.startsWith("rev5-mode-"))
+            {
+                const auto value=route.fromFirstOccurrenceOf("rev5-mode-",false,false);
+                if(value.length()!=1||!value.containsOnly("0123")||!showReviewRoute("spatial"))return false;
+                const int mode=value.getIntValue();
+                const auto button=[this](const juce::String& id){
+                    return dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,id));
+                };
+                auto* shortcut=button("listening.quick."+juce::String(mode));
+                if(!shortcut||!shortcut->onClick||!shortcut->isEnabled())return false;
+                shortcut->onClick();
+                spatialPage->rendererControls().keepReviewSelectionAsDraft();
+                if(!shortcut->getToggleState())return false;
+                const bool paths[][5]={{1,0,0,1,0},{1,1,1,1,0},{1,1,0,1,1},{1,1,1,1,1}};
+                for(int i=0;i<5;++i)
+                {
+                    auto* step=button("workbench.flow."+juce::String(i));
+                    if(!step||!step->onClick||bool(step->getProperties()["inPath"])!=paths[mode][i])return false;
+                }
+                return true;
+            }
+            if(route=="rev5-attached")
+            {
+                if(!showReviewRoute("xtc"))return false;
+                std::array<std::vector<float>,4> channels;
+                for(auto& ch:channels){ch.resize(128);ch[0]=.25f;}
+                spatialPage->xtcOverview().stage(BrirData::createFromChannels("Review",48000,std::move(channels)),"Review BRIR.wav");
+                workbench->refresh();
+                auto* step=reviewVisibleControl(*workbench,"workbench.flow.1");
+                return step&&step->getTitle().contains("Review BRIR.wav");
+            }
+            if(route=="rev5-materials"||route=="rev5-import")
+            {
+                if(!showReviewRoute("options"))return false;
+                auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"workbench.flow.1"));
+                if(!b||!b->onClick)return false;
+                b->onClick();
+                auto* root=materialModal.getComponent();
+                if(!root||root->isOnDesktop()||root->getTopLevelComponent()!=workbench->getTopLevelComponent())return false;
+                auto* picker=dynamic_cast<juce::Button*>(reviewVisibleControl(*root,"studio.materials.1"));
+                if(!picker||picker->isOnDesktop())return false;
+                if(route=="rev5-import")picker->onClick();
+                return true;
+            }
+            if(route=="rev5-tracking"||route=="rev5-webcam")
+            {
+                if(!showReviewRoute("spatial"))return false;
+                auto* link=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"workbench.tracker"));
+                if(!link||!link->onClick)return false;
+                link->onClick();
+                auto* choice=dynamic_cast<juce::ComboBox*>(reviewVisibleControl(*workbench,"tracking.source"));
+                auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"tracking.diagnostics"));
+                if(!choice||!fold||!reviewVisibleControl(*workbench,"tracking.connect"))return false;
+                fold->setToggleState(false,juce::sendNotificationSync);
+                const bool webcam=route=="rev5-webcam";
+                choice->setSelectedId(webcam?2:1,juce::sendNotificationSync);
+                if(auto* v=spatialPage->trackingViewport())v->setViewPosition(0,0);
+                return !reviewVisibleControl(*workbench,"head-tracking-monitor-source")&&
+                       (reviewVisibleControl(*workbench,"head-tracking-monitor-landmarks")!=nullptr)==webcam;
+            }
+            if(route=="rev5-xtc-link")
+            {
+                if(!showReviewRoute("xtc"))return false;
+                auto* link=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"workbench.xtc.mode"));
+                if(!link||!link->isEnabled()||!link->onClick)return false;
+                auto& renderer=spatialPage->rendererControls();
+                const auto previous=ui::ListeningShortcuts::choice(renderer.listeningSelection());
+                link->onClick();renderer.keepReviewSelectionAsDraft();
+                return ui::ListeningShortcuts::choice(renderer.listeningSelection())==(previous==1||previous==2?3:2);
+            }
+            if(route=="rev5-channel-input")
+            {
+                if(!showReviewRoute("options"))return false;
+                for(const auto& id:{juce::String("workbench.channels"),"workbench.function."+juce::String((int)ui::WorkbenchPage::input)})
+                {
+                    auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,id));
+                    if(!b||!b->onClick||!b->isEnabled())return false;
+                    b->onClick();
+                }
+                return workbench->currentPage()==ui::WorkbenchPage::input;
+            }
+            if(route=="rev5-tracking-scroll")
+            {
+                if(!showReviewRoute("tracking"))return false;
+                auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"tracking.diagnostics"));
+                if(!fold)return false;
+                fold->setToggleState(true,juce::sendNotificationSync);
+                auto* viewport=spatialPage->trackingViewport();
+                if(!viewport||!viewport->getViewedComponent())return false;
+                const auto maxScroll=viewport->getViewedComponent()->getHeight()-viewport->getViewHeight();
+                const auto offset=std::min(380,maxScroll);
+                if(offset<=0)return false;
+                viewport->setViewPosition(0,offset);
+                return viewport->getViewPositionY()==offset;
+            }
             if(route=="rev5-mute")
             {
                 if(!showReviewRoute("routing"))return false;
@@ -1846,12 +2000,48 @@ public:
             };
             if(route=="rev5-xtc"||route=="rev5-xtc-dark")
                 return showReviewRoute("xtc")&&checkFold("studio.xtc.diagnostics")&&checkFold("studio.xtc.expert");
-            if(route=="rev5-measurement")return showReviewRoute("binaural")&&checkFold("studio.sweep.expert");
+            const auto compactMic=[this]{
+                auto* device=reviewVisibleControl(*workbench,"measurement-microphone-device");
+                return device&&device->getParentComponent()&&device->getParentComponent()->getHeight()==device->getHeight()
+                    &&!reviewVisibleControl(*workbench,"measurement-microphone-status");
+            };
+            if(route=="rev5-omni")return showReviewRoute("measurement")&&checkFold("studio.sweep.expert")&&compactMic();
+            if(route=="rev5-sequential"){workbench->go(ui::WorkbenchPage::omniLayoutMeasurement);return workbench->currentPage()==ui::WorkbenchPage::omniLayoutMeasurement;}
+            if(route=="rev5-siso-return")
+            {
+                auto* button=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"workbench.method.0"));
+                if(!button||!button->isEnabled()||!button->onClick)return false;
+                // Closing the MIMO editor is asynchronous. Capture after the normal review settle period.
+                button->onClick();
+                return true;
+            }
+            if(route=="rev5-mimo")
+            {
+                if(workbench->hasInlineFeatureEditor())return workbench->currentOutputSection()==2;
+                if(!showReviewRoute("rc"))return false;
+                auto* button=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"workbench.lowband.section.2"));
+                if(!button||!button->isEnabled()||!button->onClick)return false;
+                button->onClick();
+                return workbench->currentOutputSection()==2;
+            }
+            if(route=="rev5-measurement")return showReviewRoute("binaural")&&checkFold("studio.sweep.expert")&&compactMic();
             if(route.startsWith("rev5-spatial"))
             {
                 if(!showReviewRoute("spatial"))return false;
                 const auto angle=route.endsWith("top")?1:route.endsWith("front")?2:route.endsWith("side")?3:0;
                 return audioEngine.getNextGenDspSettings().bits()==15u&&spatialPage->rendererControls().reviewRoomAngle(angle);
+            }
+            if(route=="rev5-rc")
+            {
+                if(!showReviewRoute("rc"))return false;
+                auto* low=dynamic_cast<juce::Slider*>(reviewVisibleControl(*workbench,"stageLowFrequency"));
+                auto* high=dynamic_cast<juce::Slider*>(reviewVisibleControl(*workbench,"stageHighFrequency"));
+                auto* hardware=reviewVisibleControl(*workbench,"stageHardwareOutputs");
+                auto* plot=reviewVisibleControl(*workbench,"stageResponsePlot");
+                return low&&high&&low->getValue()==20.&&high->getValue()==20000.
+                    &&low->getTextFromValue(low->getValue())=="20 Hz"&&high->getTextFromValue(high->getValue())=="20,000 Hz"
+                    &&high->getValueFromText("20,000 Hz")==20000.&&high->getValueFromText("18000 Hz")==18000.
+                    &&hardware&&plot&&hardware->getX()==plot->getX()&&hardware->getWidth()>=plot->getWidth();
             }
             if(route=="rev5-devices")return showReviewRoute("options")&&checkFold("studio.devices.expert");
             return showReviewRoute(route.substring(5));
@@ -1978,6 +2168,7 @@ public:
         ++reviewRouteGeneration;
         using P=ui::WorkbenchPage;
         const std::pair<const char*,P> routes[]={{"binaural",P::binauralMeasurement},{"routing",P::playback},{"home",P::renderer},{"setup",P::setup},{"playback",P::playback},{"input",P::input},{"content-eq",P::inputTone},
+            {"peaks",P::peaks},
             {"spatial",P::renderer},{"xtc",P::xtc},{"xtc-report",P::analysis},{"source-mimo",P::sourceMimo},{"lowband",P::subs},{"crossover",P::crossover},{"output-mimo",P::outputMatrix},{"assignments",P::assignments},{"measurement",P::roomMeasurement},{"tracking",P::tracking},{"rc",P::correction},
             {"project",P::project},{"export",P::exportIr},{"options",P::preferences},{"audio-status",P::audioStatus},
             {"spatial-measurement",P::layoutMeasurement},{"headphone-measurement",P::headphoneMeasurement},{"worn-measurement",P::wornMeasurement}};
@@ -2123,7 +2314,7 @@ private:
                 workbench->resized();
                 // The full six-control workflow lives behind the Studio fold.
                 // Open it through the user action before probing every control.
-                if(pages[i]==P::binauralMeasurement)
+                if(pages[i]==P::binauralMeasurement||pages[i]==P::roomMeasurement)
                 {
                     auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(tabs,"studio.sweep.expert"));
                     if(!fold||!fold->isEnabled())state->passed=false;
@@ -2266,7 +2457,7 @@ private:
         if(++state->index<std::size(pages)){advanceNarrowMeasurementReview(state,0);return;}
         reviewNavigate(state->originalPage==P::subs?ui::SignalWorkbench::outputSectionPage(state->originalSection):state->originalPage);
         setSize(state->originalSize.x,state->originalSize.y);resized();
-        if(auto* outer=dynamic_cast<juce::Viewport*>(reviewControl(*workbench,"workbench.bodyViewport")))outer->setViewPosition(state->originalPosition);
+        if(auto* restoredViewport=dynamic_cast<juce::Viewport*>(reviewControl(*workbench,"workbench.bodyViewport")))restoredViewport->setViewPosition(state->originalPosition);
         reviewMeasurementNarrow=state->passed&&spatialPage->spatialSession().editRevision()==state->editRevision
             &&playbackOutputs->revision()==state->outputRevision&&audioEngine.getRoutingRevision()==state->routingRevision;
         reviewReportContext=showReviewRoute("xtc-report-context-check");
@@ -2286,8 +2477,9 @@ private:
         const auto expectedNotifications=reviewRouteStep<2?0:reviewRouteStep==2?1:2;
         juce::String expectedTitle;for(const auto& destination:ui::workbenchDestinations())if(destination.page==expectedPage)expectedTitle=destination.title;
         if(expectedPage==P::project)expectedTitle=juce::String::fromUTF8("프로젝트");
-        if(expectedPage==P::playback)expectedTitle=juce::String::fromUTF8("재생 환경·출력 배정");
-        if(expectedPage==P::subs)expectedTitle=juce::String::fromUTF8(ownerPage==P::outputMatrix?"MIMO 룸 보정":"저역 보정");
+        if(expectedPage==P::playback)expectedTitle=juce::String::fromUTF8("장치 · 입출력 배정");
+        if(expectedPage==P::subs||expectedPage==P::correction)expectedTitle=juce::String::fromUTF8("룸 · 스피커 보정");
+        if(expectedPage==P::wornMeasurement)expectedTitle=juce::String::fromUTF8("음향 측정");
         const auto* title=dynamic_cast<juce::Label*>(reviewControl(*workbench,"workbench.title"));
         auto expectedLeaf=expectedPage;
         switch(expectedPage)
@@ -2398,6 +2590,94 @@ private:
             ?juce::String::fromUTF8("출력 연결 적용됨 · 프로그램 재생 대기 중")
             :juce::String::fromUTF8("선택한 출력 경로 적용 대기 중");
     }
+    juce::String materialName() const
+    {
+        const auto& c=spatialPage->spatialSession().configuration();
+        if(playbackOutputs->state().selected==PlaybackOutputType::speakers)
+            if(auto name=spatialPage->xtcOverview().materialName();name.isNotEmpty())return name;
+        if(c.learnedHrtfEnabled&&c.learnedHrtfFile.isNotEmpty())return juce::File(c.learnedHrtfFile).getFileName();
+        for(const auto& response:c.virtualBrirs)
+            if(response.stereoFile.isNotEmpty())return juce::File(response.stereoFile).getFileName();
+        return {};
+    }
+    juce::Component::SafePointer<ui::StudioModal> materialModal;
+    void showMaterials()
+    {
+        using namespace studio;
+        struct MaterialPanel final : juce::Component { ~MaterialPanel() override {deleteAllChildren();} };
+        auto panel=std::make_unique<MaterialPanel>();
+        panel->setComponentID("studio.materials");
+        panel->setSize(480,274);
+        const bool hp=playbackOutputs->state().selected==PlaybackOutputType::headphones;
+        const auto name=materialName();
+        auto* heading=new juce::Label();
+        panel->addAndMakeVisible(heading);
+        heading->setText(name.isEmpty()?tr("사용할 응답을 선택하세요."):tr("현재 재료  ·  ")+name,juce::dontSendNotification);
+        heading->setFont(ui::StudioTheme::font(17,"SemiBold"));heading->setBounds(4,0,472,32);
+        const auto safe=juce::Component::SafePointer<RootTabbedContent>(this);
+        const auto action=[&](int i,const char* label,bool enabled)
+        {
+            auto* button=new Button(label,i==0);
+            panel->addAndMakeVisible(button);
+            button->setComponentID("studio.materials."+juce::String(i));
+            button->setBounds(6,44+i*48,468,38);button->setEnabled(enabled);
+            button->onClick=[safe,i]{
+                if(!safe||!safe->workbench)return;
+                ui::StudioModal::dismissTop(*safe->workbench);
+                if(!safe||!safe->workbench)return;
+                using P=ui::WorkbenchPage;
+                if(i==3){safe->workbench->go(P::binauralMeasurement);return;}
+                if(safe->playbackOutputs->editsLocked())return;
+                if(i==2){safe->spatialPage->stereoMeasurement().useStudioResult();return;}
+                if(i==1){safe->showSpatialImport();return;}
+                safe->spatialPage->xtcOverview().chooseWav();
+            };
+        };
+        const bool editable=!playbackOutputs->editsLocked();
+        const bool recent=bool(spatialPage->stereoMeasurement().studioResult());
+        action(0,"BRIR WAV 가져오기  ·  물리 XTC 4채널",editable&&!hp);
+        action(1,"BRIR / HRIR WAV 가져오기  ·  공간 응답",editable);
+        action(2,recent?"최근 양 귀 측정 결과 선택  ·  물리 XTC":"최근 양 귀 측정 결과 없음",editable&&recent&&!hp);
+        action(3,"양 귀 측정으로 이동",true);
+        auto* note=new juce::Label();
+        panel->addAndMakeVisible(note);
+        note->setText(tr(hp?"물리 XTC와 최근 4채널 측정은 스피커 출력에서 사용합니다.":"연결한 응답은 설계 화면에서 재생에 반영할 수 있습니다."),juce::dontSendNotification);
+        note->setJustificationType(juce::Justification::centred);note->setBounds(6,240,468,26);note->setFont(ui::StudioTheme::font(13));
+        materialModal=ui::StudioModal::show(*workbench,tr("BRIR·HRIR 재료 장착"),std::move(panel));
+        if(materialModal)
+        {
+            workbench->showMaterialStep(true);
+            materialModal->closeRequest=[safe,modal=materialModal]{
+                if(safe&&safe->workbench)safe->workbench->showMaterialStep(false);
+                if(modal)modal->finish();
+            };
+        }
+    }
+    void showSpatialImport()
+    {
+        const auto& c=spatialPage->spatialSession().configuration();
+        const auto safe=juce::Component::SafePointer<RootTabbedContent>(this);
+        auto editor=std::make_unique<SpatialImpulseImportComponent>(c.listeningLayout,c.speakerDistanceMetres,
+            [safe](const spatial::ImpulseBatchResult& batch)
+            {
+                if(!safe||!safe->workbench||safe->playbackOutputs->editsLocked())return;
+                juce::String error;
+                if(!safe->spatialPage->rendererControls().attachResponses(batch,error,true))
+                {
+                    ui::StudioModal::showMessage(*safe->workbench,studio::tr("응답 연결 실패"),error);
+                    return;
+                }
+                ui::StudioModal::dismissTop(*safe->workbench);
+                safe->workbench->go(safe->playbackOutputs->state().selected==PlaybackOutputType::headphones
+                    ||safe->spatialPage->requiresBrirPreparation()?ui::WorkbenchPage::source:ui::WorkbenchPage::renderer);
+                safe->workbench->refresh();
+            },true);
+        editor->setCompactPresentation(true);
+        auto weak=juce::Component::SafePointer<SpatialImpulseImportComponent>(editor.get());
+        editor->onPreferredHeightChanged=[weak]{if(weak)weak->setSize(820,weak->getPreferredContentHeight(820));};
+        editor->onPreferredHeightChanged();
+        ui::StudioModal::show(*workbench,studio::tr("공간 응답 연결"),std::move(editor));
+    }
     ui::WorkbenchDockStatus workbenchDockStatus()
     {
         const auto d=audioEngine.getRealtimeAudioDiagnostics();const bool transaction=audioEngine.isSystemPresetTransactionActive();
@@ -2437,6 +2717,36 @@ private:
             nextDockMeterUpdate=now+350;
         }
         result.connected=!ux_lab::isReviewMode()&&audioEngine.getActiveOutputChannelCount()>0;
+        result.rate=juce::String(audioEngine.getCurrentOutputSampleRate()/1000.,1)+" kHz";
+        result.running=result.connected&&d.audioRunning&&d.outputRateReady&&!stale&&!transaction
+            &&!d.playbackOutputHeld&&!d.programSuppressed&&!disconnected&&!blocked&&!mat21Muted;
+        result.material=materialName();
+        const auto& bank=playbackOutputs->state().active();
+        const auto& config=spatialPage->spatialSession().configuration();
+        const bool hp=playbackOutputs->state().selected==PlaybackOutputType::headphones;
+        result.spatialReady=accepted.graph&&accepted.spatialEnabled&&!d.spatialFaultCode
+            &&(accepted.graph->design().configuration.destination==spatial::RenderDestination::headphones)==hp;
+        const auto* installed=result.spatialReady?&accepted.graph->design().configuration:nullptr;
+        const bool rendererLive=result.running&&installed&&!d.spatialTransitionActive&&!d.spatialWarmupSamples&&!installed->spatialBypassed;
+        result.spatialReady=installed&&!installed->spatialBypassed&&installed->rendererMode==spatial::RendererMode::spatial&&!installed->stereoListening;
+        result.spatialLive=rendererLive&&result.spatialReady;
+        const bool outputEq=bank.applied.has_value()||bank.mimoEnabled||std::any_of(bank.routing.outputChannels.begin(),
+            bank.routing.outputChannels.end(),[](const auto& ch){
+                const auto* response=physicalResponseCalibration(ch);
+                return (response&&response->enabled)||ch.convolution.mode!=InputConvolutionMode::off;
+            });
+        result.correctionReady=outputEq||(hp&&config.rawHeadphoneEqEnabled);
+        result.corrected=result.running&&((outputEq&&bank.correctionReviewed&&playbackOutputs->selectedRoutingInstalled()
+            &&!d.outputMatrixFaultCode&&!d.outputMatrixWarmupSamples)||(hp&&installed&&installed->rawHeadphoneEqEnabled));
+        const auto xtc=spatialPage->processComponent().getSessionStatus();
+        result.xtcReady=hp?installed&&spatial::isVirtualXtc(*installed):xtc.hasInstalledFilters;
+        result.xtcLive=rendererLive&&result.xtcReady&&(hp||(spatial::rendererUsesXtc(*installed)&&!xtc.bypassed));
+        result.stereoXtc=result.xtcLive&&installed->stereoListening;
+        result.trackingXtc=hp?config.stereoXtcTracking:xtc.trackingMode;
+        const auto tracker=headTrackingService.snapshot();
+        result.trackerEnabled=tracker.config.enabled;
+        result.trackerReceiving=tracker.state==head_tracking::HeadTrackingRuntimeState::tracking;
+        result.tracking=rendererLive&&tracker.state==head_tracking::HeadTrackingRuntimeState::tracking&&tracker.relativePose.has_value();
         result.peak=meterPeak;
         result.outputMeter=dockMeterText;
         result.detail=transaction?juce::String::fromUTF8("프로젝트의 필터와 출력 경로 복원 중")
@@ -2450,7 +2760,7 @@ private:
             :juce::String::fromUTF8("입력 신호 대기");
         result.recovery=playbackRecoveryAction(d,transaction,stale,makeup,accepted.graph!=nullptr,disconnected,blocked,owner);
         result.recovery=playbackOutputRecoveryAction(result.recovery,playbackOutputs->state(),audioEngine.getActiveOutputChannelCount(),preparation.retryAvailable);
-        const auto& output=playbackOutputs->state();const auto& bank=output.active();const auto available=audioEngine.getActiveOutputChannelCount();
+        const auto& output=playbackOutputs->state();const auto available=audioEngine.getActiveOutputChannelCount();
         PlaybackProblemFacts facts;facts.inputDisconnected=disconnected;facts.inputBlocked=blocked;facts.mat21Muted=mat21Muted;
         facts.outputRunning=d.audioRunning;facts.outputRateReady=d.outputRateReady;facts.callbacksStalled=stale;
         facts.spatialFault=d.spatialFaultCode;facts.matrixFault=d.outputMatrixFaultCode;
@@ -2725,6 +3035,10 @@ bool ProcessorWindow::showUxLabReviewRoute(const juce::String& route)
 }
 juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
 {
+    if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--phase5-review"))
+        return {"rev5-devices","rev5-routing","rev5-spatial","rev5-spatial-dark","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side",
+                "rev5-tracking","rev5-tracking-scroll","rev5-rc","rev5-xtc","rev5-peaks","rev5-xtc-report","rev5-measurement","rev5-omni","rev5-sequential","rev5-materials","rev5-import",
+                "rev5-mode-0","rev5-mode-1","rev5-mode-2","rev5-mode-3","rev5-attached","rev5-mimo","rev5-siso-return","rev5-channel-input","rev5-xtc-link","rev5-webcam"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rev5-review"))

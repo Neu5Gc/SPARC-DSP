@@ -19,7 +19,6 @@ public:
         darkTheme.setToggleState(dark,juce::dontSendNotification);
         lightTheme.setToggleState(!dark,juce::dontSendNotification);
     }
-    void setMeasurementLink(std::function<void()> action){audioDevicePanel.measurementLink.onClick=std::move(action);}
     OptionsComponent (AppStateStore&, AudioEngine&,
                       std::shared_ptr<measurements::RoomCorrectionWorkspace>,
                       head_tracking::HeadTrackingService&);
@@ -33,6 +32,8 @@ public:
     void resized() override;
     void activatePage();
     void focusInputSettings();
+    HeadTrackingPreferencesComponent& trackerPreferences(){return headTrackingPreferences;}
+    void showTrackerPreferences();
     bool focusHeadphoneConnections();
     void setTerminalCommandHandler (std::function<juce::String (const juce::String&)> handler);
     void setAudioDeviceResetHandler (std::function<juce::String()> handler);

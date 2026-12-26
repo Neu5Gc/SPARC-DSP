@@ -1664,6 +1664,7 @@ void AnalysisComponent::paint (juce::Graphics& graphics)
 void AnalysisComponent::resized()
 {
     auto area = getLocalBounds().reduced (pageMargin);
+    if(ui::usesCanonicalNavigation(*this))area=area.withTop(6);
     if(!hasAnalysisSource())
     {
         area.setWidth(std::min(840,area.getWidth()));summaryCard=area.removeFromTop(getSummaryCardHeight(area.getWidth()));

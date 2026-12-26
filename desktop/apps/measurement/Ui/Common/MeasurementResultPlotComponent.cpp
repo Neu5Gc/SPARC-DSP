@@ -997,7 +997,24 @@ void MeasurementResultPlotComponent::paint (juce::Graphics& g)
         g.setColour (ui::textColour()); g.setFont (juce::FontOptions (14.0f, (item.selected || item.highlighted) ? juce::Font::bold : juce::Font::plain));
         xtc::ui::drawFittedText (g, item.name, bounds.withTrimmedLeft (12), juce::Justification::left, 1);
     }
-    if (! hasVisibleData()) { g.setColour (ui::textColour().withAlpha (0.62f)); xtc::ui::drawFittedText (g, juce::String::fromUTF8 ("표시할 측정 데이터 없음"), plotArea, juce::Justification::centred, 1); return; }
+    if (! hasVisibleData())
+    {
+        if (mode == Mode::magnitude)
+        {
+            ui::ResponsePlotFrame empty;
+            empty.set (plotArea.toFloat(), { 20., 20000. }, { -24., 24. },
+                       ui::ResponsePlotFrame::XScale::frequency, ui::ResponsePlotFrame::TickPolicy::measurement125);
+            empty.drawGrid (g);
+            empty.drawLabels (g);
+        }
+        auto message = plotArea.withSizeKeepingCentre (juce::jmin (216, plotArea.getWidth()), 34);
+        g.setColour (ui::cardColour());
+        g.fillRoundedRectangle (message.toFloat(), 6.f);
+        g.setColour (ui::mutedTextColour());
+        g.setFont (juce::FontOptions (ui::bodyFontSize));
+        xtc::ui::drawFittedText (g, juce::String::fromUTF8 ("표시할 측정 데이터 없음"), message, juce::Justification::centred, 1);
+        return;
+    }
     plotFrame.drawGrid (g);
     {
     ui::ScopedPlotClip plotClip (g, plotArea);

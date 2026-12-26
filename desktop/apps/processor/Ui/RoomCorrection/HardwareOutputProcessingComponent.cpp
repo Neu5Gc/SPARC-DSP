@@ -50,7 +50,7 @@ HardwareOutputProcessingComponent::~HardwareOutputProcessingComponent()
 
 int HardwareOutputProcessingComponent::getPreferredContentHeight (int width) const noexcept
 {
-    if (rows.empty()) return headerHeight + 36 + bottomInset;
+    if (rows.empty()) return 82;
     const auto columns = columnCount (width);
     const auto rowCount = ((int) rows.size() + columns - 1) / columns;
     return headerHeight + rowCount * rows.front()->getPreferredHeight()
@@ -59,23 +59,22 @@ int HardwareOutputProcessingComponent::getPreferredContentHeight (int width) con
 
 int HardwareOutputProcessingComponent::getPreferredContentWidth (int availableWidth) const noexcept
 {
-    const auto columns = juce::jmin (columnCount (availableWidth), juce::jmax (1, (int) rows.size()));
-    return juce::jmin (availableWidth, juce::jmax (300, horizontalInset * 2 + columns * (stripWidth + stripGap) - stripGap));
+    return availableWidth;
 }
 
 void HardwareOutputProcessingComponent::paint (juce::Graphics& g)
 {
-    ui::paintCard (g, getLocalBounds().withWidth (getPreferredContentWidth (getWidth())), 18.0f);
+    ui::paintCard (g, getLocalBounds());
     g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     xtc::ui::drawText (g, juce::String::fromUTF8("채널별 개별 필터"), 16, 12, getWidth() - 32, 24,
                 juce::Justification::left, false);
     if (rows.empty())
     {
         g.setColour (ui::textColour().withAlpha (0.7f));
-        g.setFont (juce::FontOptions (16.0f));
+        g.setFont (juce::FontOptions (ui::bodyFontSize));
         xtc::ui::drawText (g, eligibleOutputIndices ? juce::String::fromUTF8("해당하는 장치 출력이 없습니다.") : juce::String::fromUTF8("사용 가능한 장치 출력이 없습니다."),
-                    horizontalInset, headerHeight, getWidth() - horizontalInset * 2, 28,
+                    horizontalInset, 40, getWidth() - horizontalInset * 2, 26,
                     juce::Justification::left, false);
     }
 }

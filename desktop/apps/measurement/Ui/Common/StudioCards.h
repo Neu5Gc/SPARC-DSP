@@ -6,11 +6,11 @@ namespace xtc::studio
 {
 using Box=juce::Rectangle<int>;
 inline juce::String tr(const char* s){return juce::String::fromUTF8(s);}
-inline void text(juce::Graphics& g,const juce::String& t,Box box,float size=13.5f,bool bold=false,
+inline void text(juce::Graphics& g,const juce::String& t,Box box,float size=ui::bodyFontSize,bool bold=false,
                  juce::Justification alignment=juce::Justification::centredLeft)
 {
     g.setColour(bold?ui::textColour():ui::mutedTextColour());
-    g.setFont(juce::FontOptions(std::min(size,bold?15.5f:13.5f),bold?juce::Font::bold:juce::Font::plain));
+    g.setFont(juce::FontOptions(juce::jlimit(ui::captionFontSize,bold?17.f:15.f,size),bold?juce::Font::bold:juce::Font::plain));
     g.drawFittedText(t,box,alignment,1,.8f);
 }
 inline void card(juce::Graphics& g,Box box,const juce::String& title={})
@@ -35,7 +35,7 @@ public:
     void paintButton(juce::Graphics& g,bool over,bool) override
     {
         auto box=getLocalBounds();card(g,box);box.reduce(18,0);
-        studio::text(g,getButtonText(),box,16,true);
+        studio::text(g,getButtonText(),box,17,true);
         const int x=box.getRight()-8,y=box.getCentreY(),dy=getToggleState()?-3:3;
         g.setColour(over||hasKeyboardFocus(true)?ui::signalColour():ui::mutedTextColour());
         g.drawLine(float(x-5),float(y-dy),float(x),float(y+dy),1.6f);
@@ -56,10 +56,96 @@ inline void steps(juce::Graphics& g,Box box,int step,std::array<const char*,3> n
         text(g,tr(names[(size_t)i]),{x+34,y-15,juce::jmin(w-36,115),30},15,i<step);
     }
 }
+// A second view of existing capture controls. Changes always pass through
+// the original owner so validation, busy locks and persistence stay intact.
+class SweepSettings final:public juce::Component
+{
+    std::array<juce::Slider,2> edits;
+    std::array<juce::Component::SafePointer<juce::Slider>,2> sources;
+public:
+    void bind(juce::Slider& seconds,juce::Slider& gain)
+    {
+        sources[0]=&seconds;sources[1]=&gain;
+        for(size_t i=0;i<2;++i)
+        {
+            auto& control=edits[i];addAndMakeVisible(control);
+            control.setRange(sources[i]->getMinimum(),sources[i]->getMaximum(),sources[i]->getInterval());
+            control.setTextBoxStyle(juce::Slider::TextBoxRight,false,78,38);
+            control.setTextValueSuffix(sources[i]->getTextValueSuffix());
+            control.setScrollWheelEnabled(false);
+            control.onValueChange=[this,i]{
+                if(auto* owner=sources[i].getComponent();owner&&owner->isEnabled())
+                    owner->setValue(edits[i].getValue(),juce::sendNotificationSync);
+            };
+        }
+        sync();
+    }
+    void sync()
+    {
+        for(size_t i=0;i<2;++i)if(auto* owner=sources[i].getComponent())
+        {
+            edits[i].setEnabled(owner->isEnabled());
+            if(!edits[i].isMouseButtonDown())edits[i].setValue(owner->getValue(),juce::dontSendNotification);
+        }
+    }
+    void paint(juce::Graphics& g) override
+    {
+        text(g,tr("스윕 길이"),{0,0,78,38});text(g,tr("출력 레벨"),{0,44,78,38});
+    }
+    void resized() override
+    {
+        for(int i=0;i<2;++i)edits[i].setBounds(76,i*44,std::max(0,getWidth()-76),38);
+    }
+};
+class ChannelChoice final:public juce::ComboBox
+{
+    juce::Component::SafePointer<juce::ComboBox> source;
+public:
+    void bind(juce::ComboBox& owner)
+    {
+        source=&owner;
+        setScrollWheelEnabled(false);
+        setTextWhenNothingSelected(tr("물리 입력 선택"));
+        setTextWhenNoChoicesAvailable(tr("사용할 입력 없음"));
+        onChange=[this]{
+            if(source&&source->isEnabled()&&getSelectedId()>0)source->setSelectedId(getSelectedId(),juce::sendNotificationSync);
+            sync();
+        };
+        sync();
+    }
+    void sync()
+    {
+        if(!source)return;
+        bool changed=getNumItems()!=source->getNumItems();
+        for(int i=0;!changed&&i<getNumItems();++i)
+            changed=getItemText(i)!=source->getItemText(i)||getItemId(i)!=source->getItemId(i);
+        if(changed)
+        {
+            clear(juce::dontSendNotification);
+            for(int i=0;i<source->getNumItems();++i)addItem(source->getItemText(i),source->getItemId(i));
+        }
+        setSelectedId(source->getSelectedId(),juce::dontSendNotification);
+        setEnabled(source->isEnabled());
+    }
+};
+// The microphone and meter cards share a baseline. Narrow status messages
+// need three lines even when the microphone has no separate diagnostics.
+struct SetupCards
+{
+    SetupCards(int cardWidth, int microphoneHeight)
+        : height(cardWidth < 400 || microphoneHeight > ui::controlHeight ? 346 : 324) {}
+    const int height;
+    int bottom() const { return 72 + height; }
+    int actionY() const { return bottom() - 18 - ui::controlHeight; }
+    int settingsY() const { return actionY() - 16 - 82; }
+    Box statusBounds(int x, int width) const { return {x, 207, width, settingsY() - 207}; }
+};
+
 class Meters final:public juce::Component
 {
     std::array<float,2> db{-160,-160},peak{-160,-160};
 public:
+    bool mono=false;
     void update(float left,float right)
     {
         db={left,right};
@@ -70,10 +156,10 @@ public:
     void paint(juce::Graphics& g) override
     {
         const int width=std::max(1,getWidth()-125);
-        for(int i=0;i<2;++i)
+        for(int i=0;i<(mono?1:2);++i)
         {
-            const int y=8+i*34;
-            text(g,i?"R":"L",{0,y,24,20},14,true);
+            const int y=mono?22:8+i*34;
+            text(g,mono?"M":i?"R":"L",{0,y,24,20},14,true);
             for(int x=0;x<width-3;x+=6)
             {
                 const float level=60.f*x/width-60.f;

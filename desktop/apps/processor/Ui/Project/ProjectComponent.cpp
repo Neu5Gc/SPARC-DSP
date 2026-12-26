@@ -136,7 +136,8 @@ ProjectToolbarComponent::ProjectToolbarComponent()
     int index=0;
     for(auto* button:{&open,&save,&saveAs,&details})
     {addAndMakeVisible(*button);ui::styleSecondaryButton(*button);button->setComponentID("project.toolbar.action."+juce::String(index++));}
-    saveAs.setButtonText("...");open.setButtonText(juce::String::fromUTF8("열기"));
+    details.setButtonText(juce::String::fromUTF8("+ 새로"));details.setTooltip(juce::String::fromUTF8("새 프로젝트"));
+    saveAs.setButtonText(juce::String::fromUTF8("…"));open.setButtonText(juce::String::fromUTF8("열기"));
     open.setTooltip(juce::String::fromUTF8("프로젝트 열기"));save.setTooltip(juce::String::fromUTF8("프로젝트 저장"));saveAs.setTooltip(juce::String::fromUTF8("프로젝트 다른 이름으로 저장"));
     open.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::open);};
     save.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::save);};
@@ -174,17 +175,19 @@ void ProjectToolbarComponent::paint(juce::Graphics& g)
 {
     g.fillAll(theme.bar());
     if(auto* logo=theme.dark?darkLogo.get():lightLogo.get())
-        logo->drawWithin(g,{13.f,9.f,130.f,130.f*178.f/975.f},juce::RectanglePlacement::centred,1.f);
+        logo->drawWithin(g,{13.f,6.f,118.f,22.f},juce::RectanglePlacement::centred,1.f);
 }
 void ProjectToolbarComponent::resized()
 {
-    auto area=getLocalBounds().reduced(6,5).withTrimmedLeft(150);
-    if(cancel.isVisible())cancel.setBounds(area.removeFromRight(86));
-    saveAs.setBounds(area.removeFromRight(52).reduced(2,0));
-    for(auto* button:{&save,&open,&details})button->setBounds(area.removeFromRight(button==&details?102:64).reduced(2,0));
-    summary.setFont(juce::FontOptions(14.f));
-    const bool showStatus=status.getText().isNotEmpty()&&area.getWidth()>210;
-    status.setBounds(showStatus?area.removeFromRight(area.getWidth()/2):juce::Rectangle<int>{});
-    status.setFont(juce::FontOptions(13.f));summary.setBounds(area);
+    auto area=getLocalBounds().reduced(6,3).withTrimmedLeft(136);
+    if(cancel.isVisible())cancel.setBounds(area.removeFromRight(76));
+    const auto font=ui::StudioTheme::font(14.f,"SemiBold");
+    summary.setFont(font);
+    const int nameWidth=juce::roundToInt(juce::GlyphArrangement::getStringWidth(font,summary.getText()))+20;
+    summary.setBounds(area.removeFromLeft(std::min(std::max(48,area.getWidth()-172),std::min(350,nameWidth))));
+    summary.setMinimumHorizontalScale(1.f);
+    for(auto* button:{&details,&open,&save,&saveAs})
+        button->setBounds(area.removeFromLeft(button==&saveAs?30:button==&details?56:44));
+    status.setBounds(area.getWidth()>100?area.withTrimmedLeft(10):juce::Rectangle<int>{});
 }
 }

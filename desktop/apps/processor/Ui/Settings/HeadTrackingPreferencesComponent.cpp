@@ -245,6 +245,7 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     setDescription(description.getText());
     description.setVisible(false);
 
+    sourceBox.addItem ("OpenTrack", 1);
     sourceBox.addItem (juce::String::fromUTF8("웹캠"), webcamSourceId);
     qualityBox.addItem (juce::String::fromUTF8("성능 우선"), performanceQualityId);
     qualityBox.addItem (juce::String::fromUTF8("균형"), balancedQualityId);
@@ -285,7 +286,8 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     const auto persisted = appStateStore.loadMainViewState();
     enabledToggle.setToggleState (persisted.headTrackingEnabled,
                                   juce::dontSendNotification);
-    sourceBox.setSelectedId (webcamSourceId, juce::dontSendNotification);
+    sourceBox.setSelectedId (head_tracking::headTrackingInputSourceFromStableId(persisted.headTrackingInputSourceId)
+        ==head_tracking::HeadTrackingInputSource::openTrackUdp?1:webcamSourceId,juce::dontSendNotification);
     portEditor.setText (juce::String (persisted.headTrackingOpenTrackPort), false);
     staleTimeoutEditor.setText (ui::formatNumericEditorValue (
                                     persisted.headTrackingStaleTimeoutMs, 1),
@@ -392,11 +394,11 @@ void HeadTrackingPreferencesComponent::resized()
     auto area = getLocalBounds().reduced (18);
     title.setBounds (area.removeFromTop (26));
     area.removeFromTop (12);
-    enabledToggle.setBounds (area.removeFromTop (28));
-    area.removeFromTop (10);
-
-    sourceLabel.setBounds ({});
-    sourceBox.setBounds ({});
+    auto sourceRow=area.removeFromTop(32);
+    enabledToggle.setBounds(sourceRow.removeFromLeft(92));
+    sourceLabel.setBounds(sourceRow.removeFromLeft(52));
+    sourceBox.setBounds(sourceRow);
+    area.removeFromTop(6);
     if (isWebcamSourceSelected())
     {
         cameraLabel.setBounds (area.removeFromTop (22));
@@ -508,10 +510,8 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
 {
     const auto webcam = isWebcamSourceSelected();
     const auto controlBusy = cameraEnumerationBusy || configApplyBusy;
-    sourceLabel.setVisible (false);
-    sourceBox.setVisible (false);
-    portLabel.setVisible (false);
-    portEditor.setVisible (false);
+    sourceLabel.setVisible(true);sourceBox.setVisible(true);
+    portLabel.setVisible(!webcam);portEditor.setVisible(!webcam);
     for (auto* component : { static_cast<juce::Component*> (&cameraLabel),
                              static_cast<juce::Component*> (&cameraBox),
                              static_cast<juce::Component*> (&refreshCamerasButton),
@@ -534,7 +534,7 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
     qualityBox.setEnabled (! configApplyBusy);
     targetFpsEditor.setEnabled (! configApplyBusy);
     staleTimeoutEditor.setEnabled (! configApplyBusy);
-    applyButton.setEnabled (! controlBusy && (!trackerMissing || !enabledToggle.getToggleState()));
+    applyButton.setEnabled (!controlBusy&&(!webcam||!trackerMissing||!enabledToggle.getToggleState()));
 
     if (webcam && isShowing() && ! controlBusy && ! cameraEnumerationAttempted)
         beginCameraEnumeration();
@@ -736,16 +736,34 @@ void HeadTrackingPreferencesComponent::applySettings()
 
     auto desired = headTrackingService.config();
     desired.enabled = enabledToggle.getToggleState();
-    desired.openTrackPort = 4242;
+    if(!webcam)desired.openTrackPort=port;
     desired.staleTimeoutSeconds = timeoutMs * 0.001;
-    desired.inputSource = head_tracking::HeadTrackingInputSource::managedWebcam;
-    desired.managedWebcam.cameraIndex = cameraIndex;
-    desired.managedWebcam.cameraName = selectedCameraName();
-    desired.managedWebcam.helperExecutableOverride.clear();
-    desired.managedWebcam.requestedFramesPerSecond = fps;
-    desired.managedWebcam.quality = qualityFromCombo (qualityBox.getSelectedId());
-
+    desired.inputSource = webcam?head_tracking::HeadTrackingInputSource::managedWebcam:head_tracking::HeadTrackingInputSource::openTrackUdp;
+    if(webcam)
+    {
+        desired.managedWebcam.cameraIndex = cameraIndex;
+        desired.managedWebcam.cameraName = selectedCameraName();
+        desired.managedWebcam.helperExecutableOverride.clear();
+        desired.managedWebcam.requestedFramesPerSecond = fps;
+        desired.managedWebcam.quality = qualityFromCombo (qualityBox.getSelectedId());
+    }
     beginConfigApply (std::move (desired));
+}
+
+bool HeadTrackingPreferencesComponent::requestTracker(bool webcam,bool enable,std::function<void(juce::String,bool)> completion)
+{
+    if(configApplyBusy||ux_lab::isReviewMode())return false;
+    auto desired=headTrackingService.config();
+    if(enable&&webcam&&(desired.managedWebcam.cameraIndex<0||trackerMissing))
+    {
+        sourceBox.setSelectedId(webcamSourceId,juce::sendNotificationSync);
+        return false;
+    }
+    desired.enabled=enable;
+    desired.inputSource=webcam?head_tracking::HeadTrackingInputSource::managedWebcam:head_tracking::HeadTrackingInputSource::openTrackUdp;
+    trackerCompletion=std::move(completion);
+    beginConfigApply(std::move(desired));
+    return true;
 }
 
 void HeadTrackingPreferencesComponent::beginConfigApply (
@@ -819,6 +837,14 @@ void HeadTrackingPreferencesComponent::consumePendingConfigApply()
                                              : juce::String (juce::String::fromUTF8("알 수 없는 입력 오류")));
     }
 
+    if(auto complete=std::exchange(trackerCompletion,{}))
+    {
+        const auto current=headTrackingService.config();
+        sourceBox.setSelectedId(current.inputSource==head_tracking::HeadTrackingInputSource::managedWebcam?webcamSourceId:1,juce::dontSendNotification);
+        enabledToggle.setToggleState(current.enabled,juce::dontSendNotification);
+        updateSourceControls(true);
+        complete(message,isError);
+    }
     if (isShowing())
     {
         setStatus (message, isError);
@@ -866,7 +892,7 @@ void HeadTrackingPreferencesComponent::setStatus (const juce::String& message,
 
 bool HeadTrackingPreferencesComponent::isWebcamSourceSelected() const noexcept
 {
-    return true;
+    return sourceBox.getSelectedId()==webcamSourceId;
 }
 
 int HeadTrackingPreferencesComponent::selectedCameraIndex() const noexcept

@@ -1,4 +1,10 @@
 #include "ProcessorApplication.h"
+#include "AdaptiveXtc/BeatBacchXtcRenderer.h"
+#include "AdaptiveXtc/ReverberantXtcRenderer.h"
+#include "RoomCorrection/AutoRoomCalibrator.h"
+#include "Spatialization/BayesianHrtfSelector.h"
+#include "Spatialization/DynamicVirtualRoomProcessor.h"
+#include "Spatialization/NearfieldDistanceProcessor.h"
 #include "Ui/Settings/BootModePanel.h"
 #include "HeadTracking/PackagedTrackingRuntime.h"
 #include "Persistence/UxLabProfile.h"
@@ -39,6 +45,37 @@ juce::String instanceLockNameForMode (ProcessorApplication::LaunchMode mode)
 
 namespace
 {
+// Exercise the actual executable's static library linkage in disconnected
+// review mode. No device, personal filter bank or measurement is required.
+juce::StringArray checkDspModules()
+{
+    juce::StringArray failures;
+    constexpr double rate = 48000;
+    constexpr int block = 128;
+    if (! std::make_unique<spatial::NearfieldDistanceProcessor>()->prepare (rate, block, 2))
+        failures.add ("NearfieldDistanceProcessor");
+    if (! std::make_unique<spatial::DynamicVirtualRoomProcessor>()->prepare (rate, block, 2))
+        failures.add ("DynamicVirtualRoomProcessor");
+    if (! std::make_unique<adaptive::BeatBacchXtcRenderer>()->prepare (rate, block))
+        failures.add ("BeatBacchXtcRenderer");
+    if (! std::make_unique<adaptive::ReverberantXtcRenderer>()->prepare (rate, block))
+        failures.add ("ReverberantXtcRenderer");
+    if (! std::make_unique<room::AutoCalibrationProcessor>()->prepare (rate, 3))
+        failures.add ("AutoRoomCalibrator");
+
+    using Selector = spatial::BayesianHrtfSelector;
+    const Selector::Features features[2] { {}, { 1.0 } };
+    const Selector::Pair pair { 0, 1 };
+    const double likelihood[] { 0.75, 0.25 };
+    double entropy[2] {}, posterior[2] {};
+    Selector::Catalog catalog;
+    Selector selector;
+    if (! catalog.prepare (features, 2, &pair, 1, likelihood, entropy, 2)
+        || ! selector.prepare (catalog, posterior, 2) || selector.ask() != 0 || ! selector.answer (true))
+        failures.add ("BayesianHrtfSelector");
+    return failures;
+}
+
 // Review files are never allowed into profiles, packaged apps, or peer output.
 bool reviewPathHasNoLinkedAncestors (juce::File file)
 {
@@ -329,6 +366,13 @@ struct ProcessorApplication::ReviewCapture final : private juce::Timer
         }
         if (juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--public-check"))
         {
+            if (! isCapture())
+            {
+                const auto failures = checkDspModules();
+                o->setProperty ("dspModuleFailures", failures);
+                if (! failures.isEmpty())
+                    initialError = "DSP module check failed: " + failures.joinIntoString (", ");
+            }
             frames.clear();
             for (const auto& route : routes)
                 frames.push_back ({ route, 1280, 900, 1.0f });

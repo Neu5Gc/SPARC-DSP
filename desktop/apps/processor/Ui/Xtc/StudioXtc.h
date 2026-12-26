@@ -79,7 +79,19 @@ class StudioXtc final:public juce::Component,private juce::Timer
         sync();
     }
 public:
+    juce::String materialName() const
+    {
+        if(draft)return name;
+        if(auto source=expert.isPersonalizedStaticModeSelected()?expert.getMeasurement():nullptr)
+        {
+            if(source->getSourceFile()!=juce::File())return source->getSourceFile().getFileName();
+            return source->describe().upToFirstOccurrenceOf("\n",false,false);
+        }
+        return {};
+    }
     std::function<void()> chooseResult;
+    std::function<void(juce::String)> onLoadError;
+    void chooseWav(){if(!expert.designJobInFlight)load.onClick();}
     StudioXtc(MainComponent& component,spatial::SpatialRendererComponent& space)
         :expert(component),engine(component.audioEngine),renderer(space)
     {
@@ -102,7 +114,7 @@ public:
                     const auto file=dialog.getResult();
                     if(!safe||!safe->isEnabled()||!file.existsAsFile())return;
                     auto read=BrirData::loadFromFile(file,safe->engine.getFormatManager());
-                    if(!read){safe->message.setText(read.error,juce::dontSendNotification);return;}
+                    if(!read){if(safe->onLoadError)safe->onLoadError(read.error);else safe->message.setText(read.error,juce::dontSendNotification);return;}
                     safe->stage(read.data,file.getFileName());
                 });
         };
@@ -143,11 +155,11 @@ public:
         const bool ready=bool(shown);
         load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
-        load.setBounds(centre-200,202,190,36);result.setBounds(centre+4,202,196,36);
+        load.setBounds(centre-200,202,190,38);result.setBounds(centre+4,202,196,38);
         message.setBounds(20,242,w-40,30);
-        remove.setBounds(w-140,116,120,34);gain.setBounds(116,159,w-140,36);apply.setBounds(22,210,w-44,36);
-        reset.setBounds(w-152,298,130,34);meters.setBounds(22,342,w-44,88);
-        diagnosis.setBounds(0,436,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,486,130,36);
+        remove.setBounds(w-140,116,120,38);gain.setBounds(116,159,w-140,38);apply.setBounds(22,210,w-44,38);
+        reset.setBounds(w-152,298,130,38);meters.setBounds(22,342,w-44,88);
+        diagnosis.setBounds(0,436,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,486,130,38);
         advanced.setBounds(0,494+extra,w,48);
         expert.setVisible(expanded());
         if(expanded())expert.setBounds(0,560+extra,w,expert.getPreferredContentHeight(w));

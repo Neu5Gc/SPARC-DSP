@@ -1,0 +1,366 @@
+// Standalone: compile this file and BeatBacchXtcRenderer.cpp with /std:c++17 /O2 /EHsc.
+// Optional parity mode: test.exe input.bin output.bin leftPeak rightPeak actual.bin rt.csv
+// The first two files are the unmodified R2 BENCH input and reference output.
+// No calibration data or research source is required for the default test.
+#include "../src/core/AdaptiveXtc/BeatBacchXtcRenderer.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <new>
+#include <random>
+#include <string>
+#include <thread>
+#ifdef _MSC_VER
+#include <malloc.h>
+#endif
+
+namespace
+{
+thread_local bool watching = false;
+std::atomic<unsigned> allocations {0};
+}
+
+void* operator new(std::size_t n)
+{
+    if (watching) ++allocations;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t n, std::align_val_t a)
+{
+    if (watching) ++allocations;
+    const auto alignment = std::size_t(a);
+#ifdef _MSC_VER
+    void* p = _aligned_malloc(n ? n : 1, alignment);
+#else
+    void* p = std::aligned_alloc(alignment, ((n ? n : 1) + alignment - 1) / alignment * alignment);
+#endif
+    if (p) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n, std::align_val_t a) { return ::operator new(n, a); }
+void operator delete(void* p, std::align_val_t) noexcept
+{
+#ifdef _MSC_VER
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+void operator delete[](void* p, std::align_val_t a) noexcept { ::operator delete(p, a); }
+void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
+void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
+
+namespace
+{
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d failed: %s\n", __LINE__, #expr); std::exit(1); } } while (false)
+
+using DSP = xtc::adaptive::BeatBacchXtcRenderer;
+using Bank = DSP::Bank;
+using Matrix = std::array<float, DSP::taps * 4>;
+constexpr int blocks = 12000, B = DSP::block, D = DSP::delay;
+constexpr int packedTaps = DSP::taps + DSP::maxAlignment;
+using Audio = float[blocks][2][B];
+Audio input, reference, actual;
+float packed[packedTaps][2][2];
+double elapsed[blocks];
+unsigned news[blocks];
+
+Bank diagonal(float gain, int left = 0, int right = 0)
+{
+    Matrix h {};
+    h[4 * D] = h[4 * D + 3] = gain;
+    return Bank::certify(h.data(), h.size(), left, right);
+}
+
+void checkCertification()
+{
+    Matrix h {};
+    CHECK(!Bank::certify(nullptr, h.size()));
+    CHECK(!Bank::certify(h.data(), h.size()));
+    CHECK(!diagonal(1, -1, 0) && !diagonal(1, 0, DSP::maxAlignment + 1));
+    CHECK(diagonal(1.96f) && !diagonal(1.98f));
+    h[4 * D] = 1;
+    CHECK(!Bank::certify(h.data(), h.size() - 1));
+    for (int j : {4 * D - 1, 4 * (D + DSP::activeTaps)})
+    {
+        h[j] = 1e-25f;
+        CHECK(!Bank::certify(h.data(), h.size()));
+        h[j] = 0;
+    }
+    h[4 * D + 1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!Bank::certify(h.data(), h.size()));
+    // Both row norms are below 1.97, but the matrix singular value is 2.
+    std::fill_n(h.data() + 4 * D, 4, 1.f);
+    CHECK(!Bank::certify(h.data(), h.size()));
+    h = {};
+    h[4 * D] = 1.1f;
+    h[4 * (D + 1)] = -1.1f; // DC is zero, Nyquist is unsafe.
+    CHECK(!Bank::certify(h.data(), h.size()));
+}
+
+void checkSwitch()
+{
+    const auto one = diagonal(1), half = diagonal(.5f), quarter = diagonal(.25f);
+    const auto shifted = diagonal(1, 0, DSP::maxAlignment);
+    DSP dsp;
+    constexpr int N = 4 * DSP::interval;
+    float l[N] {}, r[N] {};
+    watching = true;
+    CHECK(!dsp.setConfig(one));
+    CHECK(!dsp.prepare(44100, B) && !dsp.prepare(48000, 0));
+    CHECK(dsp.prepare(48000, N));
+    CHECK(!dsp.process(l, r, l, r));
+    CHECK(dsp.setConfig(shifted));
+    CHECK(!dsp.process(l, r, l, l) && !dsp.process(l, r, l, r, N + 1));
+    l[0] = r[0] = 1;
+    CHECK(dsp.process(l, r, l, r, N));
+    for (int j = 0; j < N; ++j)
+    {
+        CHECK(l[j] == float(j == D + DSP::maxAlignment));
+        CHECK(r[j] == float(j == D));
+    }
+    CHECK(dsp.setConfig(one));
+    dsp.reset();
+    std::fill_n(l, N, 1.f);
+    std::fill_n(r, N, -1.f);
+    CHECK(dsp.process(l, r, l, r, 37));
+    CHECK(dsp.setConfig(quarter) && dsp.setConfig(half) && !dsp.setConfig({}));
+    CHECK(dsp.process(l + 37, r + 37, l + 37, r + 37, N - 37));
+    for (int j = 0; j < N; ++j)
+    {
+        const double u = std::clamp(double(j - DSP::interval) / (DSP::interval - 1), 0., 1.);
+        const double expected = j < D ? 0 : .75 + .25 * std::cos(3.141592653589793 * u);
+        CHECK(std::abs(l[j] - expected) < 1e-6 && r[j] == -l[j]);
+    }
+    CHECK(dsp.setConfig(one) && dsp.process(l, r, l, r));
+    dsp.reset(); // During the fade, retain the destination and flush history.
+    std::fill_n(l, N, 1.f);
+    CHECK(dsp.process(l, r, l, r, N));
+    for (int j = 0; j < N; ++j) CHECK(l[j] == float(j >= D));
+    CHECK(!dsp.prepare(96000, N) && !dsp.process(l, r, l, r));
+    watching = false;
+}
+
+void checkConcurrent()
+{
+    const auto one = diagonal(1), half = diagonal(.5f);
+    DSP dsp;
+    CHECK(dsp.prepare(48000, B) && dsp.setConfig(one));
+    std::atomic<bool> running {true};
+    std::atomic<unsigned> published {0};
+    std::thread producer([&] {
+        watching = true;
+        while (running.load())
+        {
+            CHECK(dsp.setConfig(published.load() % 2 ? half : one));
+            ++published;
+        }
+        watching = false;
+    });
+    float x[B], l[B], r[B];
+    std::fill_n(x, B, 1.f);
+    while (!published.load()) std::this_thread::yield();
+    watching = true;
+    float previous = 0;
+    for (int b = 0; b < 1500; ++b)
+    {
+        CHECK(dsp.process(x, x, l, r));
+        for (int i = 0; i < B; ++i)
+        {
+            const int j = b * B + i;
+            CHECK(l[i] == r[i]);
+            if (j < D) CHECK(l[i] == 0);
+            else CHECK(l[i] >= .5f && l[i] <= 1.f);
+            if (j > D) CHECK(std::abs(l[i] - previous) < .0021f);
+            previous = l[i];
+        }
+    }
+    watching = false;
+    running = false;
+    producer.join();
+    CHECK(published.load() > 1);
+}
+
+void generate()
+{
+    std::mt19937 rng(2719);
+    std::uniform_real_distribution<float> uniform(-1, 1);
+    for (auto& pair : input)
+        for (auto& channel : pair)
+            for (float& x : channel) x = uniform(rng) * .32f;
+    for (int s = 0; s < 2; ++s)
+    {
+        const int start = D + (s ? 448 : 0);
+        for (int k = 0; k < DSP::activeTaps; ++k)
+            for (int i = 0; i < 2; ++i)
+                packed[start + k][s][i] = uniform(rng) * .003f;
+        packed[start][s][s] = 1;
+        for (int j = start; j < blocks * B; ++j)
+        {
+            double y = 0;
+            for (int k = 0; k < DSP::activeTaps && start + k <= j; ++k)
+            {
+                const int t = j - start - k;
+                for (int i = 0; i < 2; ++i)
+                    y += double(packed[start + k][s][i]) * input[t / B][i][t % B];
+            }
+            reference[j / B][s][j % B] = float(y);
+        }
+    }
+}
+
+Bank unpack(int left, int right)
+{
+    Matrix matrix {};
+    CHECK(left >= 0 && right >= 0 && std::abs(left - right) <= DSP::maxAlignment);
+    for (int s = 0; s < 2; ++s)
+    {
+        const int shift = (std::max)(left, right) - (s ? right : left);
+        for (int k = 0; k < packedTaps; ++k)
+            for (int i = 0; i < 2; ++i)
+            {
+                if (k < shift || k >= shift + DSP::taps) CHECK(packed[k][s][i] == 0);
+                else matrix[4 * (k - shift) + 2 * s + i] = packed[k][s][i];
+            }
+    }
+    return Bank::certify(matrix.data(), matrix.size(), left, right);
+}
+
+void checkImpulse(const Bank& bank)
+{
+    DSP dsp;
+    watching = true;
+    CHECK(dsp.prepare(48000, packedTaps) && dsp.setConfig(bank));
+    for (int i = 0; i < 2; ++i)
+    {
+        dsp.reset();
+        float x[2][packedTaps] {};
+        x[i][0] = 1;
+        CHECK(dsp.process(x[0], x[1], x[0], x[1], packedTaps));
+        for (int s = 0; s < 2; ++s)
+            for (int k = 0; k < packedTaps; ++k)
+            {
+                CHECK(x[s][k] == packed[k][s][i]);
+                if (k < (s ? bank.rightLatency() : bank.leftLatency())) CHECK(x[s][k] == 0);
+            }
+    }
+    watching = false;
+}
+
+void checkFragmented(const Bank& bank)
+{
+    DSP dsp;
+    watching = true;
+    CHECK(dsp.prepare(48000, 257) && dsp.setConfig(bank));
+    constexpr int n = 24 * B;
+    float l[n], r[n];
+    for (int j = 0; j < n; ++j)
+    {
+        l[j] = input[j / B][0][j % B];
+        r[j] = input[j / B][1][j % B];
+    }
+    for (int j = 0; j < n;)
+    {
+        const int chunk = (std::min)(n - j, 1 + (j * 17 + 11) % 257);
+        CHECK(dsp.process(l + j, r + j, l + j, r + j, chunk));
+        j += chunk;
+    }
+    for (int j = 0; j < n; ++j)
+    {
+        CHECK(l[j] == actual[j / B][0][j % B]);
+        CHECK(r[j] == actual[j / B][1][j % B]);
+    }
+    watching = false;
+}
+
+void benchmark(const Bank& bank, bool switching)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto dry = diagonal(1, bank.rightLatency(), bank.leftLatency());
+    DSP dsp;
+    watching = true;
+    CHECK(dsp.prepare(48000, B) && dsp.setConfig(bank));
+    dsp.reset();
+    for (int b = 0; b < blocks; ++b)
+    {
+        const auto count = allocations.load();
+        const auto begin = Clock::now();
+        if (switching && b && b % 3 == 0) CHECK(dsp.setConfig(b % 6 ? dry : bank));
+        CHECK(dsp.process(input[b][0], input[b][1], actual[b][0], actual[b][1]));
+        const auto end = Clock::now();
+        news[b] = allocations.load() - count;
+        elapsed[b] = std::chrono::duration<double, std::micro>(end - begin).count();
+    }
+    watching = false;
+    double sorted[blocks];
+    std::copy_n(elapsed, blocks, sorted);
+    std::sort(sorted, sorted + blocks);
+    std::printf("%s 48000 Hz x %d x %d: new=%u p99=%.3f p99.9=%.3f max=%.3f us\n",
+                switching ? "switch" : "fixed", B, blocks, allocations.load(),
+                sorted[11879], sorted[11987], sorted[blocks - 1]);
+    CHECK(!allocations.load() && sorted[blocks - 1] <= B * 1e6 / 48000);
+#if defined(NDEBUG) && ((defined(_MSC_VER) && defined(_M_X64)) || (defined(__AVX2__) && defined(__FMA__)))
+    CHECK(sorted[11987] <= 30.);
+#endif
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    CHECK(argc == 1 || argc == 7);
+    checkCertification();
+    checkSwitch();
+    checkConcurrent();
+    if (argc == 1) generate();
+    else
+    {
+        std::ifstream in(argv[1], std::ios::binary), ref(argv[2], std::ios::binary);
+        CHECK(in.read(reinterpret_cast<char*>(input), sizeof input));
+        CHECK(in.read(reinterpret_cast<char*>(packed), sizeof packed));
+        CHECK(ref.read(reinterpret_cast<char*>(reference), sizeof reference));
+        CHECK(in.peek() == EOF && ref.peek() == EOF);
+    }
+    const auto bank = argc == 1 ? unpack(448, 0) : unpack(std::stoi(argv[3]), std::stoi(argv[4]));
+    CHECK(bank && bank.driveBound() <= DSP::driveLimit);
+    checkImpulse(bank);
+    std::printf("onsets=%d,%d pre=0 drive_bound=%.8f\n",
+                bank.leftLatency(), bank.rightLatency(), bank.driveBound());
+    benchmark(bank, false);
+    checkFragmented(bank);
+    double signal = 0, noise = 0;
+    for (int b = 0; b < blocks; ++b)
+        for (int s = 0; s < 2; ++s)
+            for (int j = 0; j < B; ++j)
+            {
+                const double y = reference[b][s][j], e = actual[b][s][j] - y;
+                signal += y * y;
+                noise += e * e;
+            }
+    CHECK(signal > 0 && std::isfinite(signal) && std::isfinite(noise));
+    const double snr = noise == 0 ? std::numeric_limits<double>::infinity() : 10 * std::log10(signal / noise);
+    std::printf("%s SNR=%.3f dB\n", argc == 1 ? "synthetic double" : "R2", snr);
+    CHECK(snr >= 120);
+    if (argc == 7)
+    {
+        std::ofstream out(argv[5], std::ios::binary), log(argv[6]);
+        CHECK(out.write(reinterpret_cast<const char*>(actual), sizeof actual));
+        log << "p99_us,budget_us,new\n";
+        for (int b = 0; b < blocks; ++b) log << elapsed[b] << ",2666.666667," << news[b] << '\n';
+        CHECK(out.flush() && log.flush());
+    }
+    benchmark(bank, true);
+    return 0;
+}

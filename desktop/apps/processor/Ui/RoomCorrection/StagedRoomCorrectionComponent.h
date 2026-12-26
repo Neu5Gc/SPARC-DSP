@@ -67,6 +67,7 @@ public:
     ~StagedRoomCorrectionComponent() override;
     void activatePage();
     void visibilityChanged() override;
+    void parentHierarchyChanged() override { resized(); }
     void paint(juce::Graphics&) override;
     void resized() override;
     int getPreferredContentHeight(int width) const noexcept;

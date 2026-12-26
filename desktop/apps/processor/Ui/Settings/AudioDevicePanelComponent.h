@@ -29,7 +29,6 @@ public:
     };
 
     bool studioCompact=false;
-    studio::Button measurementLink{"양 귀 측정으로 이동 →"};
     AudioDevicePanelComponent (AppStateStore&, AudioEngine&, LayoutMode = LayoutMode::options);
     ~AudioDevicePanelComponent() override;
 

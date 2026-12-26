@@ -78,6 +78,8 @@ private:
     int resultsCardHeight (int totalWidth) const;
     std::function<void(const measurement_ui::MeasurementHandoffIdentity&)> correctionDesignRequested;
     std::function<bool()> correctionDesignBlocked;
+    friend class MeasurementComponent;
+    std::function<void()> onStudioResult;
     friend struct OmnidirectionalMeasurementTestAccess;
     friend struct RoomCorrectionPartialCaptureTestAccess;
     friend struct RcStageMeasurementTestAccess;

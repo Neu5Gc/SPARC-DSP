@@ -25,6 +25,9 @@ public:
     [[nodiscard]] int getPreferredHeight (int width) const noexcept;
     [[nodiscard]] int getPreferredContentHeight (int width) const noexcept { return getPreferredHeight (width); }
     void activatePage();
+    void setPreferredContentSizeChangedCallback(std::function<void()> callback){sizeChanged=std::move(callback);}
+    std::function<bool(bool,bool,std::function<void(juce::String,bool)>)> requestTracker;
+    std::function<void()> showPreferences;
     void refreshFromService();
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
@@ -69,6 +72,11 @@ private:
 
     juce::Label title { {}, "Head Tracking" };
     juce::Label description;
+    juce::ComboBox sourceChoice;
+    juce::TextButton connectButton, diagnostics;
+    std::function<void()> sizeChanged;
+    bool applying=false,sourceEdited=false;
+    void refreshLayout(){resized();if(sizeChanged)sizeChanged();repaint();}
     juce::Label inputTitle { {}, "INPUT" };
     juce::Label inputState;
     juce::Label sourceLabel;

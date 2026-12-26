@@ -282,11 +282,19 @@ public:
         addAndMakeVisible (outputHeading);addAndMakeVisible (trimHeading);
     }
     std::array<juce::Rectangle<int>, 3> cards;
+    int studioStep=0, setupHeight=346;
     juce::Label outputHeading, trimHeading;
     void paint (juce::Graphics& g) override
     {
         g.fillAll (ui::bodyColour());
         for (const auto& card : cards) ui::paintCard (g, card);
+        if(studioStep)
+        {
+            const int half=(getWidth()-16)/2;
+            studio::steps(g,{0,0,getWidth(),56},studioStep,{"준비","측정","결과"});
+            studio::card(g,{0,72,half,setupHeight},studio::tr("측정 마이크 입력"));
+            studio::card(g,{half+16,72,half,setupHeight},studio::tr("실시간 입력 레벨"));
+        }
     }
 };
 
@@ -331,7 +339,7 @@ private:
 
 LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     MeasurementAudioEngine& audio, std::function<spatial::SpatialLayout()> provider, bool headphoneMeasurement)
-    : engine (audio), currentLayoutProvider (std::move (provider)), headphones (headphoneMeasurement), page (std::make_unique<Page>())
+    : engine (audio), currentLayoutProvider (std::move (provider)), headphones (headphoneMeasurement), studioMic(audio), page (std::make_unique<Page>())
 {
     setComponentID ("measurement.layoutSweep");
     addAndMakeVisible (viewport);
@@ -463,6 +471,16 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
     leftInput.onChange = rightInput.onChange = [this] { pendingHeadphoneLeft = {}; updateControls(); };
     numberStyle (duration, 0.1, 10, 0.1, 5, " s");
     numberStyle (level, -60, -3, 0.5, -18, " dBFS");
+    if(!headphones&&engine.isProcessorIntegrated())
+    {
+        studioSettings.bind(duration,level);
+        for(auto* c:std::initializer_list<juce::Component*>{&studioMic,&studioSettings,&studioMeters,&reviewMapping})
+            page->addChildComponent(c);
+        studioMic.isBlocked=[this]{return busy||workflowHeld;};
+        studioMic.onHeightChanged=[this]{layoutContent();};
+        studioMic.onChanged=[this]{refreshMicrophoneChoices();updateControls();};
+        reviewMapping.onClick=[this]{viewport.setViewPosition(0,page->cards[0].getY());};
+    }
     duration.onValueChange = [this] { invalidateSequence(); };
     level.onValueChange = [this] { invalidateSequence(); };
     mode.addItem (juce::String::fromUTF8("BRIR · 양 귀 마이크 2개"), 1); mode.addItem (juce::String::fromUTF8("ORIR · 무지향 마이크 1개"), 2);
@@ -740,6 +758,7 @@ bool LayoutSweepMeasurementComponent::setMicrophoneFamily (bool binaural)
     const auto playback=atmosPlayer.snapshot().state;
     if (mode.getSelectedId()!=selected && (busy || playback==AtmosFilePlayer::State::playing
         || playback==AtmosFilePlayer::State::preparing || (engine.isMeasurementWorkflowBusy()&&!engine.isMeasurementWorkflowOwnedBy(this)))) return false;
+    if(!fixedMicrophoneFamily||mode.getSelectedId()!=selected)viewport.setViewPosition(0,0);
     fixedMicrophoneFamily=true;
     mode.setSelectedId(selected,juce::dontSendNotification);mode.setVisible(false);modeLabel.setVisible(false);
     title.setText(binaural?juce::String::fromUTF8("양이 측정 · 스피커별 응답"):juce::String::fromUTF8("무지향 측정 · 배치 스윕"),juce::dontSendNotification);
@@ -1509,6 +1528,12 @@ void LayoutSweepMeasurementComponent::updateControls()
             : mode.getSelectedId() == 3 ? juce::String::fromUTF8 ("측정 시작 · 오른쪽 이어피스") : juce::String::fromUTF8 ("측정 시작 · 헤드폰 좌·우"));
     }
     updateWorkflowSummary();
+    if(fixedMicrophoneFamily&&engine.isProcessorIntegrated())
+    {
+        studioMic.setEnabled(editable);studioMic.refresh();studioSettings.sync();
+        page->studioStep=busy?2:recovery&&resultInputCount==(twoMicrophones?2:1)?3:1;
+        page->repaint();
+    }
     if (headphones) layoutContent();
 }
 
@@ -1685,6 +1710,22 @@ void LayoutSweepMeasurementComponent::guideTick()
 
 void LayoutSweepMeasurementComponent::timerCallback()
 {
+    if(fixedMicrophoneFamily&&engine.isProcessorIntegrated()&&isShowing())
+    {
+        const std::array<int,2> inputs{leftInput.getSelectedId()-1,usesBinauralMicrophones()?rightInput.getSelectedId()-1:-1};
+        MeasurementAudioEngine::InputDiagnostics data;
+        if(engine.getInputDiagnostics(data))
+        {
+            if(!busy&&!engine.isMeasurementWorkflowBusy()&&data.selectedChannels!=inputs)
+                engine.setLiveMonitorInputChannels(inputs);
+            auto db=[&](int n){
+                return data.callbackCount!=lastInputBlock&&data.deviceRunning&&data.available[n]&&inputs[n]==data.selectedChannels[n]
+                    ?juce::Decibels::gainToDecibels(data.peakAbs[n],-160.f):-160.f;
+            };
+            studioMeters.update(db(0),db(1));lastInputBlock=data.callbackCount;
+        }
+        studioSettings.sync();
+    }
     if (guiding) { guideTick(); return; }
     if (guidedSweep && !poseFailed && (!isShowing() || !takePoseSample(true)))
     {
@@ -1719,16 +1760,22 @@ void LayoutSweepMeasurementComponent::layoutContent()
     const bool external=receiverTools.getToggleState();
     const bool hasGuide = bool(poseProvider) && mode.getSelectedId()==1;
     const bool expanded = hasGuide && guideEnabled.getToggleState();
-    const int captureHeight = (external?1080:500) + (expanded?202:hasGuide?44:0);
+    const int captureHeight = (external?1080:500)-(fixedMicrophoneFamily&&engine.isProcessorIntegrated()?230:0) + (expanded?202:hasGuide?44:0);
     const int resultHeight = juce::jmax (258, 128 + (int) std::ceil (ui::calculateTextHeight (
         resultStatus.getText(), (float) juce::jmax (100, contentWidth - 48), resultStatus.getFont(), ui::textColour())));
     const int workflowHeight = workflowHeader.preferredHeight (contentWidth);
-    const int top = 56 + workflowHeight + 12;
+    const bool compact=fixedMicrophoneFamily&&engine.isProcessorIntegrated();
+    const studio::SetupCards setupCards((width-16)/2,studioMic.contentHeight());
+    page->setupHeight=setupCards.height;
+    const int top = compact?setupCards.bottom()+16:56+workflowHeight+12;
     page->cards[0] = { x, top, cardWidth, mappingHeight };
     page->cards[1] = { twoColumns ? x + cardWidth + 16 : x, twoColumns ? top : top + mappingHeight + 16, cardWidth, captureHeight };
     page->cards[2] = { x, juce::jmax(page->cards[0].getBottom(),page->cards[1].getBottom()) + 16, contentWidth, resultHeight };
     const int bottom = juce::jmax (page->cards[0].getBottom(), page->cards[2].getBottom()) + 20;
     page->setSize (width, juce::jmax (viewport.getHeight(), bottom));
+    for(auto* c:std::initializer_list<juce::Component*>{&studioMic,&studioMeters,&studioSettings,&reviewMapping})
+        c->setVisible(compact);
+    title.setVisible(!compact);workflowHeader.setVisible(!compact);
     title.setBounds (x + 4, 16, contentWidth, 32);
     workflowHeader.setBounds (x, 56, contentWidth, workflowHeight);
     auto a = page->cards[0].reduced (20);
@@ -1747,10 +1794,22 @@ void LayoutSweepMeasurementComponent::layoutContent()
     auto b = page->cards[1].reduced (20);
     captureTitle.setBounds (b.removeFromTop (32)); b.removeFromTop (10);
     if(!fixedMicrophoneFamily){row = b.removeFromTop (36); modeLabel.setBounds (row.removeFromLeft (126)); mode.setBounds (row);}
-    b.removeFromTop (8); row = b.removeFromTop (62);
+    if(!compact)b.removeFromTop (8);
+    const int inputTop=124+studioMic.contentHeight()+16;
+    row = compact?juce::Rectangle<int>(20,inputTop,(width-16)/2-40,62):b.removeFromTop(62);
     auto left = row.removeFromLeft (mode.getSelectedId()==1?(row.getWidth()-16)/2:row.getWidth()); row.removeFromLeft (16);
     leftLabel.setBounds (left.removeFromTop (24)); leftInput.setBounds (left); rightLabel.setBounds (row.removeFromTop (24)); rightInput.setBounds (row);
-    b.removeFromTop (8); swapInputs.setBounds (b.removeFromTop (32));
+    if(compact)
+    {
+        const int half=(width-16)/2;
+        studioMic.setBounds(16,124,half-32,studioMic.contentHeight());
+        swapInputs.setBounds(20,inputTop+77,half-40,38);
+        reviewMapping.setBounds(20,inputTop+(usesBinauralMicrophones()?125:77),half-40,38);
+        studioMeters.mono=!usesBinauralMicrophones();
+        studioMeters.setBounds(half+36,118,half-40,90);
+        studioSettings.setBounds(half+36,setupCards.settingsY(),half-40,82);
+    }
+    else {b.removeFromTop (8); swapInputs.setBounds (b.removeFromTop (32));}
     if (hasGuide)
     {
         b.removeFromTop(8); row=b.removeFromTop(36);
@@ -1765,11 +1824,22 @@ void LayoutSweepMeasurementComponent::layoutContent()
             guideStatus.setBounds(b.removeFromTop(90));
         }
     }
-    b.removeFromTop (8); row = b.removeFromTop (62); left = row.removeFromLeft ((row.getWidth() - 16) / 2); row.removeFromLeft (16);
+    for(auto* c:std::initializer_list<juce::Component*>{&durationLabel,&levelLabel,&duration,&level})c->setVisible(!compact);
+    if(!compact)b.removeFromTop (8);
+    row=b.removeFromTop(compact?0:62); left = row.removeFromLeft ((row.getWidth() - 16) / 2); row.removeFromLeft (16);
     durationLabel.setBounds (left.removeFromTop (24)); duration.setBounds (left); levelLabel.setBounds (row.removeFromTop (24)); level.setBounds (row);
     b.removeFromTop (14);
+    if(compact)
+    {
+        const int half=(width-16)/2;
+        measureDirect.setBounds(half+36,setupCards.actionY(),half-146,38);stop.setBounds(width-116,setupCards.actionY(),96,38);
+        status.setBounds(setupCards.statusBounds(half+36,half-40));
+    }
+    else
+    {
     {const auto action=measurement_ui::MeasurementActionPairLayout::calculate(b.removeFromTop(measurement_ui::MeasurementActionPairLayout::preferredHeight(b.getWidth())));measureDirect.setBounds(action.primary);stop.setBounds(action.secondary);}
     b.removeFromTop(12);status.setBounds(b.removeFromTop(80));b.removeFromTop(10);
+    }
     receiverTools.setBounds(b.removeFromTop(30));b.removeFromTop(10);
     for(auto* control:std::initializer_list<juce::Component*>{&exportPackage,&loadPackage,&recordExternal,&importWav,
         &packageStatus,&atmosNote,&choosePlayer,&chooseMedia,&refreshHdmi,&atmosDevice,&atmosTrackLabel,&atmosTrack,

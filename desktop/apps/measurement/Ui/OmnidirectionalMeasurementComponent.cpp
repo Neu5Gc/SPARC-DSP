@@ -2802,7 +2802,10 @@ void OmnidirectionalMeasurementComponent::handleBatchAnalysisFinished (
     rebuildCapturedChannelChoices (lastRoutingOutput);
     resetCaptureSequenceState();
     if (installedAnyResult)
+    {
         previewPlot->requestAutoViewForNextDataChange();
+        if(onStudioResult)onStudioResult();
+    }
     updatePreview();
 }
 

@@ -25,6 +25,8 @@ class SpatialRendererComponent final : public juce::Component, public ui::Inline
 public:
     void setupStudioControls();
     bool reviewRoomAngle(int view);
+    // The offscreen route tests exercise the selection without installing a graph.
+    void keepReviewSelectionAsDraft() noexcept { applyDue=0; }
     explicit SpatialRendererComponent(SpatialConfiguration&);
     ~SpatialRendererComponent() override;
     std::function<void(const SpatialConfiguration&)> onApplyPreset;
@@ -99,7 +101,7 @@ public:
     bool hasPendingControlEdits() const noexcept;
     bool flushPendingControlEdits(juce::String& error);
     void requestBypass();
-    bool attachResponses(const ImpulseBatchResult&,juce::String& error);
+    bool attachResponses(const ImpulseBatchResult&,juce::String& error,bool draftOnly=false);
     bool isLoading() const { return pending != nullptr; }
     const RendererPackage& loadedPackage() const { return package; }
     juce::String getStatusText() const { return status.getText(); }

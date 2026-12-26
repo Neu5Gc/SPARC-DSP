@@ -27,6 +27,8 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void activatePage();
+    bool requestTracker(bool webcam,bool enable,std::function<void(juce::String,bool)> completion);
+    std::function<void(juce::String,bool)> trackerCompletion;
 
 private:
     friend struct HeadTrackingPreferencesTestAccess;

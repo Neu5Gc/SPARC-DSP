@@ -126,6 +126,7 @@ function(xtc_apply_common_definitions target_name)
 endfunction()
 
 add_subdirectory(src/core)
+add_subdirectory(src/core/AdaptiveXtc)
 add_subdirectory(apps/processor/Audio/VirtualAvr)
 add_subdirectory(apps/processor)
 
@@ -145,7 +146,10 @@ if(BUILD_TESTING)
     set_tests_properties(desktop_native_mimo PROPERTIES TIMEOUT 240)
     add_test(NAME desktop_xtc COMMAND desktop_receiver_test --xtc)
     set(rd_tests RobustPoseTrackerTest DualPathUpmixerTest Fine32DynamicRendererTest
-                 AnchorXtcRendererTest UnifiedRdPipelineTest)
+                 AnchorXtcRendererTest UnifiedRdPipelineTest
+                 NearfieldDistanceProcessorTest BeatBacchXtcRendererTest
+                 DynamicVirtualRoomProcessorTest BayesianHrtfSelectorTest
+                 AutoRoomCalibratorTest ReverberantXtcRendererTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

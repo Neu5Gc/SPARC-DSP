@@ -113,13 +113,13 @@ public:
             && std::isfinite (value.referenceSample->cameraPose->imageCentreY);
         if (hasImageReference)
             nextReference = { value.referenceSample->cameraPose->imageCentreX, value.referenceSample->cameraPose->imageCentreY };
-        const auto nextMessage = ! webcam ? juce::String (juce::String::fromUTF8("OpenTrack은 자세만 제공하며 얼굴 특징점은 제공하지 않습니다."))
-            : ! nextFresh ? stateText (value.state) + juce::String::fromUTF8("; 얼굴 특징점을 숨깁니다.")
+        const auto nextMessage = ! webcam ? juce::String::fromUTF8("웹캠을 연결하면 얼굴 특징점이 표시됩니다.")
+            : ! nextFresh ? stateText (value.state) + juce::String::fromUTF8(" · 얼굴 특징점 대기 중")
             : ! value.source.webcamFrame ? juce::String (juce::String::fromUTF8("최신 자세를 받았지만 얼굴 특징점 영상은 없습니다."))
             : juce::String::fromUTF8("얼굴 ") + juce::String (value.source.webcamFrame->faceId)
-                + " | " + juce::String (value.source.webcamFrame->cameraWidth, 0) + " x "
+                + juce::String::fromUTF8(" · ") + juce::String (value.source.webcamFrame->cameraWidth, 0) + " x "
                 + juce::String (value.source.webcamFrame->cameraHeight, 0)
-                + juce::String::fromUTF8(" | 얼굴 특징점 66개. 카메라 영상이 아닌 투영도입니다.");
+                + juce::String::fromUTF8(" · 얼굴 특징점 66개");
         const auto nextSourceIdentity = head_tracking::headTrackingSourceIdentity (value)
             + ";pid=" + (value.source.processId ? juce::String (*value.source.processId) : juce::String ("none"));
         if (nextSourceIdentity == sourceIdentity && nextSequence == sequence && message == nextMessage
@@ -154,7 +154,7 @@ public:
         ui::paintCard (g, getLocalBounds(), 16.0f);
         g.setColour (ui::textColour());
         g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-        xtc::ui::drawText (g, mirror ? juce::String::fromUTF8("얼굴 특징점 | 거울 보기") : juce::String::fromUTF8("얼굴 특징점 | 카메라 보기"), getLocalBounds().reduced (16).removeFromTop (24), juce::Justification::centredLeft);
+        xtc::ui::drawText (g, mirror ? juce::String::fromUTF8("얼굴 특징점 · 거울 보기") : juce::String::fromUTF8("얼굴 특징점 · 카메라 보기"), getLocalBounds().reduced (16).removeFromTop (24), juce::Justification::centredLeft);
         auto canvas = getLocalBounds().reduced (16).withTrimmedTop (34).withTrimmedBottom (72);
         ui::paintRoundedPanel (g, canvas, ui::controlBackgroundColour(), ui::textColour().withAlpha (0.12f), 10.0f);
         {
@@ -277,11 +277,11 @@ public:
         const auto next = displayAngles (value.relativePose ? *value.relativePose
                          : value.source.latestPose ? value.source.latestPose->pose : head_tracking::Pose6D {}, mirrorView);
         const auto nextUsable = fresh && head_tracking::isFinite (next);
-        const auto nextCaption = ! nextUsable ? stateText (value.state) + juce::String::fromUTF8("; 방향을 숨깁니다")
+        const auto nextCaption = ! nextUsable ? juce::String::fromUTF8("트래커를 연결하면 방향이 표시됩니다")
             : value.relativePose ? juce::String (juce::String::fromUTF8("청취 기준에 대한 상대 방향"))
                                  : juce::String (juce::String::fromUTF8("추적기 절대 자세 · 기준 미설정"));
         basisLabel.setText ((mirrorView ? juce::String (juce::String::fromUTF8("거울 보기")) : juce::String (juce::String::fromUTF8("카메라 보기")))
-            + juce::String::fromUTF8(" | 좌우 / 상하 회전 / 기울기\n머리 너비 ") + juce::String (nextEarSpacing, 1) + juce::String::fromUTF8(" cm | 개략도"), juce::dontSendNotification);
+            + juce::String::fromUTF8(" · 좌우 / 상하 회전 / 기울기\n머리 너비 ") + juce::String (nextEarSpacing, 1) + juce::String::fromUTF8(" cm · 개략도"), juce::dontSendNotification);
         if (usable != nextUsable || next.yawDegrees != pose.yawDegrees || next.pitchDegrees != pose.pitchDegrees
             || next.rollDegrees != pose.rollDegrees || caption != nextCaption || nextEarSpacing != earSpacing)
         {
@@ -451,7 +451,7 @@ public:
         reading.setComponentID ("head-tracking-monitor-position-reading");
         detail.setComponentID ("head-tracking-monitor-position-detail");
         scaleLabel.setComponentID ("head-tracking-monitor-position-scale");
-        scaleLabel.setText (juce::String::fromUTF8("고정 범위: -20~+20 cm | 눈금 10 cm"), juce::dontSendNotification);
+        scaleLabel.setText (juce::String::fromUTF8("고정 범위: -20~+20 cm · 눈금 10 cm"), juce::dontSendNotification);
         for (auto* label : { &reading, &detail, &scaleLabel })
         {
             styleLabel (*label, 16.0f); addAndMakeVisible (*label);
@@ -467,10 +467,9 @@ public:
         const auto nextText = next.available
             ? "X " + juce::String (next.xCm, 1) + "   Y " + juce::String (next.yCm, 1)
                 + "   Z " + juce::String (next.zCm, 1) + " cm"
-            : juce::String ("X --   Y --   Z -- cm");
+            : juce::String::fromUTF8 ("위치 정보 없음");
         reading.setText (nextText, juce::dontSendNotification);
-        detail.setText (trackingDisplayText (next.detail) + juce::String::fromUTF8("\n머리 모양은 귀 검출 결과가 아닌 개략도입니다. 너비 ")
-            + juce::String (nextEarSpacing, 1) + " cm.", juce::dontSendNotification);
+        detail.setText (trackingDisplayText (next.detail) + juce::String::fromUTF8("\n머리 모양은 귀 검출 결과가 아닌 개략도입니다."), juce::dontSendNotification);
         if (next.available != value.available || next.estimated != value.estimated
             || next.xCm != value.xCm || next.yCm != value.yCm || next.zCm != value.zCm
             || mirror != settings.mirrorTrackingView || earSpacing != nextEarSpacing)
@@ -493,7 +492,7 @@ public:
     {
         ui::paintCard (g, getLocalBounds(), 16.0f);
         g.setColour (ui::textColour()); g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-        xtc::ui::drawText (g, juce::String::fromUTF8("머리 위치 | XYZ"), getLocalBounds().reduced (16).removeFromTop (24), juce::Justification::centredLeft);
+        xtc::ui::drawText (g, juce::String::fromUTF8("머리 위치 · XYZ"), getLocalBounds().reduced (16).removeFromTop (24), juce::Justification::centredLeft);
         ui::paintRoundedPanel (g, canvas, ui::controlBackgroundColour(), ui::textColour().withAlpha (0.12f), 10.0f);
         juce::Graphics::ScopedSaveState savedState (g);
         g.reduceClipRegion (canvas.reduced (2));
@@ -502,8 +501,8 @@ public:
         g.setColour (ui::textColour().withAlpha (0.8f)); g.setFont (juce::FontOptions (14.0f));
         for (const auto& tick : tickLabels) xtc::ui::drawText (g, tick.text, tick.bounds, juce::Justification::centred);
         g.setFont (juce::FontOptions (16.0f));
-        xtc::ui::drawText (g, mirror ? juce::String::fromUTF8("정면 XY | 거울") : juce::String::fromUTF8("정면 XY | 카메라"), frontPanel.withHeight (20), juce::Justification::centred);
-        xtc::ui::drawText (g, juce::String::fromUTF8("측면 ZY | +Z는 카메라 방향"), sidePanel.withHeight (20), juce::Justification::centred);
+        xtc::ui::drawText (g, mirror ? juce::String::fromUTF8("정면 XY · 거울") : juce::String::fromUTF8("정면 XY | 카메라"), frontPanel.withHeight (20), juce::Justification::centred);
+        xtc::ui::drawText (g, juce::String::fromUTF8("측면 ZY · +Z는 카메라 방향"), sidePanel.withHeight (20), juce::Justification::centred);
         if (value.available)
         {
             const std::array<juce::Rectangle<int>, 2> plots { frontPlot, sidePlot };
@@ -516,11 +515,6 @@ public:
                 g.fillPath (bodies[i].centre);
             }
         }
-        else
-        {
-            g.setColour (juce::Colour (warningColour));
-            xtc::ui::drawFittedText (g, juce::String::fromUTF8("위치 정보 없음"), canvas.reduced (4), juce::Justification::centred, 2);
-        }
     }
 private:
     struct TickLabel { juce::String text; juce::Rectangle<int> bounds; };
@@ -528,14 +522,9 @@ private:
     {
         grid.clear(); axes.clear(); tickLabels.clear();
         auto area = canvas.reduced (8);
-        if (getWidth() >= 500)
-        {
-            frontPanel = area.removeFromLeft ((area.getWidth() - 12) / 2); area.removeFromLeft (12); sidePanel = area;
-        }
-        else
-        {
-            frontPanel = area.removeFromTop ((area.getHeight() - 12) / 2); area.removeFromTop (12); sidePanel = area;
-        }
+        frontPanel = area.removeFromLeft ((area.getWidth() - 12) / 2);
+        area.removeFromLeft (12);
+        sidePanel = area;
         const auto preparePlot = [&] (juce::Rectangle<int> panel, bool front)
         {
             auto room = panel.withTrimmedTop (42).withTrimmedLeft (26).withTrimmedRight (12).withTrimmedBottom (28);
@@ -552,6 +541,7 @@ private:
                 axes.startNewSubPath (x, (float) plot.getBottom()); axes.lineTo (x, (float) plot.getBottom() + 3.0f);
                 axes.startNewSubPath ((float) plot.getX() - 3.0f, y); axes.lineTo ((float) plot.getX(), y);
                 const auto horizontal = step * 10 * (front && ! mirror ? -1 : 1);
+                if (size < 105 && std::abs (step) == 1) continue;
                 tickLabels.push_back ({ juce::String (horizontal), { juce::roundToInt (x) - 15, plot.getBottom() + 3, 30, 14 } });
                 tickLabels.push_back ({ juce::String (step * 10), { plot.getX() - 27, juce::roundToInt (y) - 7, 24, 14 } });
             }
@@ -753,6 +743,44 @@ HeadTrackingMonitorComponent::HeadTrackingMonitorComponent (
     }
     ui::styleDangerButton (clearButton);
     addAndMakeVisible (*landmarks); addAndMakeVisible (*orientation); addAndMakeVisible (*position); addAndMakeVisible (*cells);
+    addAndMakeVisible(sourceChoice);
+    sourceChoice.setComponentID("tracking.source");
+    sourceChoice.addItem("OpenTrack",1);sourceChoice.addItem(juce::String::fromUTF8("웹캠"),2);
+    sourceChoice.setTitle(juce::String::fromUTF8("머리 추적 소스"));
+    sourceChoice.setScrollWheelEnabled(false);
+    sourceChoice.setSelectedId(service.config().inputSource==head_tracking::HeadTrackingInputSource::managedWebcam?2:1,juce::dontSendNotification);
+    sourceChoice.onChange=[this]{sourceEdited=true;refreshFromService();refreshLayout();};
+    addAndMakeVisible(connectButton);ui::stylePrimaryButton(connectButton);
+    connectButton.setComponentID("tracking.connect");
+    connectButton.setButtonText(juce::String::fromUTF8("트래커 연결"));
+    connectButton.onClick=[this]{
+        if(!requestTracker||applying||restartBusy)return;
+        const auto current=service.config();
+        const bool webcam=sourceChoice.getSelectedId()==2;
+        const bool enable=!current.enabled||webcam!=(current.inputSource==head_tracking::HeadTrackingInputSource::managedWebcam);
+        applying=true;
+        const juce::Component::SafePointer<HeadTrackingMonitorComponent> safe(this);
+        if(!requestTracker(webcam,enable,[safe](juce::String status,bool error){
+            if(!safe)return;
+            safe->applying=false;safe->sourceEdited=false;
+            safe->setActionMessage(status,error);safe->refreshFromService();
+        }))
+        {
+            applying=false;sourceEdited=false;
+            if(showPreferences)showPreferences();
+        }
+    };
+    addAndMakeVisible(diagnostics);
+    diagnostics.setComponentID("tracking.diagnostics");
+    diagnostics.setClickingTogglesState(true);
+    diagnostics.setButtonText(juce::String::fromUTF8("상세 진단  +"));
+    diagnostics.onClick=[this]{
+        diagnostics.setButtonText(juce::String::fromUTF8(diagnostics.getToggleState()?"상세 진단  −":"상세 진단  +"));
+        refreshLayout();
+    };
+    inputTitle.setVisible(false);
+    styleLabel(inputState,15.f,true);
+    inputState.setJustificationType(juce::Justification::centred);
     restartButton.setTooltip (juce::String::fromUTF8("백그라운드에서 선택한 입력을 다시 시작합니다. 이후 청취 기준을 다시 설정하세요."));
     restartButton.onClick = [this] { restartInput(); };
     recenterButton.onClick = [this]
@@ -792,77 +820,73 @@ HeadTrackingMonitorComponent::~HeadTrackingMonitorComponent()
 
 int HeadTrackingMonitorComponent::getPreferredHeight (int width) const noexcept
 {
-    return width >= 680 ? 1810 : 2688;
+    const bool wide=width>=680;
+    const int monitors=(wide?434:1080)+(sourceChoice.getSelectedId()==2?(wide?434:540):0);
+    return 140+monitors+228+54+(diagnostics.getToggleState()?476:0);
 }
 
 void HeadTrackingMonitorComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (ui::bodyColour());
-    for (const auto& card : { inputCard, alignmentCard, processingCard }) ui::paintCard (g, card, 16.0f);
+    g.fillAll(ui::bodyColour());
+    for(const auto& card:{inputCard,alignmentCard,processingCard})if(!card.isEmpty())ui::paintCard(g,card,12.f);
+    g.setColour(ui::selectionColour());g.fillRoundedRectangle(inputState.getBounds().toFloat(),16.f);
 }
 
 void HeadTrackingMonitorComponent::resized()
 {
-    auto area = getLocalBounds().reduced (20);
-    title.setBounds (area.removeFromTop (30));
-    inputCard = area.removeFromTop (144); area.removeFromTop (14);
-    auto input = inputCard.reduced (16);
-    auto row = input.removeFromTop (24);
-    inputTitle.setBounds (row.removeFromLeft (58));
-    restartButton.setBounds (row.removeFromRight (130));
-    inputState.setBounds (row); input.removeFromTop (4);
-    row = input.removeFromTop (24);
-    sourceLabel.setBounds (row.removeFromLeft (row.getWidth() / 2)); lifecycleLabel.setBounds (row);
-    row = input.removeFromTop (24);
-    rateLabel.setBounds (row.removeFromLeft (row.getWidth() / 2)); qualityLabel.setBounds (row);
-    inputMessage.setBounds (input);
-    landmarks->setProjectionWidth (area.getWidth());
-    const auto setupHeight = getWidth() >= 1000 ? 302 : 270;
-    if (getWidth() >= 680)
+    auto area=getLocalBounds().reduced(4,6);
+    title.setFont(juce::FontOptions(26.f,juce::Font::bold));
+    title.setBounds(area.removeFromTop(42).translated(-5,0));
+    inputCard=area.removeFromTop(70);
+    auto row=inputCard.reduced(16);
+    inputState.setBounds(row.removeFromLeft(std::min(108,row.getWidth()/4)).reduced(0,2));
+    row.removeFromLeft(12);
+    recenterButton.setBounds(row.removeFromRight(114));row.removeFromRight(8);
+    connectButton.setBounds(row.removeFromRight(132));row.removeFromRight(12);
+    sourceChoice.setBounds(row.removeFromLeft(std::min(240,row.getWidth())));
+    area.removeFromTop(14);
+    const bool webcam=sourceChoice.getSelectedId()==2;
+    const bool wide=getWidth()>=680;
+    landmarks->setVisible(webcam);landmarks->setProjectionWidth(area.getWidth());
+    if(webcam)
     {
-        auto firstRow = area.removeFromTop (592);
-        landmarks->setBounds (firstRow.removeFromLeft ((firstRow.getWidth() - 14) / 2));
-        firstRow.removeFromLeft (14); orientation->setBounds (firstRow);
-        area.removeFromTop (14);
-        auto secondRow = area.removeFromTop (592);
-        position->setBounds (secondRow.removeFromLeft ((secondRow.getWidth() - 14) / 2));
-        secondRow.removeFromLeft (14); alignmentCard = secondRow.removeFromTop (setupHeight);
+        landmarks->setBounds(area.removeFromTop(wide?420:526));area.removeFromTop(14);
+    }
+    auto pair=area.removeFromTop(wide?420:526);
+    if(wide)
+    {
+        orientation->setBounds(pair.removeFromLeft((pair.getWidth()-14)/2));pair.removeFromLeft(14);
+        position->setBounds(pair);
     }
     else
     {
-        landmarks->setBounds (area.removeFromTop (592)); area.removeFromTop (14);
-        orientation->setBounds (area.removeFromTop (592)); area.removeFromTop (14);
-        position->setBounds (area.removeFromTop (592)); area.removeFromTop (14);
-        alignmentCard = area.removeFromTop (setupHeight);
+        orientation->setBounds(pair);area.removeFromTop(14);position->setBounds(area.removeFromTop(526));
     }
-    area.removeFromTop (14);
-    processingCard = area.removeFromTop (286);
-    auto alignment = alignmentCard.reduced (16);
-    if (alignment.getWidth() < 400)
-    {
-        alignmentTitle.setBounds (alignment.removeFromTop (20));
-        alignmentInstructions.setBounds (alignment.removeFromTop (32));
-        referenceLabel.setBounds (alignment.removeFromTop (48)); alignment.removeFromTop (4);
-        row = alignment.removeFromTop (28);
-        recenterButton.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2)); row.removeFromLeft (8);
-        restoreButton.setBounds (row); restoreButton.setButtonText (juce::String::fromUTF8("기준 복원"));
-        alignment.removeFromTop (4); clearButton.setBounds (alignment.removeFromTop (24));
-        alignment.removeFromTop (4); geometryButton.setBounds (alignment.removeFromTop (28));
-        alignment.removeFromTop (4); actionMessage.setBounds (alignment);
-    }
-    else
-    {
-        alignmentTitle.setBounds (alignment.removeFromTop (24));
-        alignmentInstructions.setBounds (alignment.removeFromTop (40));
-        referenceLabel.setBounds (alignment.removeFromTop (48)); alignment.removeFromTop (5);
-        row = alignment.removeFromTop (32);
-        const auto buttonWidth = (row.getWidth() - 16) / 3;
-        recenterButton.setBounds (row.removeFromLeft (buttonWidth)); row.removeFromLeft (8);
-        restoreButton.setBounds (row.removeFromLeft (buttonWidth)); row.removeFromLeft (8); clearButton.setBounds (row);
-        restoreButton.setButtonText (juce::String::fromUTF8("이전 기준 복원"));
-        alignment.removeFromTop (8); geometryButton.setBounds (alignment.removeFromTop (30)); alignment.removeFromTop (8);
-        actionMessage.setBounds (alignment);
-    }
+    area.removeFromTop(14);
+    alignmentCard=area.removeFromTop(214);area.removeFromTop(14);
+    auto alignment=alignmentCard.reduced(16);
+    alignmentTitle.setBounds(alignment.removeFromTop(24));
+    alignmentInstructions.setBounds(alignment.removeFromTop(32));
+    referenceLabel.setBounds(alignment.removeFromTop(38));
+    row=alignment.removeFromTop(38);
+    restoreButton.setBounds(row.removeFromLeft(144));row.removeFromLeft(8);
+    clearButton.setBounds(row.removeFromLeft(114));row.removeFromLeft(8);
+    geometryButton.setBounds(row.removeFromLeft(std::min(206,row.getWidth())));
+    alignment.removeFromTop(4);actionMessage.setBounds(alignment);
+    diagnostics.setBounds(area.removeFromTop(38));
+    const bool expanded=diagnostics.getToggleState();
+    for(auto* label:{&sourceLabel,&lifecycleLabel,&rateLabel,&qualityLabel,&inputMessage,&processingTitle,&modeLabel,&filterLabel,&processingDetail,&headroomDetail,&coordinateLabel})
+        label->setVisible(expanded);
+    cells->setVisible(expanded);restartButton.setVisible(expanded);
+    processingCard={};
+    if(!expanded)return;
+    area.removeFromTop(10);
+    auto input=area.removeFromTop(156).reduced(12,2);
+    restartButton.setBounds(input.removeFromRight(146).removeFromTop(38));
+    sourceLabel.setBounds(input.removeFromTop(24));lifecycleLabel.setBounds(input.removeFromTop(24));
+    rateLabel.setBounds(input.removeFromTop(24));qualityLabel.setBounds(input.removeFromTop(24));
+    inputMessage.setBounds(input);
+    processingCard=area.removeFromTop(290);
     auto processing = processingCard.reduced (16);
     processingTitle.setBounds (processing.removeFromTop (24)); modeLabel.setBounds (processing.removeFromTop (25));
     filterLabel.setBounds (processing.removeFromTop (24)); processingDetail.setBounds (processing.removeFromTop (40));
@@ -931,7 +955,15 @@ void HeadTrackingMonitorComponent::applySnapshot (
     const auto fresh = freshPose (snapshot);
     const auto webcam = snapshot.config.inputSource == head_tracking::HeadTrackingInputSource::managedWebcam;
     updateReceivedRate (snapshot, nowSeconds);
-    inputState.setText (restartBusy ? juce::String::fromUTF8("입력 다시 시작 중…") : stateText (snapshot.state), juce::dontSendNotification);
+    if(!sourceEdited&&sourceChoice.getSelectedId()!=(webcam?2:1))
+    {sourceChoice.setSelectedId(webcam?2:1,juce::dontSendNotification);refreshLayout();}
+    const bool sameSource=(sourceChoice.getSelectedId()==2)==webcam;
+    if(sameSource)sourceEdited=false;
+    sourceChoice.setEnabled(!applying&&!restartBusy);
+    connectButton.setEnabled(!applying&&!restartBusy);
+    connectButton.setButtonText(juce::String::fromUTF8(applying?"연결 변경 중":snapshot.config.enabled&&sameSource?"연결 해제":"트래커 연결"));
+    inputState.setText(applying||restartBusy?juce::String::fromUTF8("변경 중"):!sameSource?juce::String::fromUTF8("연결 대기"):
+        !snapshot.config.enabled?juce::String::fromUTF8("꺼짐"):stateText(snapshot.state),juce::dontSendNotification);
     inputState.setColour (juce::Label::textColourId, fresh ? ui::accentColour()
         : snapshot.state == head_tracking::HeadTrackingRuntimeState::error ? juce::Colour (errorColour)
         : snapshot.state == head_tracking::HeadTrackingRuntimeState::stale ? juce::Colour (warningColour) : ui::textColour());
@@ -958,11 +990,9 @@ void HeadTrackingMonitorComponent::applySnapshot (
     landmarks->setSnapshot (snapshot, processing.listenerSettings.mirrorTrackingView);
     orientation->setSnapshot (snapshot, processing.listenerSettings.mirrorTrackingView, processing.listenerSettings.earSpacingCm);
     position->setSnapshot (snapshot, processing.listenerSettings); cells->setState (processing);
-    referenceLabel.setText ((snapshot.hasReferencePose ? juce::String::fromUTF8("기준 설정됨 | 기준 세대 ") + juce::String (snapshot.referenceGeneration)
-                            : juce::String (juce::String::fromUTF8("기준 미설정 | 중앙 맞추기 필요")))
-                            + (processing.alignmentDetail.isNotEmpty() ? "\n" + trackingDisplayText (processing.alignmentDetail) : juce::String()), juce::dontSendNotification);
+    referenceLabel.setText(juce::String::fromUTF8(snapshot.hasReferencePose?"청취 기준이 설정되었습니다.":"트래커를 연결하고 중앙을 맞춰 주세요."),juce::dontSendNotification);
     referenceLabel.setTooltip (trackingDisplayText (processing.alignmentDetail));
-    restartButton.setEnabled (! restartBusy && snapshot.config.enabled);
+    restartButton.setEnabled (! applying && ! restartBusy && snapshot.config.enabled);
     recenterButton.setEnabled (! restartBusy && fresh && snapshot.source.latestPose && snapshot.source.latestPose->lateralCoordinate.has_value());
     restoreButton.setEnabled (! restartBusy && fresh && snapshot.canRestoreReference);
     clearButton.setEnabled (! restartBusy && snapshot.hasReferencePose);

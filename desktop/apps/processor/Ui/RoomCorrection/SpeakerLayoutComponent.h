@@ -154,14 +154,14 @@ public:
         auto field=[&](juce::Label& label,juce::ComboBox& box,int n)
         {
             auto col=fields.removeFromLeft(fields.getWidth()/n).reduced(6,0);
-            label.setBounds(col.removeFromTop(26));box.setBounds(col.removeFromTop(36));
+            label.setBounds(col.removeFromTop(26));box.setBounds(col.removeFromTop(38));
         };
         field(speakerCountLabel,speakerCountBox,3);field(subCountLabel,subCountBox,2);field(trCountLabel,trCountBox,1);
         const int columns=assignmentColumns(w);
         const bool geometryOpen=live&&geometrySettings.getToggleState();
         assignmentBounds={0,144,w,live?64+52*(((int)rows.size()+columns-1)/columns):std::max(212,getHeight()-206)};
         audioDevices.setVisible(!live);audioDevices.setButtonText(juce::String::fromUTF8("장치 선택"));
-        audioDevices.setBounds(assignmentBounds.withSizeKeepingCentre(132,36).translated(0,38));
+        audioDevices.setBounds(assignmentBounds.withSizeKeepingCentre(132,38).translated(0,38));
         const int cell=(w-24)/columns;
         for(int i=0;i<(int)rows.size();++i)
         {
@@ -170,7 +170,7 @@ public:
             r.label.setVisible(live);r.geometry.setVisible(geometryOpen);r.assignment.setVisible(live);
             r.label.setBounds(area.removeFromLeft(74));if(geometryOpen)r.geometry.setBounds(area.removeFromRight(72).reduced(3,0));r.assignment.setBounds(area);
         }
-        auto foot=juce::Rectangle<int>(0,assignmentBounds.getBottom()+14,w,36);
+        auto foot=juce::Rectangle<int>(0,assignmentBounds.getBottom()+14,w,38);
         applyButton.setBounds(foot.removeFromRight(130));
         foot.removeFromRight(10);reloadButton.setBounds(foot.removeFromRight(120));requiredLabel.setBounds(foot);
         importGeometry.setVisible(geometryOpen);editLayout3d.setVisible(geometryOpen);statusLabel.setVisible(live);

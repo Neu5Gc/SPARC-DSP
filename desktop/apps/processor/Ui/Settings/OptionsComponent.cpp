@@ -91,7 +91,7 @@ void OptionsComponent::resized()
         else playbackOutputPreferences->setBounds({});
     }
     displayCard=area.removeFromTop(66);
-    auto row=displayCard.reduced(18,16);
+    auto row=displayCard.reduced(18,14);
     lightTheme.setBounds(row.removeFromRight(94));row.removeFromRight(4);darkTheme.setBounds(row.removeFromRight(94));
     area.removeFromTop(16);
     advanced.setBounds(area.removeFromTop(44));
@@ -148,6 +148,12 @@ void revealPreferenceControl (juce::Component& control)
 }
 }
 
+void OptionsComponent::showTrackerPreferences()
+{
+    advanced.setToggleState(true,juce::sendNotificationSync);
+    headTrackingPreferences.activatePage();
+    revealPreferenceControl(headTrackingPreferences);
+}
 void OptionsComponent::focusInputSettings()
 {
     if (auto* control = audioDevicePanel.findChildWithID ("preferences-input-source"))

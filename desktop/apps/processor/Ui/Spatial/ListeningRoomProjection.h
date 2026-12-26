@@ -12,7 +12,7 @@ class ListeningRoomProjection
 {
 public:
     struct Position { double x, y, z; };
-    static constexpr double initialYaw = .15, initialPitch = .61548;
+    static constexpr double initialYaw = .56, initialPitch = .81;
     double yaw = initialYaw, pitch = initialPitch, extent = 1., halfRoomHeight = .76;
     double zoom=1.;
     void reset() { yaw=initialYaw; pitch=initialPitch; zoom=1.; }
@@ -24,9 +24,9 @@ public:
     {
         // Fixed-distance orthographic camera. The diagonal is independent of the
         // orientation and encloses every vertex, including elevated channels.
-        const double w=2.48*extent,d=2.84*extent,h=2.*halfRoomHeight*extent;
+        const double w=2.20*extent,d=2.24*extent,h=2.*halfRoomHeight*extent;
         const double radius=.5*std::sqrt(w*w+d*d+h*h);
-        return .49*std::min(bounds.getWidth(),bounds.getHeight())*extent/radius*zoom;
+        return .496*std::min(bounds.getWidth(),bounds.getHeight())*extent/radius*zoom;
     }
     juce::Rectangle<float> bounds;
 
@@ -46,7 +46,7 @@ public:
     }
     void draw(juce::Graphics& g) const
     {
-        const double width = 1.24*extent, depth = 1.42*extent;
+        const double width = 1.10*extent, depth = 1.12*extent;
         const double floor = -halfRoomHeight*extent, ceiling = halfRoomHeight*extent;
         const auto line = [&](Position a, Position b)
         { g.drawLine(juce::Line<float>(project(a), project(b)), 1.f); };
@@ -72,11 +72,11 @@ public:
         }
         g.setColour(ink.withAlpha(.58f));
         line({-width,floor,depth},{width,floor,depth});
-        for(double x:{-.6*extent,.6*extent})line({x,0,depth},{x,.63*extent,depth});
-        for(double y:{0.,.63*extent})line({-.6*extent,y,depth},{.6*extent,y,depth});
+        for(double x:{-.6*extent,.6*extent})line({x,0,depth},{x,.55*extent,depth});
+        for(double y:{0.,.55*extent})line({-.6*extent,y,depth},{.6*extent,y,depth});
         g.setColour(ui::mutedTextColour());
         const auto wall = project({0,ceiling,depth});
-        g.drawText(juce::String::fromUTF8("정면 0°"), juce::Rectangle<float>(wall.x-34,std::max(bounds.getY(),wall.y-19),68,18),
+        g.drawText(juce::String::fromUTF8("정면 0°"), juce::Rectangle<float>(wall.x-34,std::max(bounds.getY(),wall.y-28),68,18),
                    juce::Justification::centred);
     }
 
@@ -84,33 +84,67 @@ public:
     {
         const auto centre=project({0,0,0});
         const auto anchor=project({0,-halfRoomHeight*extent,0});
-        const float r=juce::jlimit(9.f,23.f,float(.147*sceneScale()));
-        const auto ink=ui::studioDark?ui::textColour():ui::accentColour();
-        g.setColour(ink.withAlpha(.32f));
-        g.drawLine({centre,anchor},1.f);
-        for(float width:{2.1f,3.1f})
-        {
-            const float height=std::max(3.f,width*r*float(std::abs(std::sin(pitch))));
-            g.drawEllipse(juce::Rectangle<float>(width*r,height).withCentre(anchor),1.f);
-        }
-        // A circular head remains legible edge-on. The ear axis and the
-        // chevron rotate with the projected listener, including side views.
-        auto forward=project({0,0,extent})-centre;
-        const float length=forward.getDistanceFromOrigin();
-        forward=length>.01f?forward/length:juce::Point<float>(0,-1);
-        const juce::Point<float> side{-forward.y,forward.x};
-        g.setColour(ui::cardColour());g.fillEllipse(juce::Rectangle<float>(2*r,2*r).withCentre(centre));
-        g.setColour(ink);g.drawEllipse(juce::Rectangle<float>(2*r,2*r).withCentre(centre),1.8f);
-        for(float offset:{-1.f,1.f})
-            g.fillEllipse(juce::Rectangle<float>(5,5).withCentre(centre+side*(offset*r)));
-        const auto tip=centre+forward*(r+10);
-        const auto base=centre+forward*(r+4);
-        juce::Path chevron;
-        chevron.startNewSubPath(base-side*5.f);chevron.lineTo(tip);chevron.lineTo(base+side*5.f);
-        g.setColour(ui::signalColour());
-        g.strokePath(chevron,juce::PathStrokeType(2.f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
-    }
+        const float r=juce::jlimit(13.f,32.f,float(.213*sceneScale()));
+        const float shadow=std::max(3.f,1.45f*r*float(std::abs(std::sin(pitch))));
+        g.setColour(ui::accentColour().withAlpha(.16f));
+        g.fillEllipse(juce::Rectangle<float>(2.3f*r,shadow).withCentre(anchor));
+        g.setColour(ui::metaColour().withAlpha(.42f));g.drawLine({centre,anchor},1.f);
 
+        // Intersect orthographic camera rays with the head, neck, pinnae and
+        // nose. A shared depth test hides the far ear even at steep pitches.
+        const double cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+        const Position eye{sy*cp,sp,-cy*cp};
+        struct Part {Position centre,radius;juce::Colour tint;};
+        const auto shell=ui::studioColour(0xff456885,0xff9bbcd1);
+        const auto ear=ui::studioColour(0xff274867,0xff507892);
+        const Part parts[]={
+            {{0,-1.05,-.14},{.48,.62,.46},ear},
+            {{0,.06,0},{.83,1.12,.98},shell},
+            {{0,-.36,.34},{.70,.72,.67},shell},
+            {{0,-.12,1.0},{.18,.28,.30},ui::signalColour()},
+            {{-.84,-.07,.02},{.21,.42,.25},ear},{{.84,-.07,.02},{.21,.42,.25},ear},
+            {{-.97,-.05,.03},{.105,.27,.15},shell},{{.97,-.05,.03},{.105,.27,.15},shell}};
+        const int side=2*int(std::ceil(1.85*r));
+        juce::Image image(juce::Image::ARGB,side*2,side*2,true);
+        juce::Image::BitmapData pixels(image,juce::Image::BitmapData::writeOnly);
+        for(int y=0;y<side*2;++y)for(int x=0;x<side*2;++x)
+        {
+            const double u=(x+.5-side)/(2*r),v=(side-y-.5)/(2*r);
+            const Position origin{u*cy-v*sy*sp,v*cp,u*sy+v*cy*sp};
+            double nearest=-3.;
+            for(const auto& part:parts)
+            {
+                const auto a=part.radius;
+                const double dx=origin.x-part.centre.x,dy=origin.y-part.centre.y,dz=origin.z-part.centre.z;
+                const double ix=1/(a.x*a.x),iy=1/(a.y*a.y),iz=1/(a.z*a.z);
+                const double A=eye.x*eye.x*ix+eye.y*eye.y*iy+eye.z*eye.z*iz;
+                const double B=dx*eye.x*ix+dy*eye.y*iy+dz*eye.z*iz;
+                const double C=dx*dx*ix+dy*dy*iy+dz*dz*iz-1.;
+                const double disc=B*B-A*C;
+                if(disc<0)continue;
+                const double t=(std::sqrt(disc)-B)/A;
+                if(t<=nearest)continue;
+                nearest=t;
+                const double nx=(dx+eye.x*t)*ix,ny=(dy+eye.y*t)*iy,nz=(dz+eye.z*t)*iz;
+                const double light=(-.46*(nx*cy+nz*sy)+.72*(ny*cp+(nz*cy-nx*sy)*sp)
+                    +.52*(nx*eye.x+ny*eye.y+nz*eye.z))/std::sqrt(nx*nx+ny*ny+nz*nz);
+                const auto colour=light<0?part.tint.darker(float(-light)*1.6f)
+                    :part.tint.interpolatedWith(juce::Colours::white,float(light*light)*.72f);
+                pixels.setPixelColour(x,y,colour);
+            }
+        }
+        g.setOpacity(1.f);
+        g.drawImage(image,juce::Rectangle<float>(float(side),float(side)).withCentre(centre));
+        auto forward=project({0,0,extent})-centre;
+        if(forward.getDistanceFromOrigin()>1.f)
+        {
+            forward/=forward.getDistanceFromOrigin();
+            const juce::Point<float> right{-forward.y,forward.x};
+            const auto base=centre+forward*(r*1.32f);
+            juce::Path marker;marker.addTriangle(base-right*5,base+forward*8,base+right*5);
+            g.setColour(ui::signalColour());g.fillPath(marker);
+        }
+    }
     void drawDrop(juce::Graphics& g,Position centre,bool selected) const
     {
         const auto foot=project({centre.x,-halfRoomHeight*extent,centre.z});
@@ -121,38 +155,56 @@ public:
     }
     void drawSpeaker(juce::Graphics& g,Position centre,double azimuth,double elevation,bool selected) const
     {
-        // Local +z points from the cabinet to the listener, including elevation.
-        const double a=juce::degreesToRadians(azimuth), e=juce::degreesToRadians(elevation);
-        const Position right{std::cos(a),0,std::sin(a)},up{std::sin(a)*std::sin(e),std::cos(e),-std::cos(a)*std::sin(e)};
-        const Position front=fromPose(azimuth,elevation,-1.);
-        const double unit=extent*.126;
-        const auto local=[&](double x,double y,double z)
-        {return project({centre.x+unit*(right.x*x+up.x*y+front.x*z),
-                         centre.y+unit*(up.y*y+front.y*z),centre.z+unit*(right.z*x+up.z*y+front.z*z)});};
-        const auto cabinet=selected?ui::signalColour():ui::accentColour();
-        const auto edge=cabinet.interpolatedWith(juce::Colours::white,.50f);
-        const auto face=[&](juce::Point<float> a1,juce::Point<float> b,juce::Point<float> c,juce::Point<float> d,float light)
-        {
-            juce::Path path;
-            path.startNewSubPath(a1);path.lineTo(b);path.lineTo(c);path.lineTo(d);path.closeSubPath();
-            g.setColour(cabinet.interpolatedWith(juce::Colours::white,light));g.fillPath(path);
-            g.setColour(edge);g.strokePath(path,juce::PathStrokeType(.8f));
+        // A shallow chamfered acoustic panel. Its front faces the listening point.
+        const auto normal=fromPose(azimuth,elevation,-1.);
+        const auto right=fromPose(azimuth-90.,0.,1.);
+        const auto up=fromPose(azimuth,elevation+90.,1.);
+        const auto unit=juce::jlimit(7.,16.,.103*sceneScale())*extent/sceneScale();
+        auto vertex=[&](double x,double y,double z){
+            return project({centre.x+unit*(right.x*x+up.x*y+normal.x*z),
+                            centre.y+unit*(right.y*x+up.y*y+normal.y*z),
+                            centre.z+unit*(right.z*x+up.z*y+normal.z*z)});
         };
-        const double x=depthOf(right)>0?.8:-.8,y=depthOf(up)>0?1.35:-1.35,z=depthOf(front)>0?.85:-.85;
-        face(local(x,-y,-z),local(x,y,-z),local(x,y,z),local(x,-y,z),.18f);
-        face(local(-x,y,-z),local(x,y,-z),local(x,y,z),local(-x,y,z),.35f);
-        face(local(-x,-y,z),local(x,-y,z),local(x,y,z),local(-x,y,z),0.f);
-        if(z<0)return;
-        juce::Path baffle;
-        for(int i=0;i<=32;++i)
+        const auto ink=selected?juce::Colour(0xff0e7490):ui::studioColour(0xff415876,0xff86a8c6);
+        const bool front=depthOf(normal)>0;
+        const double z=front?.46:-.46;
+        const double xs[]={-.54,.54,.82,.82,.54,-.54,-.82,-.82};
+        const double ys[]={1.,1.,.72,-.72,-1.,-1.,-.72,.72};
+        juce::Path face;
+        for(int i=0;i<8;++i)
         {
-            const double angle=i*juce::MathConstants<double>::pi/16;
-            const auto point=local(.55*std::cos(angle),-.42+.55*std::sin(angle),z);
-            if(i==0)baffle.startNewSubPath(point);else baffle.lineTo(point);
+            const int j=(i+1)%8;
+            auto a=vertex(xs[i],ys[i],z),b=vertex(xs[j],ys[j],z);
+            if(i==0)face.startNewSubPath(a);
+            face.lineTo(b);
+            const double light=(xs[i]+xs[j])*depthOf(right)+(ys[i]+ys[j])*depthOf(up);
+            if(light<=0)continue;
+            juce::Path edge;edge.startNewSubPath(a);edge.lineTo(b);
+            edge.lineTo(vertex(xs[j],ys[j],-z));edge.lineTo(vertex(xs[i],ys[i],-z));edge.closeSubPath();
+            g.setColour(ys[i]+ys[j]>.4?ink.brighter(.56f):ink.darker(.46f));g.fillPath(edge);
+            g.strokePath(edge,juce::PathStrokeType(.65f));
         }
-        baffle.startNewSubPath(local(-.31,.72,z));baffle.lineTo(local(.31,.72,z));
-        g.setColour(juce::Colours::white.withAlpha(.83f));
-        g.strokePath(baffle,juce::PathStrokeType(1.25f));
+        face.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(ink.brighter(.32f),vertex(-.6,1,z),ink.darker(.18f),vertex(.5,-1,z),false));
+        g.fillPath(face);
+        g.setColour(juce::Colours::white.withAlpha(.46f));g.strokePath(face,juce::PathStrokeType(.8f));
+        if(front)
+        {
+            g.setColour(juce::Colours::white.withAlpha(.85f));
+            for(double y:{-.32,0.,.32})g.drawLine({vertex(-.48,y,z),vertex(.48,y,z)},1.35f);
+        }
+        if(depthOf(normal)>-.2)
+        {
+            juce::Path aim;
+            aim.addTriangle(vertex(-.28,0,.56),vertex(.28,0,.56),vertex(0,0,1.15));
+            g.setColour(ink);g.fillPath(aim);
+        }
+        if(selected)
+        {
+            const auto c=project(centre);
+            const auto size=float(unit*sceneScale()/extent)*2.9f;
+            g.setColour(ui::signalColour());g.drawRoundedRectangle(juce::Rectangle<float>(size,size).withCentre(c),6.f,1.7f);
+        }
     }
 };
 }

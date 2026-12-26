@@ -50,8 +50,40 @@ struct StudioTheme final : public SparcLookAndFeel
     static void card(juce::Graphics& g,juce::Rectangle<int> bounds,const juce::String& label)
     {
         paintCard(g,bounds);
-        g.setColour(textColour());g.setFont(font(15.5f,"SemiBold"));
+        g.setColour(textColour());g.setFont(font(17.f,"SemiBold"));
         g.drawFittedText(label,bounds.reduced(18,10).removeFromTop(26),juce::Justification::centredLeft,1);
+    }
+    juce::Button* createDocumentWindowButton(int type) override
+    {
+        struct CaptionButton final : juce::Button
+        {
+            int kind;
+            explicit CaptionButton(int id):juce::Button(id==juce::DocumentWindow::closeButton?"close":
+                id==juce::DocumentWindow::minimiseButton?"minimise":"maximise"),kind(id){}
+            void paintButton(juce::Graphics& g,bool hover,bool down) override
+            {
+                if(hover||down)g.fillAll(juce::Colours::white.withAlpha(down?.24f:.13f));
+                g.setColour(juce::Colours::white.withAlpha(isEnabled()?.92f:.55f));
+                const int x=getWidth()/2-5,y=getHeight()/2-5;
+                if(kind==juce::DocumentWindow::minimiseButton)g.fillRect(x,y+5,10,1);
+                else if(kind==juce::DocumentWindow::closeButton)
+                {
+                    g.drawLine(float(x),float(y),float(x+10),float(y+10),1.15f);
+                    g.drawLine(float(x+10),float(y),float(x),float(y+10),1.15f);
+                }
+                else g.drawRect(x,y,10,10);
+            }
+        };
+        return new CaptionButton(type);
+    }
+    void drawComboBox(juce::Graphics& g,int w,int h,bool pressed,int x,int y,int bw,int bh,juce::ComboBox& box) override
+    {
+        if(box.getTextWhenNothingSelected()!=juce::String::fromUTF8("장치를 선택하세요")||box.getSelectedId()!=0)
+            return SparcLookAndFeel::drawComboBox(g,w,h,pressed,x,y,bw,bh,box);
+        paintRoundedPanel(g,box.getLocalBounds().toFloat().reduced(1),rail(),box.hasKeyboardFocus(true)?focus():line(),controlRadius);
+        juce::Path chevron;const float cx=w-17.f,cy=h*.5f;
+        chevron.startNewSubPath(cx-4,cy-2);chevron.lineTo(cx,cy+2);chevron.lineTo(cx+4,cy-2);
+        g.setColour(secondary());g.strokePath(chevron,juce::PathStrokeType(1.5f));
     }
     void drawToggleButton(juce::Graphics& g,juce::ToggleButton& b,bool over,bool down) override
     {
@@ -72,18 +104,32 @@ struct StudioTheme final : public SparcLookAndFeel
     void drawButtonBackground(juce::Graphics& g,juce::Button& b,const juce::Colour&,bool over,bool down) override
     {
         auto box=b.getLocalBounds().toFloat().reduced(.5f);
-        const bool flat=b.getComponentID().startsWith("listening.")||b.getComponentID().startsWith("project.toolbar.");
+        const bool flat=bool(b.getProperties()["segment"])||b.getComponentID().startsWith("listening.")||b.getComponentID().startsWith("project.toolbar.");
+        if(!b.isEnabled() && buttonRole(b)==ButtonRole::primary)
+        {
+            g.setColour(ink().withAlpha(studioDark?.12f:.08f));
+            g.fillRoundedRectangle(box,controlRadius);
+            return;
+        }
         if(flat&&!active(b)&&!over&&!down&&!b.hasKeyboardFocus(true))return;
         const auto fill=active(b)?(over||down?hoverColour():accentColour()):over||down?choice():rail();
-        g.setColour(fill.withAlpha(b.isEnabled()?1.f:.5f));g.fillRoundedRectangle(box,6.f);
+        g.setColour(fill.withAlpha(b.isEnabled()?1.f:.5f));g.fillRoundedRectangle(box,controlRadius);
         g.setColour(b.hasKeyboardFocus(true)?focus():active(b)?fill:over?strongBorderColour():line());
-        g.drawRoundedRectangle(box,6.f,1.f);
+        g.drawRoundedRectangle(box,controlRadius,1.f);
     }
     void drawButtonText(juce::Graphics& g,juce::TextButton& b,bool,bool) override
     {
-        g.setFont(font(13.5f,active(b)?"SemiBold":"Medium"));
-        g.setColour((active(b)?juce::Colours::white:buttonRole(b)==ButtonRole::danger?dangerColour():ink()).withAlpha(b.isEnabled()?1.f:.6f));
+        const bool tab=b.getComponentID().startsWith("workbench.");
+        g.setFont(font(tab?14.f:bodyFontSize,active(b)?"SemiBold":"Medium"));
+        const auto textInk=active(b)?juce::Colours::white:buttonRole(b)==ButtonRole::danger?dangerColour():ink();
+        g.setColour(!b.isEnabled()&&buttonRole(b)==ButtonRole::primary?metaColour():textInk.withAlpha(b.isEnabled()?1.f:.6f));
         auto bounds=b.getLocalBounds().reduced(3,0);
+        if(b.getComponentID()=="workbench.connection")
+        {
+            g.setColour(bool(b.getProperties()["connected"])?okColour():metaColour());
+            g.fillEllipse(12.f,b.getHeight()*.5f-4.f,8.f,8.f);
+            g.setColour(ink());bounds.removeFromLeft(14);
+        }
         if(b.getComponentID()=="workbench.mute")
         {
             const auto centre=b.getLocalBounds().toFloat().getCentre();

@@ -685,7 +685,10 @@ void MimoDesigner::paint(juce::Graphics& g){g.fillAll(ui::bodyColour());}
 void MimoDesigner::resized()
 {
     const bool compact=!embedded&&getHeight()<480;
-    auto a=getLocalBounds().reduced(compact?8:18);
+    const bool inWorkbench=ui::usesCanonicalNavigation(*this);
+    auto a=getLocalBounds().reduced(inWorkbench?0:compact?8:18);
+    heading.setBorderSize(juce::BorderSize<int>(0,inWorkbench?0:5,0,5));
+    heading.setFont(juce::FontOptions(inWorkbench?17.f:24.f,juce::Font::bold));
     reference.setButtonText(compact?((bool)reference.getProperties()["mimo.automaticSourceReference"]?juce::String::fromUTF8("디지털 소스 기준 · 자동")
         :(bool)reference.getProperties()["mimo.staleDigitalReference"]?juce::String::fromUTF8("디지털 기준 재캡처 필요"):juce::String::fromUTF8("시간·레벨 기준 확인"))
         :reference.getProperties()["mimo.fullCaption"].toString());
