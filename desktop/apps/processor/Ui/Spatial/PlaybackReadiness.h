@@ -1,6 +1,6 @@
 #pragma once
 #include "Audio/Engine/AudioEngine.h"
-#include "Routing/PlaybackOutputState.h"
+#include "Routing/OutputPortOrder.h"
 
 namespace xtc
 {
@@ -18,32 +18,51 @@ inline PlaybackMeasurementOwner playbackMeasurementOwner(const MeasurementAudioE
     return PlaybackMeasurementOwner::unknown;
 }
 
+// The headphone outputs counted over the connected channels. A stored row is no channel
+// number: after a channel is switched on or off it stands for another one until the next apply.
+struct PlaybackEars
+{
+    int left=-1,right=-1;
+    bool assigned=false,connected=false;
+    PlaybackEars()=default;
+    PlaybackEars(const OutputPortOrder& order,const PlaybackOutputBank& bank,int availableOutputs)
+        :left(order.find(bank.headphoneLeft)),right(order.find(bank.headphoneRight)),
+         assigned(left>=0&&right>=0&&left!=right),connected(assigned&&left<availableOutputs&&right<availableOutputs) {}
+};
+
 // Refine only an output-setup hold. Device/fault/Project owners keep priority.
 // These are cached authored connections, not a device scan or an approval gate.
+// Without the connected channel list the stored rows are taken as channel numbers.
 inline PlaybackRecoveryAction playbackOutputRecoveryAction(PlaybackRecoveryAction current,
-    const PlaybackOutputState& state,int availableOutputs,bool rendererRetryAvailable=false)
+    const PlaybackOutputState& state,int availableOutputs,bool rendererRetryAvailable=false,const juce::String& topology={})
 {
     if(current!=PlaybackRecoveryAction::outputReview)return current;
     if(availableOutputs<=0)return PlaybackRecoveryAction::audioDevices;
-    const auto& bank=state.active();
+    const auto& bank=state.active();const auto order=orderOutputs(state,topology);
     const bool headphones=state.selected==PlaybackOutputType::headphones;
-    if(headphones&&(bank.headphoneLeft<0||bank.headphoneRight<0
-        ||bank.headphoneLeft>=availableOutputs||bank.headphoneRight>=availableOutputs
-        ||bank.headphoneLeft==bank.headphoneRight))return PlaybackRecoveryAction::headphoneConnections;
+    const PlaybackEars ears(order,bank,availableOutputs);
+    if(headphones&&!ears.connected)return PlaybackRecoveryAction::headphoneConnections;
     bool speakers=false;
-    for(size_t i=0;i<state.layout.outputChannels.size();++i)
+    for(int output=0;output<(int)order.source.size();++output)
     {
-        const auto role=state.layout.outputChannels[i].role;
+        const int row=order.source[(size_t)output];if(row<0)continue;
+        const auto role=state.layout.outputChannels[(size_t)row].role;
         speakers|=role==OutputRole::speaker;
-        const bool includedAux=(role==OutputRole::lfe&&bank.includeSubs)||(role==OutputRole::tr&&bank.includeTr);
-        if(headphones&&includedAux&&((int)i==bank.headphoneLeft||(int)i==bank.headphoneRight))
+        const bool includedAux=(role==OutputRole::lfe||role==OutputRole::tr)&&playbackOptionalIncluded(state,row,role);
+        if(headphones&&includedAux&&(output==ears.left||output==ears.right))
             return PlaybackRecoveryAction::headphoneConnections;
-        if((int)i>=availableOutputs&&(includedAux||(!headphones&&role==OutputRole::speaker)))
+        if(output>=availableOutputs&&(includedAux||(!headphones&&role==OutputRole::speaker)))
             return PlaybackRecoveryAction::audioDevices;
     }
     if(!headphones&&!speakers)return PlaybackRecoveryAction::outputAssignments;
+    if(topology.isNotEmpty()&&bank.topology!=topology)return current; // The connection has to be confirmed first.
     if(rendererRetryAvailable&&bank.configured&&bank.correctionReviewed)return PlaybackRecoveryAction::renderer;
     return current; // Review, topology, correction and unknown holds remain explicit.
+}
+// Every output that the selected type uses is a connected channel, and the ears share none.
+inline bool playbackOutputsConnected(const PlaybackOutputState& state,int availableOutputs,const juce::String& topology)
+{
+    return playbackOutputRecoveryAction(PlaybackRecoveryAction::outputReview,state,availableOutputs,false,topology)==PlaybackRecoveryAction::outputReview;
 }
 
 inline juce::String playbackRecoveryCaption(PlaybackRecoveryAction action)

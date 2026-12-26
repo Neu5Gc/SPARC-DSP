@@ -159,7 +159,7 @@ bool exportInstalledHeadphoneFilters(const SpatialGraphDesign& design,std::array
         root->setProperty("formatVersion",3);
         root->setProperty("sceneGraph",design.sceneGraph);
         root->setProperty("sourceMimoSha256",design.configuration.sourceMimoSha256);
-        root->setProperty("sourceMimoIncluded",design.configuration.correctionMode==4);
+        root->setProperty("sourceMimoIncluded",design.configuration.correctionMode==3||design.configuration.correctionMode==4);
         root->setProperty("listenerPose",neutralPose?"neutral reference: rotation 0,0,0 degrees; translation 0,0,0 metres; live pose excluded":"static installed generation; dynamic tracked export rejected");root->setProperty("sampleRate",48000);
         root->setProperty("rotationDegrees",juce::Array<juce::var>{0,0,0});
         root->setProperty("translationMetres",juce::Array<juce::var>{0,0,0});

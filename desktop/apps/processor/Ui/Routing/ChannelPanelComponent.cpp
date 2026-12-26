@@ -2,8 +2,10 @@
 #include "PlaybackOutputController.h"
 
 #include "RoutingComponent.h"
-#include "Routing/InputConvolutionOperations.h"
+#include "Routing/LinkGroupOperations.h"
 #include "UiTheme.h"
+
+#include <cmath>
 
 namespace xtc
 {
@@ -141,20 +143,8 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
     ui::styleSecondaryButton (linkButton);
     ui::styleSecondaryButton (peqButton);
 
-    gainSlider.onValueChange = [this]
-    {
-        auto& config = owner.getMutableChannelConfig (layer, channelIndex);
-        config.gainDb = gainSlider.getValue();
-        owner.applyLinkedChannelCopies (layer, channelIndex);
-        owner.syncEngineToState();
-    };
-    delaySlider.onValueChange = [this]
-    {
-        auto& config = owner.getMutableChannelConfig (layer, channelIndex);
-        config.delayMs = delaySlider.getValue();
-        owner.applyLinkedChannelCopies (layer, channelIndex);
-        owner.syncEngineToState();
-    };
+    gainSlider.onValueChange = [this] { owner.editOutputLive (channelIndex, false, gainSlider.getValue()); };
+    delaySlider.onValueChange = [this] { owner.editOutputLive (channelIndex, true, delaySlider.getValue()); };
 
     loadConvolutionButton.onClick = [this]
     {
@@ -162,9 +152,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
     };
     clearConvolutionButton.onClick = [this]
     {
-            clearConvolutionAssignment (owner.routingState, ChannelLayer::hardwareOutput, channelIndex);
-        owner.applyLinkedChannelCopies (layer, channelIndex);
-        owner.syncEngineToState();
+        owner.clearHardwareOutputConvolution (channelIndex);
         refreshFromState();
     };
 
@@ -189,7 +177,14 @@ void ChannelPanelComponent::refreshProcessingStatus()
 
 void ChannelPanelComponent::refreshFromState()
 {
-    const auto& config = owner.getChannelConfig (layer, channelIndex);
+    const auto state = owner.editedRoutingState();
+    if (! juce::isPositiveAndBelow (channelIndex, (int) state.outputChannels.size()))
+        return;
+    const auto& config = state.outputChannels[(size_t) channelIndex].dsp;
+    // The EQ editor and imported corrections reach lower than the usual strip range.
+    const auto lowest = config.gainDb < -24.0 ? std::floor (config.gainDb) : -24.0;
+    if (! gainSlider.isMouseButtonDown() && ! juce::approximatelyEqual (gainSlider.getMinimum(), lowest))
+        gainSlider.setRange (lowest, 24.0, 0.1);
     gainSlider.setValue (config.gainDb, juce::dontSendNotification);
     delaySlider.setValue (config.delayMs, juce::dontSendNotification);
 
@@ -197,7 +192,7 @@ void ChannelPanelComponent::refreshFromState()
     convolutionStatusLabel.setText (convolutionStatus, juce::dontSendNotification);
     convolutionStatusLabel.setTooltip (owner.buildConvolutionStatusTooltip (layer, channelIndex));
 
-    const auto* convolutionConfig = &owner.routingState.outputChannels[(size_t) channelIndex].convolution;
+    const auto* convolutionConfig = &state.outputChannels[(size_t) channelIndex].convolution;
     clearConvolutionButton.setEnabled (convolutionConfig->mode == InputConvolutionMode::customFile
                                        || convolutionConfig->mode == InputConvolutionMode::matrixFile);
     loadConvolutionButton.setTooltip (layer == ChannelLayer::inputSource
@@ -214,11 +209,11 @@ void ChannelPanelComponent::refreshFromState()
         setName(identity.target+juce::String::fromUTF8 (" · ")+identity.hardware+juce::String::fromUTF8(" 개별 필터"));
         refreshProcessingStatus();
     }
-    const auto groupIndex = owner.findLinkGroupIndex (layer, channelIndex);
-    const auto isHost = owner.isLinkGroupHost (groupIndex, channelIndex);
-    const auto isSlave = owner.isLinkGroupSlave (groupIndex, channelIndex);
+    const auto groupIndex = xtc::findLinkGroupIndex (state.linkGroups, layer, channelIndex);
+    const auto isHost = xtc::isLinkGroupHost (state.linkGroups, groupIndex, channelIndex);
+    const auto isSlave = xtc::isLinkGroupSlave (state.linkGroups, groupIndex, channelIndex);
     linkButton.setButtonText (isHost ? juce::String::fromUTF8("연결 해제") : juce::String::fromUTF8("연결"));
-    linkBackground = groupIndex >= 0 ? colourForGroup (owner.routingState.linkGroups[(size_t) groupIndex].colourId) : panelBaseColour;
+    linkBackground = groupIndex >= 0 ? colourForGroup (state.linkGroups[(size_t) groupIndex].colourId) : panelBaseColour;
     hostOutline = isHost;
 
     const bool matrixOwned=owner.isHardwareOutputMatrixOwned(channelIndex);

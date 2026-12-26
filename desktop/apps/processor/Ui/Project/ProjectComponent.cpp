@@ -68,8 +68,8 @@ juce::String ProjectComponent::getSummary() const
     const auto name=presentedFile==juce::File{}?juce::String(juce::String::fromUTF8("제목 없는 프로젝트")):presentedFile.getFileNameWithoutExtension();
     return name+" | "+(presentedDirty?juce::String::fromUTF8("수정됨"):presentedFile==juce::File{}?juce::String::fromUTF8("제목 없음"):juce::String::fromUTF8("저장됨"));
 }
-void ProjectComponent::setCancellationAvailable(bool available)
-{canCancel=available;cancelButton.setVisible(available&&!toolbarManaged);cancelButton.setEnabled(available&&!confirmationPending);resized();if(onPresentationChanged)onPresentationChanged();}
+void ProjectComponent::setCancellationAvailable(bool available,bool saving)
+{canCancel=available;cancelButton.setButtonText(saving?juce::String::fromUTF8("저장 취소"):juce::String::fromUTF8("열기 취소"));cancelButton.setVisible(available&&!toolbarManaged);cancelButton.setEnabled(available&&!confirmationPending);resized();if(onPresentationChanged)onPresentationChanged();}
 void ProjectComponent::setToolbarManaged(bool value)
 {
     toolbarManaged=value;
@@ -162,6 +162,7 @@ void ProjectToolbarComponent::refresh()
     summary.setColour(juce::Label::textColourId,ui::textColour());
     for(auto* button:{&open,&save,&saveAs,&details})button->setEnabled(project->actionsAvailable());
     const bool showCancel=project->cancellationAvailable();
+    cancel.setButtonText(project->cancellationCaption());
     if(cancel.isVisible()!=showCancel){cancel.setVisible(showCancel);resized();}
 }
 bool ProjectToolbarComponent::handleShortcutKeyPress(const juce::KeyPress& key)

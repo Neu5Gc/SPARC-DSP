@@ -1,5 +1,7 @@
 #include "LayoutSweepSequence.h"
 #include "CommonClockSampler.h"
+#include "Brir/BrirData.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
@@ -85,6 +87,7 @@ void writeMono (const juce::File& file, int samples,
 std::vector<std::vector<float>> readWav (const juce::File& file, int maximum, const LayoutSweepCancel& cancel)
 {
     cancellation (cancel);
+    need (hasCompleteMeasurementPayload (file), juce::String::fromUTF8 ("녹음 WAV가 불완전합니다. 원본을 다시 복사하세요."));
     juce::AudioFormatManager formats; formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     need (reader && reader->sampleRate == rate && reader->numChannels >= 1 && reader->numChannels <= 2
@@ -172,7 +175,8 @@ std::vector<float> inverse (const std::vector<float>& capture, const std::vector
     int order = 0; size_t n = 1;
     while (n < capture.size() + reference.size() - 1) { n <<= 1; ++order; }
     need (order <= 21, "Deconvolution exceeds the bounded FFT workspace.");
-    juce::dsp::FFT fft (order);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> input (n), observed (n), spectrum (n);
     for (size_t i = 0; i < capture.size(); ++i) input[i] = capture[i];
     fft.perform (input.data(), observed.data(), false);
@@ -222,7 +226,8 @@ std::vector<MarkerCandidate> markerCandidates (const std::vector<float>& recordi
     int order = 0; size_t n = 1;
     while (n < (size_t) count + marker.size() - 1) { n <<= 1; ++order; }
     need (order <= 22, "Timing correlation exceeds the bounded search workspace.");
-    juce::dsp::FFT fft (order);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> input (n), observed (n), reference (n);
     for (int i = 0; i < count; ++i) input[(size_t) i] = recording[(size_t) (begin + i)];
     fft.perform (input.data(), observed.data(), false);
@@ -505,7 +510,7 @@ bool exportLayoutSweepPackage (const LayoutSweepSequence& sequence, const juce::
             "For 5.1.4 / 7.1.4 / 9.1.6, atmos-authoring.json lists the documented external mono-selector order and hashes.\n"
             "AWS MediaConvert can encode these profiles to DD+ JOC MP4; this export does not upload files or submit a paid job.\n"
             "MediaConvert automatically normalizes Atmos audio. Retain its settings; absolute acoustic gain includes encoder and AVR changes.\n"
-            "After encoding, select mpv.exe, the encoded file and the receiver HDMI output in SPARC; Check bitstream, then Play and record.\n"
+            "On Windows after encoding, select mpv.exe, the encoded file and the receiver HDMI output in SPARC; Check bitstream, then Play and record.\n"
             "Preserve start time, duration and relative digital gain; do not normalize individual stems.\n"
             "The manifest records zero-based device/authoring routes, not a Dolby bed-channel order.\n"
             "Record one omni or two ear microphones continuously through both reference markers.\n"
@@ -565,16 +570,47 @@ LayoutSweepSequence loadLayoutSweepPackage (const juce::File& directory, juce::S
             need (assetFile.existsAsFile() && assetFile.getSize() == number (asset, "bytes")
                   && juce::SHA256 (assetFile).toHexString() == asset["sha256"].toString(), "Package asset hash/length mismatch: " + name);
         }
+        std::array<std::vector<float>, 3> references;
         for (int i = 0; i < 3; ++i)
         {
-            const auto samples = readWav (directory.getChildFile (referenceNames[i]), rate * 10, cancel);
-            need (samples.size() == 1 && samples[0] == result.references[(size_t) i].playbackSignal,
+            auto samples = readWav (directory.getChildFile (referenceNames[i]), rate * 10, cancel);
+            need (samples.size() == 1, "Expected a mono sweep reference.");
+            references[(size_t) i] = std::move (samples.front());
+        }
+        const auto matches = [&references] (const LayoutSweepSequence& candidate)
+        {
+            for (size_t i = 0; i < references.size(); ++i)
+                if (references[i] != candidate.references[i].playbackSignal) return false;
+            return true;
+        };
+        // Older manifests rounded the slider's binary 0.1 s increments. Only accept
+        // a reconstructed duration if every stored reference still matches exactly.
+        if (! matches (result))
+        {
+            const auto sliderDuration = std::round (settings.durationSeconds * 10.0) * 0.1;
+            need (std::abs (sliderDuration - settings.durationSeconds) < 1.e-12,
                   "Exact reference WAV differs from the declared generated excitation.");
+            settings.durationSeconds = sliderDuration;
+            auto candidate = prepareLayoutSweepSequence (layout, mapping, settings);
+            need (candidate && candidate.totalSamples == result.totalSamples && matches (candidate),
+                  "Exact reference WAV differs from the declared generated excitation.");
+            result = std::move (candidate);
         }
         error.clear();
     }
     catch (const std::exception& exception) { error = exception.what(); result.error = error; result.events.clear(); }
     return result;
+}
+
+bool layoutSweepChannelHasSignal (const std::vector<float>& response) noexcept
+{
+    BrirMeasurementProcessor::StageDiagnostics level;
+    for (const auto sample : response)
+    {
+        if (! std::isfinite (sample)) return false;
+        level.peakAbs = std::max (level.peakAbs, std::abs (sample));
+    }
+    return ! level.isNearZero();
 }
 
 LayoutSweepRecovery recoverLayoutSweepRecording (const LayoutSweepSequence& sequence,
@@ -627,7 +663,13 @@ LayoutSweepRecovery recoverLayoutSweepRecording (const LayoutSweepSequence& sequ
                     const double position = first + i * result.clock.rateRatio;
                     capture[(size_t) i] = exactClock ? channel[(size_t) position] : sampler.sample (channel, position);
                 }
+                const auto ear = response.ears.size();
+                const auto crossfeed = options.headphoneDiagonalOnly && recording.size() == 2
+                    && ((response.channelId == "FL" && ear == 1) || (response.channelId == "FR" && ear == 0));
                 response.ears.push_back (inverse (capture, reference, sequence.settings.responseSamples, cancel));
+                if (! crossfeed && ! layoutSweepChannelHasSignal (response.ears.back()))
+                    throw std::runtime_error ("Silent sweep response: " + response.channelId
+                                              + ", input " + std::to_string (ear + 1) + ".");
             }
             result.responses.push_back (std::move (response));
         }

@@ -1,7 +1,9 @@
 #pragma once
 #include "Spatialization/Scene.h"
 #include "Spatialization/MimoConvolver.h"
+#include "Routing/RoutingModel.h"
 #include <atomic>
+#include <span>
 #include "Spatialization/TrackedBrirField.h"
 #include "Spatialization/TrackedStereoXtc.h"
 #include "MeasuredYawRenderer.h"
@@ -20,7 +22,8 @@ public:
                  std::shared_ptr<const TrackedBrirFieldDesign> tracked={},std::array<int,2> ears={-1,-1},bool pcmOnly=false,bool stereoOnly=false,
                  std::shared_ptr<const TrackedStereoXtcDesign> stereo={},
                  std::shared_ptr<const xtc::MonoCorrectionProfile> monoProfile={},
-                 std::shared_ptr<const MeasuredYawDesign> measured={});
+                 std::shared_ptr<const MeasuredYawDesign> measured={},
+                 std::span<const OutputChannelConfig> physicalBindings={});
     bool process(const juce::AudioBuffer<float>&,juce::AudioBuffer<float>&,int samples,const avr::Frame* external=nullptr) noexcept;
     // Single control-thread producer; audio callback is the single consumer.
     // A full queue is reported, never blocks and never replaces unconsumed events.

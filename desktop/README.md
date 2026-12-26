@@ -1,10 +1,10 @@
-# SPARC DSP for Windows
+# SPARC DSP for Windows and macOS
 
 Build from the **complete repository**. This directory contains the desktop application, real-time engine, device and project UI, measurement window and Virtual AVR client. The app shares the MAT parser with the portable library in the parent directory. The Virtual AVR endpoint and its driver are external prerequisites for that input only.
 
 ## Build
 
-Use Windows x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory. The offline designer uses Eigen 3.4.0 headers at build time. The explicit preparation command below downloads and verifies them. For offline builds, skip that command and set EIGEN3_INCLUDE_DIR to a local directory containing Eigen/Core before configuring.
+On Windows use x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory. The offline designer uses Eigen 3.4.0 headers at build time. The explicit preparation command below downloads and verifies them. For offline builds, skip that command and set EIGEN3_INCLUDE_DIR to a local directory containing Eigen/Core before configuring.
 
 ```powershell
 $env:JUCE_DIR = (Resolve-Path '..\..\JUCE').Path
@@ -16,6 +16,23 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 ```
 
 The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. New installations keep data under SPARC DSP/Desktop. Existing profiles are reused in place to preserve project paths. ASIO is disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
+
+### macOS
+
+Use an Apple silicon Mac with the Xcode command line tools, CMake 3.25 or newer and Ninja. The app runs on macOS 14.2 or newer, the first version with system sound capture through a Core Audio process tap. JUCE_DIR and Eigen are the same as above.
+
+```sh
+export JUCE_DIR="$PWD/../../JUCE"
+cmake -P scripts/prepare-eigen.cmake
+cmake --preset macos
+cmake --build --preset macos --target sparc_public_check
+ctest --test-dir build --output-on-failure
+open "build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.app"
+```
+
+The tests open no audio device. To check real devices and system sound capture, install a virtual output such as BlackHole and run `build/desktop_macos_port_test --live`. It plays a quiet tone into that virtual output only. The SOFA file and the MIMO schema are inside the app under Contents/Resources. New installations keep data in the user's Library folder under SPARC DSP. Virtual AVR, MAT 2.1, the boot panel and the webcam tracker need Windows. Head tracking uses OpenTrack over UDP on macOS and the webcam tracker on Windows.
+
+A local build has an ad hoc signature, so macOS may ask for the microphone and system audio permissions again after each build. See the [release guide](../docs/development/desktop-release.ko.md) for signing.
 
 ## Input monitor
 
@@ -45,11 +62,11 @@ Each point uses one response. A lateral tracking bank uses five points with a co
 2. **헤드폰 BRIR 전처리**에서 **처리 없이 원본 준비**를 해제하고 **양귀 저역 MIMO**를 켜세요. 가상 소스 ORIR 보정이 연결돼 있다면 먼저 꺼 주세요.
 3. **현재 설정으로 BRIR 준비**를 누르고 완료 메시지를 확인하세요. **공간 구성**에서 적용한 뒤 음량을 낮춰 비교하세요. 이 옵션만 해제하고 다시 준비·적용하면 다른 전처리를 유지한 채 비교할 수 있습니다.
 
-The offline [binaural solver](https://github.com/Neu5Gc/SPARC-DSP/pull/14) jointly fits the two ears over 20–150 Hz after the selected source edits. It protects the first 4 ms after each detected direct peak, adds no bulk delay and leaves LFE untouched. The prepared responses feed the existing renderer. Original WAVs are unchanged. The physical output filter designer remains separate. Room-specific improvements and listening quality require measurement.
+The offline [binaural solver](../src/core/Measurements/BinauralLowBandMimo.h) jointly fits the two ears over 20–150 Hz after the selected source edits. It protects the first 4 ms after each detected direct peak, adds no bulk delay and leaves LFE untouched. The prepared responses feed the existing renderer. Original WAVs are unchanged. The physical output filter designer remains separate. Room-specific improvements and listening quality require measurement.
 
 ## Low-band MIMO
 
-Physical output and virtual source FIR and IIR designs run on a C++ background thread in the app. Keep the supplied mimo/app_schema.json beside the executable in its original subdirectory. No Python installation, network connection or external solver is required. Check timing and review the reloaded filter before applying it. A virtual reference cannot certify a physical measurement. The playback engine still checks the actual partition latency and channel binding.
+Physical output and virtual source FIR and IIR designs run on a C++ background thread in the app. On Windows keep the supplied mimo/app_schema.json beside the executable in its original subdirectory. No Python installation, network connection or external solver is required. Check timing and review the reloaded filter before applying it. A virtual reference cannot certify a physical measurement. The playback engine still checks the actual partition latency and channel binding.
 
 For development, from this desktop directory with Python 3.12 and NumPy 2.5.3 run `python -I -B -m unittest discover -s tools/lowband_mimo_generator -t tools -v`. No measurements are needed for these tests. Run `python -I -B tools/lowband_mimo_generator/compare_native.py build/Release/desktop_receiver_test.exe` to compare the C++ results with the original Python implementation. Both comparison tools are for developers only.
 

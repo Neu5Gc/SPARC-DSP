@@ -143,7 +143,11 @@ struct MainViewState
     int topLevelTabLayoutVersion = 1;
     int selectedTopLevelTabIndex = 0;
     int selectedXtcSubTabIndex = 0;
+#if JUCE_WINDOWS
     int processorInputSourceModeIndex = 2; // New installations use SPARC Virtual AVR; saved choices remain.
+#else
+    int processorInputSourceModeIndex = 0; // Non-Windows installations use native audio device input.
+#endif
     juce::String processorLoopbackDeviceId;
     juce::String processorPhysicalCaptureDeviceId;
     double processorLoopbackTargetLatencyMs = 20.0;

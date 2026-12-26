@@ -1,4 +1,5 @@
 #include "SpatialPreparationAnalysisComponent.h"
+#include "SpatialMessageText.h"
 #include "UiTheme.h"
 #include "ResponsePlotFrame.h"
 #include "Ui/Analysis/PlotNavigation.h"
@@ -517,14 +518,16 @@ void SpatialPreparationAnalysisComponent::setData (std::shared_ptr<const spatial
     rebuildChannelControls();
     if (data != nullptr)
     {
-        report.setText (data->error.isEmpty() ? data->report : data->error + "\n\n" + data->report, false);
-        if (data->error.isNotEmpty()) setStatus (juce::String::fromUTF8("분석 불가: ") + data->error);
+        const auto error = spatial::spatialErrorText (data->error, "현재 입력과 지연 설정을 분석하지 못했습니다.");
+        const auto details = spatial::spatialReportText (data->report);
+        report.setText (error.isEmpty() ? details : error + "\n\n" + details, false);
+        if (error.isNotEmpty()) setStatus (juce::String::fromUTF8("분석 불가: ") + error);
         else if (data->hasLatencyComparison)
             setStatus (juce::String::fromUTF8("권장 모델링 지연 ") + juce::String (data->recommendedModellingMs, 2)
                 + juce::String::fromUTF8(" ms | 지정값 ") + juce::String (data->selectedModellingMs, 2)
                 + juce::String::fromUTF8(" ms.\n전체 필터 기준 지연 ") + juce::String(data->recommendedTotalReferenceMs,2)
-                + " / " + juce::String(data->selectedTotalReferenceMs,2) + juce::String::fromUTF8(" ms; 입력 준비 지연 ")
-                + juce::String(data->sourcePreparationDelayMs,2) + juce::String::fromUTF8(" ms는 이미 포함되어 있습니다."));
+                + " / " + juce::String(data->selectedTotalReferenceMs,2) + juce::String::fromUTF8(" ms · BRIR 앞부분 포함 입력 기준 ")
+                + juce::String(data->sourcePreparationDelayMs,2) + juce::String::fromUTF8(" ms는 따로 더하지 않습니다."));
         else setStatus (data->hasField
             ? juce::String::fromUTF8("입력과 공통 음장 응답을 분석했습니다. 출력 게인, 헤드폰 EQ와 물리 XTC는 포함하지 않습니다.")
             : juce::String::fromUTF8("입력 응답을 분석했습니다. 비교 자료가 있으면 XTC 지연 비교를 표시합니다."));

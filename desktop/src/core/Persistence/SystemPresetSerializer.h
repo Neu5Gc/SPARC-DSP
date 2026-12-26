@@ -76,8 +76,9 @@ class SystemPresetSerializer
 {
 public:
     enum class AssetLifetime { callerManaged, staged };
+    /** Overwrite permission must come from the target selection, before any async work. */
     static bool save (const juce::File& target, const SystemPresetSnapshot&,
-                      juce::String& error);
+                      juce::String& error, bool allowOverwrite = false);
 
     /** On success, routing/spatial convolution and measurement/graph paths point into a unique child of
         assetDirectory. By default the caller owns that child's lifetime, including

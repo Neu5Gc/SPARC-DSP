@@ -1,4 +1,5 @@
 #include "BrirInterpolation.h"
+#include "Measurements/CommonClockSampler.h"
 
 #include <algorithm>
 #include <cmath>
@@ -340,7 +341,7 @@ std::vector<LandmarkMatch> matchLandmarks (const std::vector<Peak>& first,
     return matches;
 }
 
-float sampleLinear (const std::vector<float>& signal, double index)
+float sampleWarped (const std::vector<float>& signal, double index)
 {
     if (signal.empty())
         return 0.0f;
@@ -350,21 +351,22 @@ float sampleLinear (const std::vector<float>& signal, double index)
     if (index >= last)
         return signal.back();
     const auto left = (int) std::floor (index);
+    if (index == left) return signal[(size_t) left];
+    if (left >= 31 && left + 32 <= last)
+    {
+        static const measurements::detail::CommonClockSampler sampler (1.0);
+        return sampler.sample (signal, index);
+    }
     const auto fraction = (float) (index - left);
     return signal[(size_t) left] + fraction * (signal[(size_t) (left + 1)] - signal[(size_t) left]);
 }
 
-float sampleLinearZeroPadded (const std::vector<float>& signal, double index)
+float sampleWarpedZeroPadded (const std::vector<float>& signal, double index)
 {
     if (signal.empty() || index < 0.0 || index > (double) signal.size() - 1.0)
         return 0.0f;
 
-    const auto left = (int) std::floor (index);
-    const auto fraction = (float) (index - left);
-    if (left + 1 >= (int) signal.size())
-        return signal.back();
-    return signal[(size_t) left]
-         + fraction * (signal[(size_t) (left + 1)] - signal[(size_t) left]);
+    return sampleWarped (signal, index);
 }
 
 std::vector<float> warpToTarget (const std::vector<float>& input,
@@ -386,7 +388,7 @@ std::vector<float> warpToTarget (const std::vector<float>& input,
         const auto fraction = toTarget > fromTarget + 1.0e-9
             ? (double) (target - fromTarget) / (double) (toTarget - fromTarget)
             : 0.0;
-        output[(size_t) target] = sampleLinear (input, fromSource + fraction * (toSource - fromSource));
+        output[(size_t) target] = sampleWarped (input, fromSource + fraction * (toSource - fromSource));
     }
     return output;
 }
@@ -398,7 +400,7 @@ std::vector<float> alignWholeResponseToDirect (const std::vector<float>& input,
     std::vector<float> aligned (input.size(), 0.0f);
     const auto sourceOffset = sourceDirect - targetDirect;
     for (size_t target = 0; target < aligned.size(); ++target)
-        aligned[target] = sampleLinearZeroPadded (input,
+        aligned[target] = sampleWarpedZeroPadded (input,
                                                   (double) target + sourceOffset);
     return aligned;
 }

@@ -145,31 +145,27 @@ inline MaximumColorationSummary summariseMaximumColoration (const AnalysisResult
 inline juce::String formatMaximumColorationSummary (const MaximumColorationSummary& summary)
 {
     if (! summary.hasPlot)
-        return "Maximum Coloration diagnostics unavailable.";
+        return juce::String::fromUTF8 ("최대 음색 변화 자료가 없습니다.");
 
     const auto formatDb = [] (bool available, double valueDb)
     {
-        return available ? juce::String (valueDb, 2) + " dB" : juce::String ("unavailable");
+        return available ? juce::String (valueDb, 2) + " dB" : juce::String::fromUTF8 ("없음");
     };
     juce::String text;
     text << "Gamma: " << formatDb (summary.hasGamma, summary.gammaDb)
-         << " | Solver max: " << formatDb (summary.hasSolverMaximum, summary.solverMaximumDb)
-         << " | FIR max: " << formatDb (summary.hasFirMaximum, summary.firMaximumDb)
-         << " | Ceiling: ";
+         << juce::String::fromUTF8 (" | 솔버 최대: ") << formatDb (summary.hasSolverMaximum, summary.solverMaximumDb)
+         << juce::String::fromUTF8 (" | FIR 최대: ") << formatDb (summary.hasFirMaximum, summary.firMaximumDb)
+         << juce::String::fromUTF8 (" | 상한: ");
     if (summary.exceedsCeiling())
-        text << "exceeded";
+        text << juce::String::fromUTF8 ("넘음");
     else if (summary.canEvaluateCeiling())
-        text << "within";
-    else if (summary.hasGamma || summary.hasSolverMaximum || summary.hasFirMaximum)
-        text << "incomplete";
+        text << juce::String::fromUTF8 ("이내");
     else
-        text << "unavailable";
-    text << "\nBasis: raw, unsmoothed Maximum Coloration bins";
+        text << juce::String::fromUTF8 ("판정할 자료 부족");
+    text << juce::String::fromUTF8 ("\n평활화하지 않은 값 기준");
     if (summary.hasFrequencyRange)
         text << " (" << juce::String (summary.frequencyRangeHz.getStart(), 1)
-             << " Hz to " << juce::String (summary.frequencyRangeHz.getEnd(), 1) << " Hz).";
-    else
-        text << " (frequency range unavailable).";
+             << " Hz ~ " << juce::String (summary.frequencyRangeHz.getEnd(), 1) << " Hz)";
     return text;
 }
 

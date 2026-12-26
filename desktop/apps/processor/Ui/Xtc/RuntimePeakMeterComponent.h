@@ -24,17 +24,17 @@ public:
         shownDb = fresh ? state.peakDb : -90.0f;
         const auto formatDb = [] (float db) { return db <= -150.0f ? juce::String ("-inf") : juce::String (db, 1); };
         const auto clipped = clipLatched();
-        readout = "Peak " + (fresh ? formatDb (state.peakDb) : juce::String ("-- (inactive)"))
-            + " | Max " + formatDb (state.maximumDb) + " dBFS"
-            + " | " + (state.clippedSamples != 0 ? "CLIP " : "Clip ") + juce::String ((juce::int64) state.clippedSamples)
-            + " | " + (state.nonFiniteSamples != 0 ? "INVALID " : "Invalid ") + juce::String ((juce::int64) state.nonFiniteSamples)
-            + " | Protected " + juce::String ((juce::int64) state.protectedSamples);
-        status = clipped ? "Overload recorded" : "No clipping recorded";
+        readout = juce::String::fromUTF8("피크 ") + (fresh ? formatDb (state.peakDb) : juce::String::fromUTF8("— (신호 없음)"))
+            + juce::String::fromUTF8(" · 최대 ") + formatDb (state.maximumDb) + " dBFS"
+            + juce::String::fromUTF8(" · 클리핑 ") + juce::String ((juce::int64) state.clippedSamples)
+            + juce::String::fromUTF8(" · 잘못된 값 ") + juce::String ((juce::int64) state.nonFiniteSamples)
+            + juce::String::fromUTF8(" · 출력 보호 ") + juce::String ((juce::int64) state.protectedSamples);
+        status = juce::String::fromUTF8 (clipped ? "과부하 기록 있음" : "클리핑 없음");
         history = status;
         if (clipped)
-            history += " | Last " + juce::String ((double) (std::uint32_t) (nowMs - state.lastClipMs) / 1000.0, 1) + " s ago";
-        resetButton.setTooltip ("Clear the session maximum, clipping, protection and invalid-sample history. Audio continues unchanged. "
-                               "Peak covers all main and auxiliary logical outputs after DSP, before protection. " + readout + " | " + history);
+            history += juce::String::fromUTF8(" · ") + juce::String ((double) (std::uint32_t) (nowMs - state.lastClipMs) / 1000.0, 1) + juce::String::fromUTF8("초 전");
+        resetButton.setTooltip (juce::String::fromUTF8 ("최대값과 클리핑·출력 보호·잘못된 값 기록을 지웁니다. 소리는 바뀌지 않습니다.\n"
+                               "피크는 처리 후, 출력 보호 전의 모든 주·보조 출력에서 잽니다.\n") + readout + juce::String::fromUTF8 (" · ") + history);
         colour = clipped ? juce::Colour (0xffa83c35)
                          : state.protectedSamples != 0 ? juce::Colour (0xffad741e) : ui::accentColour();
         repaint();
@@ -81,7 +81,7 @@ private:
     bool clipLatched() const noexcept { return state.clippedSamples != 0 || state.nonFiniteSamples != 0; }
     void setTooltipText()
     {
-        resetButton.setTooltip ("Clear the session maximum, clipping, protection and invalid-sample history. Audio continues unchanged.");
+        resetButton.setTooltip (juce::String::fromUTF8("최대값과 클리핑·출력 보호·잘못된 값 기록을 지웁니다. 소리는 바뀌지 않습니다."));
     }
     void updateActivity()
     {
@@ -100,11 +100,11 @@ private:
     }
     void timerCallback() override { if (isShowing()) refresh(); else stopTimer(); }
     AudioEngine& engine;
-    juce::TextButton resetButton { "Reset" };
+    juce::TextButton resetButton { juce::String::fromUTF8("기록 지우기") };
     RuntimePeakSnapshot state;
     float shownDb = -90.0f;
-    juce::String readout { "Peak -- (inactive) | Max -inf dBFS | Clip 0 | Invalid 0 | Protected 0" },
-                 status { "No clipping recorded" }, history;
+    juce::String readout { juce::String::fromUTF8("피크 — (신호 없음) · 최대 -inf dBFS · 클리핑 0 · 잘못된 값 0 · 출력 보호 0") },
+                 status { juce::String::fromUTF8("클리핑 없음") }, history;
     juce::Colour colour = ui::accentColour();
     VisibilityWatcher visibilityWatcher { *this };
 };

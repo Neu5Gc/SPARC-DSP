@@ -17,6 +17,30 @@
         "SPARC_ENABLE_ASIO": "OFF",
         "SPARC_PUBLIC_RELEASE": "ON",
         "XTC_ENABLE_PRIVATE_STATIC": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "macos",
+      "displayName": "macOS arm64 Release",
+      "description": "Ninja build of the macOS app. Needs JUCE_DIR and Eigen 3.4.0 as on Windows.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "SPARC_ENABLE_ASIO": "OFF",
+        "SPARC_PUBLIC_RELEASE": "ON",
+        "XTC_ENABLE_PRIVATE_STATIC": "OFF"
       }
     }
   ],
@@ -40,6 +64,15 @@
         "SPARCDSP"
       ],
       "jobs": 1
+    },
+    {
+      "name": "macos",
+      "displayName": "Build SPARC DSP for macOS",
+      "configurePreset": "macos",
+      "targets": [
+        "SPARCDSP"
+      ],
+      "jobs": 4
     }
   ]
 }

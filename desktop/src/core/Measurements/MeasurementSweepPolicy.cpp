@@ -77,7 +77,7 @@ ResolvedMeasurementSweep resolveMeasurementSweep (
     if (! isFinitePositive (sampleRate) || ! isFinitePositive (durationSeconds)
         || preRollSamples < 0 || tailSamples < 0)
     {
-        result.error = "Measurement sweep timing is invalid.";
+        result.error = juce::String::fromUTF8 ("스윕 길이나 샘플레이트가 올바르지 않습니다.");
         return result;
     }
 
@@ -87,15 +87,15 @@ ResolvedMeasurementSweep resolveMeasurementSweep (
         || requested.startHz < minimumStart || requested.endHz > 20000.0
         || requested.endHz <= requested.startHz)
     {
-        result.error = "Measurement range must be "
+        result.error = juce::String::fromUTF8 ("스윕 대역은 ")
                      + juce::String (minimumStart, 0)
-                     + " Hz to 20000 Hz with the end above the start.";
+                     + juce::String::fromUTF8 ("~20000 Hz에서 끝 주파수가 시작보다 높게 설정하세요.");
         return result;
     }
     result.requestedRange.endHz = std::min (requested.endHz, maximumEnd);
     if (result.requestedRange.endHz <= result.requestedRange.startHz)
     {
-        result.error = "The requested range is unavailable at this sample rate.";
+        result.error = juce::String::fromUTF8 ("이 샘플레이트에서는 이 스윕 대역을 쓸 수 없습니다.");
         return result;
     }
 
@@ -111,7 +111,7 @@ ResolvedMeasurementSweep resolveMeasurementSweep (
 
     if (result.definition.endHz <= result.definition.startHz)
     {
-        result.error = "The requested range leaves no usable sweep band at this sample rate.";
+        result.error = juce::String::fromUTF8 ("이 샘플레이트에서는 이 스윕 대역을 쓸 수 없습니다.");
         return result;
     }
 

@@ -31,7 +31,7 @@ $listen = ".\build\listening\Release\sparc_listen.exe"
 & $listen stereo.wav compare.html compare
 ```
 
-Linux 단일 구성 빌드에서는 `cmake -S src/core/Listening -B build/listening -DCMAKE_BUILD_TYPE=Release`와 `cmake --build build/listening --parallel 2`를 실행합니다. 실행 파일은 `./build/listening/sparc_listen`입니다.
+Linux와 macOS의 단일 구성 빌드에서는 `cmake -S src/core/Listening -B build/listening -DCMAKE_BUILD_TYPE=Release`와 `cmake --build build/listening --parallel 2`를 실행합니다. 실행 파일은 `./build/listening/sparc_listen`입니다.
 
 `stereo.wav`는 직접 준비한 전면 좌우 스테레오 파일입니다. 생성한 `compare.html`을 로컬 브라우저에서 열고 헤드폰 음량을 낮춘 뒤 재생하세요. 같은 시간축에서 1–4 키나 버튼으로 비교합니다. 전환은 이미 계산한 신호 간의 35 ms 선형 교차 페이드입니다.
 

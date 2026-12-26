@@ -238,7 +238,7 @@ void MeasurementLiveMonitorComponent::paint (juce::Graphics& g)
                                                : ui::textColour().withAlpha (0.58f));
             g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
             const auto thirdLine = levels[index].clipped
-                ? juce::String { "NEAR FS" }
+                ? juce::String::fromUTF8 ("입력 한계")
                 : levels[index].rmsDbSpl.has_value()
                     ? "Peak " + juce::String (levels[index].peakDbfs, 1)
                           + " dBFS"

@@ -1,8 +1,12 @@
 #include "TrackedStereoXtc.h"
 #include "DirectionalField.h"
+#include "FftPlanCache.h"
 #include "Math/PreparedWorkerFft.h"
 #include <chrono>
+#include <cmath>
 #include <map>
+#include <optional>
+#include <utility>
 
 namespace xtc::spatial
 {
@@ -13,19 +17,20 @@ void check(bool condition,const char* message){if(!condition)throw std::runtime_
 std::array<double,3> vectorFor(double az,double el,double distance)
 {az*=pi/180;el*=pi/180;return {distance*std::cos(az)*std::cos(el),distance*std::sin(az)*std::cos(el),distance*std::sin(el)};}
 double length(const std::array<double,3>& v){return std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);}
-// One pose worker owns these plans and buffers. The two ears share the path
-// spectrum; no cache survives the job or occupies realtime callback storage.
+// One pose worker owns these buffers. The two ears share the path spectrum; no
+// buffer survives the job or occupies realtime callback storage. JUCE plans come
+// from the worker thread's own FftPlanCache.
 class PoseConvolution
 {
     using Z=std::complex<float>;
     struct Workspace
     {
         Workspace(int order,bool fast):input((size_t)1<<order),kernel(input.size()),spectrum(input.size()),output(input.size())
-        {if(fast)prepared=std::make_unique<detail::PreparedWorkerFft>(order);else original=std::make_unique<juce::dsp::FFT>(order);}
+        {if(fast)prepared=std::make_unique<detail::PreparedWorkerFft>(order);else original.emplace(order);}
         void perform(const Z* in,Z* out,bool inverse,int support)
         {if(prepared)prepared->perform(in,out,inverse,support);else original->perform(in,out,inverse);}
         std::unique_ptr<detail::PreparedWorkerFft> prepared;
-        std::unique_ptr<juce::dsp::FFT> original;
+        std::optional<FftPlanCache::Lease> original;
         std::vector<Z> input,kernel,spectrum,output;
     };
     std::map<int,std::unique_ptr<Workspace>> plans;
@@ -66,7 +71,7 @@ std::vector<float> convolution(const std::vector<float>& a,const std::vector<flo
     if(a.size()==1){auto r=b;for(auto& x:r)x*=a[0];return r;}
     int n=1,order=0;const auto full=a.size()+b.size()-1;
     while((size_t)n<full){n*=2;++order;}
-    using Z=std::complex<float>;juce::dsp::FFT fft(order);
+    using Z=std::complex<float>;const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<Z> x((size_t)n),y((size_t)n),z((size_t)n);
     for(size_t i=0;i<a.size();++i)x[i]=a[i];for(size_t i=0;i<b.size();++i)y[i]=b[i];
     fft.perform(x.data(),z.data(),false);fft.perform(y.data(),x.data(),false);
@@ -87,12 +92,27 @@ void addResponse(std::vector<float>& out,const std::vector<float>& h,double offs
     if(out.size()<start+shifted.size())out.resize(start+shifted.size());
     for(size_t n=0;n<shifted.size();++n)out[start+n]+=(float)(gain*shifted[n]);
 }
+juce::String transferError(const std::vector<RetargetableBrirConvolver::Response>& transfer,size_t support)
+{
+    if(transfer.size()!=2)
+        return juce::String::fromUTF8("추적 필터의 좌우 입력을 확인하세요.");
+    for(const auto& input:transfer)
+        for(const auto& ear:input.ears)
+        {
+            if(ear.empty()||ear.size()>support)
+                return juce::String::fromUTF8("추적 필터 길이가 맞지 않습니다. 응답을 다시 준비하세요.");
+            for(float tap:ear)
+                if(!std::isfinite(tap))
+                    return juce::String::fromUTF8("추적 필터에 잘못된 값이 있습니다. 측정 응답을 확인하세요.");
+        }
+    return {};
+}
 bool samePose(const ListenerPose& a,const ListenerPose& b)
 {
     const auto& x=a.rotation;const auto& y=b.rotation;
-    if(std::abs(x.w*y.w+x.x*y.x+x.y*y.y+x.z*y.z)<1-1.e-8)return false;
-    for(int i=0;i<3;++i)if(std::abs(a.position[(size_t)i]-b.position[(size_t)i])>.0005)return false;
-    return true;
+    return a.position==b.position
+        && ((x.w==y.w&&x.x==y.x&&x.y==y.y&&x.z==y.z)
+            ||(x.w==-y.w&&x.x==-y.x&&x.y==-y.y&&x.z==-y.z));
 }
 }
 
@@ -113,7 +133,7 @@ void TrackedStereoXtcDesign::prepareLateCache()const
         if(support)
         {
             cache->count=1;while((size_t)cache->count<support){cache->count*=2;++cache->order;}
-            juce::dsp::FFT fft(cache->order);std::vector<LateCache::Z> scratch((size_t)cache->count);
+            const FftPlanCache::Lease fftPlan(cache->order);const auto& fft=fftPlan.fft();std::vector<LateCache::Z> scratch((size_t)cache->count);
             for(int speaker=0;speaker<2;++speaker)
             {
                 cache->tails[(size_t)speaker].resize(late[(size_t)speaker].size());
@@ -206,12 +226,12 @@ TrackedStereoXtcDesign::Snapshot TrackedStereoXtcDesign::design(const ListenerPo
         // Both speakers share world arrival directions. Query/transform each
         // HRIR once per pose; prepare the invariant long-tail spectra once.
         using Z=std::complex<float>;
-        std::unique_ptr<juce::dsp::FFT> lateFft;
+        std::optional<FftPlanCache::Lease> lateFft;
         std::vector<std::array<std::vector<Z>,2>> lateHrtf;
         std::vector<Z> lateProduct,lateOutput;
         if(lateCache->count)
         {
-            lateFft=std::make_unique<juce::dsp::FFT>(lateCache->order);
+            lateFft.emplace(lateCache->order);
             const auto ports=std::max(late[0].size(),late[1].size());lateHrtf.resize(ports);
             lateProduct.resize((size_t)lateCache->count);lateOutput.resize((size_t)lateCache->count);
             for(size_t port=0;port<ports;++port)
@@ -353,31 +373,59 @@ TrackedStereoXtcDesign::Snapshot TrackedStereoXtcDesign::design(const ListenerPo
 TrackedStereoXtc::~TrackedStereoXtc(){stop.store(true);if(worker.joinable())worker.join();}
 bool TrackedStereoXtc::prepare(std::shared_ptr<const TrackedStereoXtcDesign> next,int block,juce::String& error)
 {
+    return prepareWithWorker(std::move(next),block,error,{});
+}
+bool TrackedStereoXtc::prepareWithWorker(std::shared_ptr<const TrackedStereoXtcDesign> next,int block,juce::String& error,PoseWork work)
+{
     if(design||!next){error="Invalid/already prepared tracked Stereo XTC.";return false;}
     if(next->neutralTransfer.size()!=2){error="Missing exact neutral Stereo XTC transfer.";return false;}
     try{next->prepareLateCache();}catch(const std::exception& e){error=e.what();return false;}
     std::string why;if(!convolver.prepareLive(block,next->neutralTransfer,why)){error=why;return false;}
     design=std::move(next);
-    convolver.setLiveGenerationSource(&requested);
-    worker=std::thread([this]
+    worker=std::thread([this,work=std::move(work)]
     {
-        ListenerPose desired;bool pending=false;std::uint64_t generation=0;
-        while(!stop.load(std::memory_order_acquire))
+        const auto support=static_cast<size_t>(convolver.resources().longestImpulse);
+        unsigned consumer=2;
+        Request published;
+        const auto cancelled=[this]{return stop.load(std::memory_order_acquire);};
+        while(!cancelled())
         {
-            unsigned r=read.load(std::memory_order_relaxed),w=write.load(std::memory_order_acquire);
-            while(r!=w){desired=poses[r];generation=poseGenerations[r];r=(r+1)%64u;pending=true;}read.store(r,std::memory_order_release);
-            if(pending)
+            // Keep a published slot eligible through audio adoption, including long tails.
+            if(appliedGeneration.load(std::memory_order_acquire)==published.generation
+                && (middle.load(std::memory_order_acquire)&pendingBit))
             {
+                consumer=middle.exchange(consumer,std::memory_order_acq_rel)&~pendingBit;
+                const auto desired=poses[consumer];
+                if(published.generation && samePose(desired.pose,published.pose))continue;
                 const auto started=juce::Time::getMillisecondCounterHiRes();
                 try
                 {
-                    auto snapshot=design->design(desired,[this,generation]{return stop.load(std::memory_order_acquire)||requested.load(std::memory_order_acquire)!=generation;});
+                    auto snapshot=work ? work(desired.pose,cancelled) : design->design(desired.pose,cancelled);
                     workerMs.store(juce::Time::getMillisecondCounterHiRes()-started);
-                    if(generation!=requested.load(std::memory_order_acquire))pending=false;
-                    else if(!snapshot){if(!stop.load())++failures;{std::lock_guard<std::mutex> lock(detailMutex);lastError=snapshot.error;}pending=false;}
-                    else if(convolver.publishLiveFilters(snapshot.transfer,generation)){pending=false;++prepared;std::lock_guard<std::mutex> lock(detailMutex);lastError.clear();}
+                    if(cancelled())break;
+                    // Invalid snapshots cannot become publishable when a slot is released.
+                    if(snapshot.error.isEmpty())snapshot.error=transferError(snapshot.transfer,support);
+                    // This is the only publisher and the previous generation has
+                    // already released its old slot. A failed FFT (e.g. overflow
+                    // from finite taps) cannot recover by retrying the same batch.
+                    if(snapshot&&!convolver.publishLiveFilters(snapshot.transfer,desired.generation))
+                        snapshot.error=juce::String::fromUTF8("추적 필터를 적용할 수 없습니다. 측정 응답의 크기를 확인하세요.");
+                    if(!snapshot)
+                    {
+                        failedGeneration.store(desired.generation);
+                        std::lock_guard<std::mutex> lock(detailMutex);
+                        lastError=snapshot.error;
+                        ++failures;
+                    }
+                    else
+                    {
+                        published=desired;
+                        std::lock_guard<std::mutex> lock(detailMutex);
+                        lastError.clear();
+                        ++prepared;
+                    }
                 }
-                catch(...){++failures;pending=false;}
+                catch(...){failedGeneration.store(desired.generation);++failures;}
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
@@ -386,12 +434,21 @@ bool TrackedStereoXtc::prepare(std::shared_ptr<const TrackedStereoXtcDesign> nex
 bool TrackedStereoXtc::enqueue(const ListenerPose& pose)noexcept
 {
     if(!design||!pose.valid()||!worker.joinable()){++rejected;return false;}
-    const unsigned w=write.load(std::memory_order_relaxed),next=(w+1)%64u;if(next==read.load(std::memory_order_acquire)){++rejected;return false;}
-    const auto generation=requested.fetch_add(1,std::memory_order_acq_rel)+1;
-    poses[w]=pose;poseGenerations[w]=generation;write.store(next,std::memory_order_release);return true;
+    const auto previous=requested.load(std::memory_order_relaxed);
+    if(previous && failedGeneration.load()!=previous && samePose(lastRequested,pose))return true;
+    lastRequested=pose;
+    poses[producer]={pose,++requested};
+    producer=middle.exchange(producer|pendingBit,std::memory_order_acq_rel)&~pendingBit;
+    return true;
 }
 bool TrackedStereoXtc::process(const float*const* input,float*const* output,int samples)noexcept
-{const bool ok=convolver.process(input,2,output,samples);applied.store(convolver.stats().listenerTransitions,std::memory_order_relaxed);return ok;}
+{
+    const bool ok=convolver.process(input,2,output,samples);
+    const auto stats=convolver.stats();
+    applied.store(stats.listenerTransitions,std::memory_order_relaxed);
+    appliedGeneration.store(stats.appliedGeneration,std::memory_order_release);
+    return ok;
+}
 TrackedStereoXtc::Stats TrackedStereoXtc::stats()const noexcept
 {return {requested.load(),prepared.load(),applied.load(),rejected.load(),failures.load(),workerMs.load()};}
 juce::String TrackedStereoXtc::detail()const

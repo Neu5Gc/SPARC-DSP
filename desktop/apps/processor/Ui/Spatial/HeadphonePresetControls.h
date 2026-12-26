@@ -1,4 +1,5 @@
 #pragma once
+#include "SpatialMessageText.h"
 #include "Persistence/HeadphonePresetLibrary.h"
 #include "UiTheme.h"
 #include <atomic>
@@ -75,25 +76,25 @@ private:
     {
         busy=true;const auto token=++*generation;const auto state=generation;
         const auto expected=currentKey();
-        choice.setEnabled(false);saveButton.setEnabled(false);showNotice("Reading headphone presets...",false);
+        choice.setEnabled(false);saveButton.setEnabled(false);showNotice(juce::String::fromUTF8("헤드폰 프리셋 처리 중..."),false);
         const juce::Component::SafePointer<HeadphonePresetControls> safe(this);
         pool().addJob(new Job([safe,state,token,expected,action=std::move(action)]
         {
             if(state->load()!=token)return;auto result=std::make_shared<Result>();
-            try{action(*result);}catch(...){result->error="Headphone preset operation failed.";}
+            try{action(*result);}catch(...){result->error=juce::String::fromUTF8("헤드폰 프리셋 작업에 실패했습니다.");}
             juce::MessageManager::callAsync([safe,state,token,expected,result]
             {
                 if(!safe||state->load()!=token)return;
                 safe->busy=false;safe->choice.setEnabled(true);safe->saveButton.setEnabled(true);
                 if(result->loaded&&expected!=safe->currentKey())
-                {safe->choice.setSelectedId(0,juce::dontSendNotification);safe->showNotice("Preset not applied: settings changed while it was loading.",true);return;}
+                {safe->choice.setSelectedId(0,juce::dontSendNotification);safe->showNotice(juce::String::fromUTF8("프리셋을 적용하지 않았습니다. 불러오는 동안 설정이 바뀌었습니다."),true);return;}
                 if(!result->loaded)
                 {
                     safe->files=result->files;safe->choice.clear(juce::dontSendNotification);
                     for(size_t i=0;i<safe->files.size();++i)safe->choice.addItem(safe->files[i].getFileNameWithoutExtension(),(int)i+1);
                 }
-                safe->showNotice(result->ok?(result->loaded?"Loaded "+result->name:result->saved?"Preset saved with its response files.":"Choose a correction, or save the current one.")
-                    :result->error.isNotEmpty()?result->error:juce::String("Headphone preset operation failed."),!result->ok);
+                safe->showNotice(result->ok?(result->loaded?juce::String::fromUTF8("불러옴: ")+result->name:juce::String::fromUTF8(result->saved?"프리셋을 응답 파일과 함께 저장했습니다.":"저장된 보정을 고르거나 현재 보정을 저장하세요."))
+                    :result->error.isNotEmpty()?spatial::spatialErrorText(result->error,"헤드폰 프리셋 작업에 실패했습니다."):juce::String::fromUTF8("헤드폰 프리셋 작업에 실패했습니다."),!result->ok);
                 if(!result->ok&&result->loaded)safe->choice.setSelectedId(0,juce::dontSendNotification);
                 if(result->ok&&result->loaded&&safe->selected)safe->selected(result->settings);
             });
@@ -103,6 +104,6 @@ private:
     const bool compactMode;
     std::shared_ptr<std::atomic<unsigned>> generation=std::make_shared<std::atomic<unsigned>>(0);
     unsigned seenRevision=0;bool busy=false;Watcher watcher{*this};
-    std::vector<juce::File> files;juce::Label label,notice;juce::ComboBox choice;juce::TextEditor name;juce::TextButton saveButton{"Save new preset"};
+    std::vector<juce::File> files;juce::Label label,notice;juce::ComboBox choice;juce::TextEditor name;juce::TextButton saveButton{juce::String::fromUTF8("새 프리셋 저장")};
 };
 }

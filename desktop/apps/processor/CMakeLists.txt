@@ -22,7 +22,9 @@ add_library(sparc_spatial_runtime STATIC
     Audio/Spatial/IrExport.cpp)
 target_include_directories(sparc_spatial_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sparc_spatial_runtime PUBLIC sparc_mimo_ui xtc_core ${XTC_COMMON_JUCE_LIBS})
-target_link_libraries(sparc_spatial_runtime PRIVATE winhttp shell32 ole32 uuid)
+if(WIN32)
+    target_link_libraries(sparc_spatial_runtime PRIVATE winhttp shell32 ole32 uuid)
+endif()
 xtc_apply_common_definitions(sparc_spatial_runtime)
 
 set(SPARC_MEASUREMENT_SOURCES
@@ -61,6 +63,7 @@ set(SPARC_PROCESSOR_SOURCES
     Audio/Convolution/StaticStftProcessor.h
     Audio/Loopback/WasapiLoopbackCapture.cpp
     Audio/Loopback/WasapiLoopbackCapture.h
+    Audio/Loopback/CoreAudioProcessTap.h
     Audio/Output/AuxOutputDeviceSink.cpp
     Audio/Output/AuxOutputDeviceSink.h
     Audio/Routing/RoutingDsp.cpp
@@ -152,11 +155,37 @@ set(SPARC_PROCESSOR_SOURCES
     Ui/MainWindow/ProcessorWindow.h
 )
 
+set(SPARC_APPLE_APP_ARGS)
+if (APPLE)
+    # The hardened runtime is required for notarization. Without these two entitlements macOS then
+    # refuses the microphone without asking, and plug-ins signed by other vendors cannot be loaded.
+    set(SPARC_APPLE_APP_ARGS
+        ICON_BIG "${CMAKE_SOURCE_DIR}/branding/sparc-dsp-mac.png"
+        HARDENED_RUNTIME_ENABLED TRUE
+        HARDENED_RUNTIME_OPTIONS
+            com.apple.security.device.audio-input
+            com.apple.security.cs.disable-library-validation)
+endif()
+
 juce_add_gui_app(SPARCDSP
     VERSION ${PROJECT_VERSION}
     PRODUCT_NAME "SPARC DSP"
     COMPANY_NAME "SPARC DSP"
     BUNDLE_ID "com.sparcdsp.app"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "물리 입력 재생과 스피커·귀 측정에 마이크 입력을 사용합니다."
+    PLIST_TO_MERGE "
+        <plist>
+            <dict>
+                <key>LSMinimumSystemVersion</key>
+                <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+                <key>CFBundleDevelopmentRegion</key>
+                <string>ko</string>
+                <key>NSAudioCaptureUsageDescription</key>
+                <string>다른 앱의 재생음을 받아 공간 음향과 보정을 적용합니다. SPARC DSP가 내보내는 소리는 받지 않습니다.</string>
+            </dict>
+        </plist>"
+    ${SPARC_APPLE_APP_ARGS}
 )
 
 if (WIN32)
@@ -181,6 +210,15 @@ target_sources(SPARCDSP
         ${SPARC_PROCESSOR_SOURCES}
         ${SPARC_MEASUREMENT_SOURCES}
 )
+
+if (APPLE)
+    target_sources(SPARCDSP
+        PRIVATE
+            Audio/Loopback/CoreAudioProcessTap.mm
+    )
+    set_source_files_properties(Audio/Loopback/CoreAudioProcessTap.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
 
 target_include_directories(SPARCDSP
     PRIVATE
@@ -210,14 +248,21 @@ xtc_apply_common_definitions(SPARCDSP)
 
 target_link_libraries(SPARCDSP PRIVATE sparc_virtual_avr)
 
+if (APPLE)
+    set(SPARC_RESOURCE_DIR "$<TARGET_BUNDLE_CONTENT_DIR:SPARCDSP>/Resources")
+else()
+    set(SPARC_RESOURCE_DIR "$<TARGET_FILE_DIR:SPARCDSP>")
+endif()
+
 add_custom_command(TARGET SPARCDSP POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SPARC_RESOURCE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
+        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "${SPARC_RESOURCE_DIR}"
     VERBATIM)
 
 # MIMO runs in the native core. Only the option schema is an app resource.
 set(mimo_source "${CMAKE_SOURCE_DIR}/tools/lowband_mimo_generator")
-set(mimo_out "$<TARGET_FILE_DIR:SPARCDSP>/mimo")
+set(mimo_out "${SPARC_RESOURCE_DIR}/mimo")
 add_custom_target(sparc_mimo_resources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${mimo_out}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${mimo_source}/app_schema.json" "${mimo_out}/"

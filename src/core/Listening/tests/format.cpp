@@ -45,6 +45,32 @@ int main(int argc, char** argv) try
     wave::check(wave::read(path).channels == input, "Restored samples differ");
     std::filesystem::remove(path);
 
+    // 24-bit mono with an odd number of data bytes, with and without the final pad byte.
+    const auto mono = [&](std::uint32_t rate, bool pad)
+    {
+        std::string file("RIFF----WAVEfmt --------------------data----", 44);
+        const auto put = [&](int at, std::uint32_t value, int bytes)
+        { for (int i = 0; i < bytes; ++i) file[size_t(at + i)] = char(value >> (8 * i)); };
+        file += std::string("\0\0\x40\0\0\xc0\0\0\x20", 9);
+        if (pad) file += '\0';
+        put(4,std::uint32_t(file.size() - 8),4); put(16,16,4); put(20,1,2); put(22,1,2); put(24,rate,4);
+        put(28,rate * 3,4); put(32,3,2); put(34,24,2); put(40,9,4);
+        std::ofstream(path,std::ios::binary).write(file.data(),std::streamsize(file.size()));
+    };
+    for (const bool pad : { true, false })
+    {
+        mono(48000,pad);
+        wave::check(wave::read(path).channels == wave::Audio{{.5f,-.5f,.25f}}, "Odd PCM24 data");
+    }
+    for (const std::uint32_t rate : { 22050u, 192000u })
+    {
+        mono(rate,true);
+        std::string reason;
+        try { wave::read(path); } catch (const std::runtime_error& e) { reason = e.what(); }
+        wave::check(reason.find(std::to_string(rate)) != std::string::npos, "Sample rate not named");
+    }
+    std::filesystem::remove(path);
+
     wave::Audio stereo(2, wave::Signal(32000 * 30 + 1, .125f));
     stereo[1].back() = .75f;
     wave::write(path,stereo,32000,3);

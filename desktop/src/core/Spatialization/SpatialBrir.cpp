@@ -1,4 +1,5 @@
 #include "SpatialBrir.h"
+#include "FftPlanCache.h"
 #include "SourceOmniCorrection.h"
 #include "Measurements/SourceCorrectionDesigner.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -143,7 +144,7 @@ std::vector<float> convolve (const std::vector<float>& a, const std::vector<floa
     const auto length = a.size()+b.size()-1;
     int fftSize = 1, order = 0;
     while ((size_t) fftSize < length) { fftSize *= 2; ++order; }
-    juce::dsp::FFT fft (order);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<std::complex<float>> time ((size_t) fftSize), left ((size_t) fftSize), right ((size_t) fftSize);
     for (size_t i = 0; i < a.size(); ++i) time[i] = a[i];
     fft.perform (time.data(), left.data(), false);
@@ -179,7 +180,7 @@ std::optional<double> estimateBassLevel (const PreparedSpatialBrir& source, doub
             if (cancelled (shouldCancel)) { error = "Bass level estimation cancelled."; return {}; }
             int fftSize = 65536, order = 16;
             while ((size_t) fftSize < ear.size()) { fftSize *= 2; ++order; }
-            juce::dsp::FFT fft (order);
+            const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
             std::vector<std::complex<float>> time ((size_t) fftSize), spectrum ((size_t) fftSize);
             for (size_t n = 0; n < ear.size(); ++n) time[n] = ear[n];
             fft.perform (time.data(), spectrum.data(), false);

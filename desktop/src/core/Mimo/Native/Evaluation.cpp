@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "EvaluationPrivate.h"
+#include "Spatialization/MimoConvolver.h"
 #include "FiltersPrivate.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <exception>
+#include <future>
 #include <limits>
 #include <numeric>
+#include <system_error>
+#include <thread>
 
 namespace xtc::mimo::native
 {
@@ -32,43 +39,55 @@ CMat matrixResponse (const Dataset& d, const Model& m, int nfft, const Indices& 
              "Inconsistent IIR feedthrough or parallel section count.");
     const CMat direct = directResponse (m, bins, nfft);
     const CVec lowpass = sosResponse (m.basis.lowpassSos, f);
-    CVec z (f.size());
-    for (int k = 0; k < f.size(); ++k)
-        z[k] = phase (f[k], 1);
+    const auto delayed = [&f] (int samples)
+    {
+        return CVec (f.unaryExpr ([samples] (double hz) { return phase (hz, samples); }));
+    };
+    const CVec z = delayed (1), reference = delayed (m.delay);
+    using Real = Eigen::ArrayXd;
+    const Real zr = z.real(), zi = z.imag();
+    const Real z2r = zr * zr - zi * zi, z2i = 2. * zr * zi;
 
     // Each pole pair is common to all parallel branches. Check that contract
     // before sharing its reciprocal, including for imported realizations.
-    CMat inverse (f.size(), den.size());
+    std::vector<Real> inverseReal (den.size()), inverseImag (den.size());
     for (size_t section = 0; section < den.size(); ++section)
     {
         const auto& a = den[section];
-        for (int k = 0; k < f.size(); ++k)
-            inverse (k, section) = 1. / (a[0] + a[1] * z[k] + a[2] * z[k] * z[k]);
+        const Real re = a[0] + a[1] * zr + a[2] * z2r, im = a[1] * zi + a[2] * z2i;
+        const Real norm = re * re + im * im;
+        inverseReal[section] = re / norm;
+        inverseImag[section] = -im / norm;
     }
 
+    Real sumReal (f.size()), sumImag (f.size()), re (f.size()), im (f.size());
     for (int i = 0; i < d.N; ++i)
         for (int j = 0; j < d.K; ++j)
         {
             const int path = i * d.K + j;
             const auto& sections = m.parallel[path];
             require (sections.size() == den.size(), "Inconsistent parallel IIR section count.");
-            auto column = result.col (path);
-            column.setConstant (m.feed (i, j));
+            sumReal.setConstant (m.feed (i, j));
+            sumImag.setZero();
             for (size_t section = 0; section < den.size(); ++section)
             {
                 const auto& b = sections[section];
                 require (std::equal (b.begin() + 3, b.end(), den[section].begin()),
                          "IIR sections must share their declared denominator.");
-                for (int k = 0; k < f.size(); ++k)
-                    column[k] += (b[0] + b[1] * z[k] + b[2] * z[k] * z[k]) * inverse (k, section);
+                re = b[0] + b[1] * zr + b[2] * z2r;
+                im = b[1] * zi + b[2] * z2i;
+                sumReal += re * inverseReal[section] - im * inverseImag[section];
+                sumImag += re * inverseImag[section] + im * inverseReal[section];
             }
-            for (int k = 0; k < f.size(); ++k)
-            {
-                column[k] *= lowpass[k] * phase (f[k], m.pathDelays (i, j));
-                if (d.primary[j] == i)
-                    column[k] += phase (f[k], m.delay);
-                column[k] *= direct (k, i);
-            }
+            auto column = result.col (path);
+            column.real() = sumReal.matrix();
+            column.imag() = sumImag.matrix();
+            column.array() *= lowpass.array();
+            if (const int delay = m.pathDelays (i, j); delay != 0)
+                column.array() *= delayed (delay).array();
+            if (d.primary[j] == i)
+                column += reference;
+            column.array() *= direct.col (i).array();
         }
     return result;
 }
@@ -77,6 +96,64 @@ namespace evaluation
 {
 namespace
 {
+// Run independent tasks on a few threads, including this one. The caller's own
+// callbacks are used on this thread only; the others see its decision to stop.
+// Tasks start in order, so the error reported is the one a loop would meet first.
+template <typename Task>
+void parallelFor (int count, int workers, const Control& control, const Task& task)
+{
+    std::atomic<int> next { 0 };
+    std::atomic<bool> stopped { false };
+    std::vector<std::exception_ptr> errors (static_cast<size_t> (count));
+    const auto work = [&] (const Control& local)
+    {
+        for (int i; (i = next++) < count;)
+        {
+            try
+            {
+                local.check();
+                task (i, local);
+            }
+            catch (...)
+            {
+                errors[static_cast<size_t> (i)] = std::current_exception();
+                next = count;
+            }
+        }
+    };
+    const auto poll = [&]
+    {
+        if (! stopped && control.cancelled && control.cancelled())
+            stopped = true;
+        return stopped.load();
+    };
+    const Control shared { [&] { return stopped.load(); }, {} };
+    const Control own { poll, control.progress };
+    std::vector<std::future<void>> threads; // Each joins when destroyed.
+    try
+    {
+        for (int i = 1; i < std::min (workers, count); ++i)
+            threads.push_back (std::async (std::launch::async, [&] { work (shared); }));
+    }
+    catch (const std::system_error&) {} // Continue with the threads there are.
+    work (own);
+    for (const auto& thread : threads)
+        while (thread.wait_for (std::chrono::milliseconds (5)) != std::future_status::ready)
+            poll();
+    for (const auto& error : errors)
+        if (error)
+            std::rethrow_exception (error);
+}
+
+// Leave half of the processors to the application, which may be playing audio,
+// and keep the spectra of concurrent positions within 512 MB.
+int workerLimit (const Dataset& d, int nfft)
+{
+    const double bytes = 8. * nfft * (d.N + d.K + 16);
+    const int processors = std::clamp (int (std::thread::hardware_concurrency() / 2), 1, 8);
+    return std::clamp (int (536870912. / bytes), 1, processors);
+}
+
 int evaluationSize (const Dataset& d, const Model& m)
 {
     int support = static_cast<int> (m.fir.cols());
@@ -134,30 +211,33 @@ DirectMetrics evaluateDirect (const Dataset& d, const Model& m, int nfft, const 
 {
     DirectMetrics metrics;
     const Vec full = Vec::LinSpaced (nfft / 2 + 1, 0., sr * .5);
-    for (const auto& filter : m.direct)
+    const auto bins = logBins (m.s.direct_low_hz, std::min (12000., m.s.direct_high_hz), 360, nfft);
+    CMat q (bins.size(), m.direct.size());
+    for (size_t i = 0; i < m.direct.size(); ++i)
     {
         control.check();
+        const auto& filter = m.direct[i];
         const CVec direct = filter.taps.size() == 0 ? sosResponse (filter.sos, full)
                                                     : rfft (filter.taps, nfft);
         require (direct.allFinite(), "Non-finite realized direct EQ.");
         metrics.minimum = std::min (metrics.minimum, db (direct.cwiseAbs().minCoeff()));
         metrics.maximum = std::max (metrics.maximum, db (direct.cwiseAbs().maxCoeff()));
+        for (size_t k = 0; k < bins.size(); ++k)
+            q (k, i) = direct[bins[k]];
     }
     if (! m.s.direct_enabled)
         return metrics;
 
-    const auto bins = logBins (m.s.direct_low_hz, std::min (12000., m.s.direct_high_hz), 360, nfft);
-    const CMat q = directResponse (m, bins, nfft);
-    std::vector<Vec> spectra;
+    std::vector<Vec> spectra (static_cast<size_t> (d.P * d.N));
     Mat levels (d.P, d.N);
     Vec trainLevels = Vec::Zero (d.N);
-    for (int p = 0; p < d.P; ++p)
-        for (int i = 0; i < d.N; ++i)
-        {
-            control.check();
-            spectra.push_back (directWindowDb (d, p, i, bins, nfft));
-            levels (p, i) = median (spectra.back());
-        }
+    parallelFor (d.P * d.N, workerLimit (d, nfft), control, [&] (int cell, const Control&)
+    {
+        const int p = cell / d.N, i = cell % d.N;
+        auto& spectrum = spectra[static_cast<size_t> (cell)];
+        spectrum = directWindowDb (d, p, i, bins, nfft);
+        levels (p, i) = median (spectrum);
+    });
     for (const int p : d.train)
         trainLevels += levels.row (p).transpose();
     trainLevels /= static_cast<double> (d.train.size());
@@ -202,6 +282,12 @@ struct AcousticMetrics
     Var seats = list();
     double magnitude = 0, angle = 0, worsening = -std::numeric_limits<double>::infinity();
 
+    struct Seat
+    {
+        Var row;
+        double magnitude = 0, angle = 0, worsening = -std::numeric_limits<double>::infinity();
+    };
+
     AcousticMetrics (const Dataset& d, const Model& m, int nfft)
     {
         for (const int k : denseBins (nfft))
@@ -215,8 +301,17 @@ struct AcousticMetrics
         targets = targetResponse (d, m, f);
     }
 
-    void add (const Dataset& d, const Model& m, int p, const Prediction& response)
+    void add (const Seat& seat)
     {
+        magnitude = std::max (magnitude, seat.magnitude);
+        angle = std::max (angle, seat.angle);
+        worsening = std::max (worsening, seat.worsening);
+        seats.append (seat.row);
+    }
+
+    Seat inspect (const Dataset& d, const Model& m, int p, const Prediction& response) const
+    {
+        Seat seat;
         auto inputs = list();
         for (int j = 0; j < d.K; ++j)
         {
@@ -239,9 +334,9 @@ struct AcousticMetrics
             degrees = std::sqrt (degrees / double (f.size()));
             require (std::isfinite (mag) && std::isfinite (before) && std::isfinite (degrees),
                      "Non-finite realized MIMO acoustic errors.");
-            magnitude = std::max (magnitude, mag);
-            angle = std::max (angle, degrees);
-            worsening = std::max (worsening, mag - before);
+            seat.magnitude = std::max (seat.magnitude, mag);
+            seat.angle = std::max (seat.angle, degrees);
+            seat.worsening = std::max (seat.worsening, mag - before);
 
             auto input = obj();
             put (input, "input", d.inputs[j]);
@@ -250,9 +345,9 @@ struct AcousticMetrics
             put (input, "phase_rms_deg", degrees);
             inputs.append (input);
         }
-        auto row = location (d, p);
-        put (row, "inputs", inputs);
-        seats.append (row);
+        seat.row = location (d, p);
+        put (seat.row, "inputs", inputs);
+        return seat;
     }
 };
 
@@ -282,6 +377,8 @@ struct Objective
     int stride = 0;
     double scale, maximumRatio = 0;
     Var rows = list();
+
+    struct Seat { std::vector<Var> rows; double maximumRatio = 0; };
 
     Objective (const Dataset& d, const Model& m) : scale (amp (m.targetDb))
     {
@@ -356,8 +453,16 @@ struct Objective
         realizedLoss += s.early_weight * earlyAfter + s.late_weight * lateAfter;
     }
 
-    void add (const Dataset& d, const Model& m, int p, const Prediction& response, int step)
+    void add (const Seat& seat)
     {
+        maximumRatio = std::max (maximumRatio, seat.maximumRatio);
+        for (const auto& row : seat.rows)
+            rows.append (row);
+    }
+
+    Seat inspect (const Dataset& d, const Model& m, int p, const Prediction& response, int step) const
+    {
+        Seat seat;
         for (int j = 0; j < d.K; ++j)
         {
             const int primary = d.primary[j];
@@ -380,12 +485,13 @@ struct Objective
             require (std::isfinite (ratio) && std::isfinite (before),
                      "Non-finite realized MIMO position loss.");
             if (d.splits[p] == "train")
-                maximumRatio = std::max (maximumRatio, ratio);
+                seat.maximumRatio = std::max (seat.maximumRatio, ratio);
             put (row, "baseline_loss", before);
             put (row, "realized_loss", after);
             put (row, "loss_ratio", ratio);
-            rows.append (row);
+            seat.rows.push_back (row);
         }
+        return seat;
     }
 
     Var report (const Settings& s) const
@@ -406,6 +512,76 @@ struct Objective
         return result;
     }
 };
+
+// The diagnostics of one position do not depend on any other. Only the filters
+// are shared, so a dataset with that position alone gives the same rows.
+Dataset singlePosition (const Dataset& d, int p)
+{
+    Dataset one;
+    one.P = 1;
+    one.N = d.N;
+    one.K = d.K;
+    one.primary = d.primary;
+    for (int i = 0; i < d.N; ++i)
+        one.impulses.push_back (d.ir (p, i));
+    one.arrivals = d.arrivals.row (p);
+    one.directEnds = d.directEnds.row (p);
+    one.lengths = d.lengths.row (p);
+    one.weights = d.weights.segment (p, 1);
+    one.low = d.low;
+    one.high = d.high;
+    one.positions = { d.positions[p] };
+    one.splits = { d.splits[p] };
+    one.speakers = d.speakers;
+    one.inputs = d.inputs;
+    one.timingQualified = d.timingQualified;
+    return one;
+}
+
+Diagnostics measurePositions (const Dataset& d, const Model& m, int nfft, const Control& control, const Visitor& visit)
+{
+    const int workers = std::min (d.P, workerLimit (d, nfft));
+    if (workers == 1)
+        return measure (d, m, nfft, control, visit);
+    std::vector<Diagnostics> parts (static_cast<size_t> (d.P));
+    parallelFor (d.P, workers, control, [&] (int p, const Control& local)
+    {
+        local.report ("Validation: position " + String (p + 1) + " / " + String (d.P));
+        parts[static_cast<size_t> (p)] = measure (singlePosition (d, p), m, nfft, Control { local.cancelled, {} },
+            [&visit, p] (int, const Prediction& prediction) { visit (p, prediction); });
+    });
+
+    // The filters are the same everywhere; the drive scan of the first position
+    // is the one a single pass would report. Everything else is in rows.
+    Diagnostics result { parts.front().drive, parts.front().etc, list() };
+    auto reports = list();
+    for (const auto& part : parts)
+    {
+        for (const auto& row : *part.late.getArray())
+            result.late.append (row);
+        for (const auto& row : *part.etc["per_position_input"].getArray())
+            reports.append (row);
+    }
+    put (result.etc, "per_position_input", reports);
+    auto& bands = *result.etc["bands"].getArray();
+    for (int b = 0; b < bands.size(); ++b)
+    {
+        Vec changes (d.P * d.K), fractions (d.P * d.K);
+        for (int cell = 0; cell < changes.size(); ++cell)
+        {
+            const auto& row = reports[cell * bands.size() + b];
+            require (row["center_hz"] == bands[b]["center_hz"], "Inconsistent band diagnostics.");
+            for (const auto& window : *row["windows"].getArray())
+                if (int (window["window_ms"][0]) == 80)
+                    changes[cell] = window["change_db"];
+            fractions[cell] = row["late_80_300_fraction_change_db"];
+        }
+        put (bands.getReference (b), "late_80_300_change_median_db", median (changes));
+        put (bands.getReference (b), "late_80_300_change_worst_db", changes.maxCoeff());
+        put (bands.getReference (b), "late_fraction_change_median_db", median (fractions));
+    }
+    return result;
+}
 } // namespace
 } // namespace evaluation
 
@@ -419,17 +595,25 @@ Var evaluate (const Dataset& d, const Model& m, const Control& control)
     const auto direct = evaluateDirect (d, m, nfft, control);
     AcousticMetrics acoustic (d, m, nfft);
     Objective objective (d, m);
-    const auto measurements = measure (d, m, nfft, control, [&] (int p, const Prediction& prediction)
+    // Written by several threads, one element each, and added up in order.
+    std::vector<AcousticMetrics::Seat> seats (static_cast<size_t> (d.P));
+    std::vector<Objective::Seat> losses (static_cast<size_t> (d.P));
+    const auto measurements = measurePositions (d, m, nfft, control, [&] (int p, const Prediction& prediction)
     {
-        acoustic.add (d, m, p, prediction);
+        seats[static_cast<size_t> (p)] = acoustic.inspect (d, m, p, prediction);
+        auto& loss = losses[static_cast<size_t> (p)];
         // The objective is defined on the design FFT grid. Every design bin
         // exists in a longer zero-padded transform, except when the holdout
         // itself would have been truncated by the original transform.
         if (d.lengths.row (p).maxCoeff() > m.nfft || m.fir.cols() > m.nfft)
-            objective.add (d, m, p, predict (d, m, p, m.nfft, control), 1);
+            loss = objective.inspect (d, m, p, predict (d, m, p, m.nfft, Control {}), 1);
         else
-            objective.add (d, m, p, prediction, nfft / m.nfft);
+            loss = objective.inspect (d, m, p, prediction, nfft / m.nfft);
     });
+    for (const auto& seat : seats)
+        acoustic.add (seat);
+    for (const auto& seat : losses)
+        objective.add (seat);
     const auto& drive = measurements.drive;
     const double worstRow = drive["maximum_row_gain_linear"];
     const double worstCell = drive["maximum_cell_cap_excess"];
@@ -472,7 +656,18 @@ Var evaluate (const Dataset& d, const Model& m, const Control& control)
     put (report, "positions", acoustic.seats);
     put (report, "warnings", d.warnings);
     put (report, "solver", m.stats);
-    put (report, "additional_reference_delay_ms", s.reference_delay_ms + s.new_runtime_latency_ms);
+    const bool partitioned = s.fir() && !s.source() && m.fir.cols() > 1
+        && !m.fir.rightCols (m.fir.cols() - 1).isZero (0.);
+    const int buffer = partitioned ? spatial::MimoConvolver::partitionSize : 0;
+    // Physical installation with no previous buffering credit is a separate
+    // check from offline coefficient qualification. Preserve both results.
+    if (! s.source())
+        put (gates, "processing_buffer_budget", buffer <= std::round (s.new_runtime_latency_ms * sr / 1000.));
+    put (report, "additional_reference_delay_ms", (m.delay + buffer) * 1000. / sr);
+    put (report, "reserved_delay_ms", s.reference_delay_ms + s.new_runtime_latency_ms);
+    put (report, "processing_latency_samples", buffer);
+    put (report, "iir_decay_limit_active", !s.fir() && s.iir_pole_strategy == "adaptive");
+    put (report, "evaluation_fft_size", nfft);
     put (report, "evaluation_band_hz", list ({ s.correction_low_hz, .65 * s.support_high_hz }));
     put (report, "target_level_db", m.targetDb);
     put (report, "worst_position_magnitude_rms_db", acoustic.magnitude);

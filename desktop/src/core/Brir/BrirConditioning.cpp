@@ -1,4 +1,5 @@
 #include "BrirConditioning.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 
@@ -129,7 +130,8 @@ std::vector<float> applyFdwToImpulseCancellable (
 
     const auto fftSize = nextPowerOfTwo ((int) input.size());
     const auto fftOrder = (int) std::log2 ((double) fftSize);
-    juce::dsp::FFT fft (fftOrder);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrder);
+    const auto& fft = fftPlan.fft();
     std::vector<juce::dsp::Complex<float>> spectrum ((size_t) fftSize);
     std::vector<juce::dsp::Complex<float>> timeDomain ((size_t) fftSize);
 

@@ -75,13 +75,37 @@ void addChannelToLinkGroup (std::vector<LinkGroup>& groups, int groupIndex, int 
 
     const auto existing = findLinkGroupIndex (groups, groups[(size_t) groupIndex].layer, channelIndex);
     if (existing >= 0 && existing != groupIndex)
+    {
+        // A two-member group disappears with its member and shifts the later ones.
+        const auto groupsBefore = groups.size();
         removeChannelFromLinkGroup (groups, existing, channelIndex);
-
-    if (! juce::isPositiveAndBelow (groupIndex, (int) groups.size()))
-        return;
+        if (groups.size() < groupsBefore && existing < groupIndex)
+            --groupIndex;
+    }
 
     auto& group = groups[(size_t) groupIndex];
     if (std::find (group.memberChannels.begin(), group.memberChannels.end(), channelIndex) == group.memberChannels.end())
         group.memberChannels.push_back (channelIndex);
+}
+
+void copyLinkedChannelSettings (RoutingState& state, ChannelLayer layer, int hostChannel)
+{
+    const auto groupIndex = findLinkGroupIndex (state.linkGroups, layer, hostChannel);
+    if (! isLinkGroupHost (state.linkGroups, groupIndex, hostChannel))
+        return;
+    const auto copy = [&] (auto& channels)
+    {
+        if (! juce::isPositiveAndBelow (hostChannel, (int) channels.size()))
+            return;
+        const auto host = channels[(size_t) hostChannel];
+        for (const auto member : state.linkGroups[(size_t) groupIndex].memberChannels)
+            if (member != hostChannel && juce::isPositiveAndBelow (member, (int) channels.size()))
+            {
+                channels[(size_t) member].dsp = host.dsp;
+                channels[(size_t) member].convolution = host.convolution;
+            }
+    };
+    if (layer == ChannelLayer::inputSource) copy (state.inputChannels);
+    else copy (state.outputChannels);
 }
 } // namespace xtc

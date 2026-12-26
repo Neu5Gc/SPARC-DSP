@@ -190,7 +190,11 @@ public:
     // Control-thread snapshot for deferred saved-routing restoration.
     bool isRoutingRestoreReady() noexcept;
     std::uint64_t getRoutingRestoreGeneration() const noexcept
-    { return xtcProcessorGeometryRevision.load (std::memory_order_acquire); }
+    {
+        // Keep bit zero reserved for an in-progress primary geometry change.
+        return xtcProcessorGeometryRevision.load (std::memory_order_acquire)
+             + 2ull * loopbackCapture.getFormatGeneration();
+    }
 
     /** Builds all static convolution partitions and runtime storage without
         taking the audio callback lock. Intended for an existing worker job. */
@@ -286,6 +290,9 @@ public:
     double getInputCeilingDb() const noexcept {return inputCeilingDb.load();}
     double getRecommendedInputDb() const noexcept {return recommendedInputDb.load();}
     bool hasInputCeiling() const noexcept {return inputCeilingReady.load();}
+    // The accepted graph has no input that reaches an output, so there is nothing to calibrate
+    // and nothing plays. This is not a filter failure. Message thread only.
+    bool hasSilentRmsReference() const;
     // Message-thread document/transaction bookkeeping. A derived safety clamp
     // is not a user edit; any intervening ordinary routing revision breaks this
     // contiguous range, so a newer authored change cannot be hidden by a clamp.
@@ -319,7 +326,9 @@ public:
     // Message/control thread only. Project-owned device intent; never selects an
     // unrelated default output when a saved device cannot be opened.
     juce::var captureAudioDeviceConfiguration() const;
-    bool restoreAudioDeviceConfiguration(const juce::var&, juce::String& error);
+    // Not chosen: the primary is the system default that the settings must not name.
+    // Missing: the primary may be gone or busy, and the engine then waits for it instead of refusing.
+    bool restoreAudioDeviceConfiguration(const juce::var&, juce::String& error, bool primaryChosen = true, bool primaryMissing = false);
     bool resetAudioDeviceConfiguration(juce::String& error);
     juce::String serialiseAuxOutputDeviceState() const;
     std::vector<juce::String> serialiseAuxOutputDeviceStates() const;
@@ -335,7 +344,7 @@ public:
     double getCommonOutputPresentationMs() const noexcept
     { return 1000.0 * commonOutputPresentationFrames.load() / 48000.0; }
     bool applyCommonOutputDeviceTiming (double sampleRate, int bufferSize, juce::String& error);
-    bool applyDeviceStateXml (const juce::String& stateXml, juce::String& error);
+    bool applyDeviceStateXml (const juce::String& stateXml, juce::String& error, bool chosen = true);
     void handleOutputDeviceConfigurationChanged();
     void setInputChannelMuted (int channel, bool shouldBeMuted);
     bool isInputChannelMuted (int channel) const noexcept;
@@ -398,13 +407,16 @@ public:
 
 private:
     friend struct AudioEngineTestAccess;
-    friend struct AsioInputTestAccess;
+    friend struct CoreEngineTestAccess;
+    friend struct CaptureEngineTestAccess;
+    friend struct RoomUiEngineTestAccess;
     friend struct SpatialEngineTestAccess;
 
     struct RoutingFrontEndRuntime;
     static constexpr double routingFrontEndTransitionSeconds = 0.050;
 
     void recompileRoutingPlan (const RoutingState& source);
+    void recompileRoutingPlan (const RoutingState& source, int inputCount, int outputCount);
     void applyCompiledRoutingState();
     void prepareProcessingObjects (double sampleRate, int maximumBlockSize);
     void syncRuntimeStateToRouting();
@@ -420,6 +432,7 @@ private:
     void applyRequestedXtcInputGain() noexcept;
     bool installPreparedStaticFiltersLocked (
         PreparedStaticFilterInstall& prepared,
+        std::uint64_t admittedGeneration,
         bool startBypassed,
         std::unique_ptr<StaticStftProcessor>& previousProcessor,
         std::unique_ptr<StaticStftProcessor>& retiredTransitionProcessor);
@@ -432,7 +445,7 @@ private:
     int getPrimaryOutputChannelCount() const noexcept;
     int getAuxOutputChannelCount() const noexcept;
     int getAuxOutputChannelCountBefore (int index) const noexcept;
-    void syncAuxOutputsToPrimaryTiming();
+    bool syncAuxOutputsToPrimaryTiming(juce::String& error);
     // Control/lifecycle only; primary -> independent aux callback -> ring mutation.
     void refreshOutputTransport (bool force = false);
     void dispatchOutputTransport (juce::AudioBuffer<float>& source, float* const* outputs,
@@ -448,8 +461,12 @@ private:
 
     std::atomic<std::uint64_t> outputPlantRevision {0};
     juce::String lastOutputTopologyIdentifier;
-    juce::AudioDeviceManager deviceManager;
-    AudioDeviceRecovery deviceRecovery { deviceManager };
+    // A driver may run a nested message loop and destroy the engine during
+    // open(). Keep the manager and recovery together until that call returns.
+    struct PrimaryDeviceState;
+    const std::shared_ptr<PrimaryDeviceState> primaryState;
+    juce::AudioDeviceManager& deviceManager;
+    AudioDeviceRecovery& deviceRecovery;
     std::atomic<int> confirmedPrimaryOutputChannels { 0 };
     bool manualRecoveryPending = false;
     double nextLoopbackRecoveryMs = 0.0;
@@ -507,7 +524,8 @@ private:
     std::unique_ptr<RoutingFrontEndRuntime> frontEndRuntime;
     std::unique_ptr<RoutingFrontEndRuntime> fadingFrontEndRuntime;
     WasapiLoopbackCapture loopbackCapture;
-    std::vector<std::unique_ptr<AuxOutputDeviceSink>> auxOutputSinks;
+    // Control takes a lifetime snapshot across driver calls. The callback only borrows.
+    std::vector<std::shared_ptr<AuxOutputDeviceSink>> auxOutputSinks;
     juce::AudioBuffer<float> primaryTransportHistory;
     std::atomic<int> commonOutputPresentationFrames { 0 };
     std::uint64_t outputTransportSignature = 0;
@@ -529,6 +547,8 @@ private:
     // path, never from the audio callback.
     std::unique_ptr<StaticStftProcessor> staticStftTransitionOldProcessor;
     bool staticFilterTransitionActive = false;
+    // The installed Scene owns its immutable bank. Valid only until that Scene changes.
+    bool retainSceneXtc = false;
     std::uint64_t nextStaticFilterTransitionId = 1;
     std::atomic<std::uint64_t> activeStaticFilterTransitionId { 0 };
     std::atomic<std::uint64_t> completedStaticFilterTransitionId { 0 };

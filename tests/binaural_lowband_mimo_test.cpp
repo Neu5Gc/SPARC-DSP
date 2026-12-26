@@ -2,6 +2,7 @@
 #include "Measurements/BinauralMimoMetrics.h"
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -11,6 +12,7 @@
 #include <numbers>
 #include <random>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 using namespace acoustic;
@@ -693,6 +695,109 @@ Channels multi(int n) {
 
 // Check each component in its own +/-5 Hz neighborhood as well as the
 // entire late band. A strong mode must not conceal amplification elsewhere.
+// Results of the direct implementation: a dense design matrix, a transform per
+// path and every frequency interval certified. Shortcuts must not move them.
+void directImplementation() {
+    struct Case {
+        const char* name;
+        Channels input;
+        Settings s;
+        std::array<double, 9> expected; // alpha, its bound, three drives, two moduli, two fit terms
+    };
+    Settings hard;
+    hard.regularization = .01;
+    hard.analysisHorizonMs = 95;
+    hard.filterLengthMs = 70;
+    hard.maxRowDriveDb = 30;
+    auto wood = hard;
+    wood.filterLengthMs = 125;
+    wood.maxRowDriveDb = 1.5;
+    const Case cases[] {
+        {"primal", room(1), {}, {1, 1, 1.5048895544902, 1.5048895544902, 1.5048895544902, .4836387852137, .4836387851968,
+                                 -9.520430016221803e-05, 3.55164500695861e-05}},
+        {"PCG", room(4), {}, {1, 1, 2.3445947575014, 2.0378122067124, 1.0567718661336, .7014387737484, .1851536486464,
+                              -.00011194746831487716, 4.636085064657079e-05}},
+        {"clamped primal", room(2), hard, {.2448351304662, 1, 6.5990064280341, 6.5988526946524, 4.2652709222413,
+                              .4130668002399, .0500000000001, -9.738181275758032e-05, 4.637172868487256e-05}},
+        {"dual", room(2), wood, {.0185804026452, .0185804026452, 1.4999999719506, 1.4996543657623, .8613785734072,
+                              .9149515258128, .8410480473064, -.00010565200825838425, 5.071521212746468e-05}},
+        {"delayed mode", delayedMode(), {}, {.4692850260653, .6861649754983, 4.4254655898066, 4.4254655898066, 4.4254655898066,
+                              .0500000000453, .0500000000003, -.0029278528304906046, .001078647055090627}}};
+    for (const auto& c : cases) {
+        const auto r = run(c.input, c.s);
+        checkModel(c.input, r, c.s);
+        const auto& fit = r.fits[0];
+        const std::array<double, 9> actual {r.appliedAlpha, r.analyticAlphaBound, r.maxCoherentRowDriveDb,
+            r.maxEqualPhaseRowDriveDb, r.maxRssRowDriveDb, r.minDiagonalModulus, r.minDeterminantModulus,
+            fit.linear, fit.quadratic};
+        double worst = 0;
+        for (size_t i = 0; i < actual.size(); ++i)
+            worst = std::max(worst, std::abs(actual[i]/c.expected[i]-1));
+        std::cout << "direct implementation, " << c.name << ": relative difference " << worst << '\n';
+        expect(worst < 1e-7, std::string("result moved: ")+c.name);
+        // The number and the timing of threads must not matter.
+        const auto again = run(c.input, c.s);
+        expect(again.deltaFilters == r.deltaFilters && again.appliedAlpha == r.appliedAlpha &&
+               again.minDeterminantModulus == r.minDeterminantModulus, "not reproducible");
+        for (size_t p = 0; p < c.input.size(); ++p)
+            expect(again.responses[p].ears == r.responses[p].ears, "response not reproducible");
+    }
+}
+
+// A request may be visible to a single call only, at any stage.
+void cancellation() {
+    const auto caller = std::this_thread::get_id();
+    int total = 0, stops = 0;
+    bool foreign = false;
+    const auto c = room(4, 8000);
+    Settings s;
+    s.filterLengthMs = 60;
+    s.analysisHorizonMs = 200;
+    const auto attempt = [&](int stop) {
+        total = 0;
+        return designBinauralLowBandMimo(c, 8000, s, [&] {
+            foreign |= std::this_thread::get_id() != caller;
+            return ++total == stop;
+        });
+    };
+    const auto cancelled = [](const Result& r) {
+        return !r && r.cancelled && r.responses.empty() && r.deltaFilters.empty();
+    };
+    expect(bool(attempt(0)) && total > 20, "uncancelled design");
+    for (int stop = 1, limit = total; stop <= limit; stop += 1+stop/8) {
+        const auto r = attempt(stop);
+        if (total < stop) continue; // Other threads took more of the work this time.
+        ++stops;
+        expect(cancelled(r), "lost cancellation");
+    }
+    // The first direction has little to fit, the second a large direct solve.
+    // A long pause between calls then means that the caller only waits for
+    // another thread. The request must reach that one.
+    auto uneven = room(2);
+    for (auto& ear : uneven[0].ears) ear.resize(3000);
+    Settings slow;
+    slow.filterLengthMs = 250;
+    int requests = 0;
+    auto last = std::chrono::steady_clock::now();
+    const auto waiting = designBinauralLowBandMimo(uneven, rate, slow, [&] {
+        const auto now = std::chrono::steady_clock::now();
+        const bool stop = !requests && now-last > std::chrono::milliseconds(4);
+        requests += stop;
+        last = now;
+        return stop;
+    });
+    expect(requests ? cancelled(waiting) : bool(waiting), "cancellation lost while waiting");
+    bool threw = false;
+    const auto failed = designBinauralLowBandMimo(c, 8000, s, [&]() -> bool {
+        if (threw) return false;
+        threw = true;
+        throw std::runtime_error("callback failed");
+    });
+    expect(!failed && !failed.cancelled && failed.error == "callback failed", "callback error");
+    std::cout << "cancelled at " << stops << " stages\n";
+    expect(stops > 8 && !foreign, "callback used by another thread");
+}
+
 void modeLevels(const BinauralMimoChannel& before, const BinauralMimoChannel& after, double high) {
     for (int e = 0; e < 2; ++e) {
         auto x = before.ears[e];
@@ -742,6 +847,108 @@ void sweep() {
     }
 }
 
+Channels shortEcho(int shift) {
+    Channels c(2);
+    for (int p = 0; p < 2; ++p) for (int e = 0; e < 2; ++e) {
+        const int d = 80+p+(p == e ? 0 : 9);
+        auto& x = c[p].ears[e];
+        x.resize(8192);
+        c[p].directSamples[e] = d;
+        x[d] = p == e ? .8f : .45f;
+        if (shift) x[d+shift] = shift == 500 ? -.12f : (shift == 280 ? .17f : .22f);
+    }
+    return c;
+}
+
+void lateEnergyBoundary() {
+    const auto c = shortEcho(500);
+    // The exclusive end is direct + 501 samples. A true prefix may stop
+    // early, but equality or even a fraction more must check the full tail.
+    Settings s;
+    s.analysisHorizonMs = 10.43;
+    expect(run(c, s).outcome == BinauralMimoOutcome::corrected, "explicit prefix ignored");
+    for (double ms : {10.45, 10.4375, 10.46}) {
+        s.analysisHorizonMs = ms;
+        const auto r = run(c, s);
+        expect(r.outcome == BinauralMimoOutcome::lateEnergyFallback && r.appliedAlpha == 0,
+               "short support treated as a truncated decay");
+        for (size_t p = 0; p < c.size(); ++p) {
+            expect(r.responses[p].ears == c[p].ears, "boundary fallback changed response");
+            for (const auto& filter : r.deltaFilters[p]) expect(filter.empty(), "boundary correction retained");
+        }
+    }
+
+    // At 48 kHz, 80.5024 + 11.0312 ms is exactly sample 610, but the
+    // floating-point sum can land one ULP below the exclusive support end.
+    auto fractional = shortEcho(529);
+    for (auto& channel : fractional)
+        for (auto& direct : channel.directSamples) direct += .5024;
+    s.analysisHorizonMs = 11.0312;
+    const auto boundary = run(fractional, s);
+    expect(boundary.outcome == BinauralMimoOutcome::lateEnergyFallback && boundary.appliedAlpha == 0,
+           "fractional direct arrival bypassed late energy guard");
+    near(boundary.fits[0].analysisEndSeconds[0]*rate, 610, 1e-10, "support lost its final sample");
+    s.analysisHorizonMs -= 1e-9;
+    const auto prefix = run(fractional, s);
+    expect(prefix.outcome == BinauralMimoOutcome::corrected, "genuine fractional prefix ignored");
+    near(prefix.fits[0].analysisEndSeconds[0]*rate, 609, 1e-10, "fractional prefix rounded up");
+}
+
+void lateEnergyGuard() {
+    for (int shift : {280, 500, 1450, 0}) {
+        const auto c = shortEcho(shift);
+        const auto r = run(c, {});
+        const auto late = measureLateLowBandSpatialMetrics(c[0], r.responses[0]);
+        std::cout << "short echo " << shift << " alpha " << r.appliedAlpha << " late L/R "
+                  << late.earEnergyDeltaDb[0] << "/" << late.earEnergyDeltaDb[1] << '\n';
+        const auto outcome = shift ? BinauralMimoOutcome::lateEnergyFallback : BinauralMimoOutcome::nothingToFit;
+        expect(r.outcome == outcome && r.fits[0].outcome == outcome && r.fits[1].outcome == outcome,
+               "missing identity reason");
+        expect(r.appliedAlpha == 0 && r.maxCoherentRowDriveDb == 0 && r.maxRssRowDriveDb == 0 &&
+               r.minDiagonalModulus == 1 && r.minDeterminantModulus == 1, "identity diagnostics");
+        for (size_t p = 0; p < c.size(); ++p) {
+            expect(r.responses[p].ears == c[p].ears, "fallback must restore exact support");
+            for (const auto& filter : r.deltaFilters[p]) expect(filter.empty(), "fallback retained correction");
+        }
+    }
+}
+
+void mixedSupport() {
+    auto c = room(2, rate, 67);
+    for (int e = 0; e < 2; ++e) {
+        auto& ear = c[0].ears[e];
+        std::fill(ear.begin()+size_t(c[0].directSamples[e])+1, ear.end(), 0.f);
+    }
+    const auto r = run(c, {});
+    expect(r.outcome == BinauralMimoOutcome::corrected &&
+           r.fits[0].outcome == BinauralMimoOutcome::nothingToFit &&
+           r.fits[1].outcome == BinauralMimoOutcome::corrected,
+           "mixed fit status");
+    expect(r.responses[0].ears == c[0].ears && r.responses[1].ears != c[1].ears,
+           "skipped direction must retain its original samples");
+}
+
+void auditMode() {
+    Channels c(2);
+    for (int p = 0; p < 2; ++p) for (int e = 0; e < 2; ++e) {
+        const int d = 80+p+(p == e ? 0 : 9);
+        c[p].directSamples[e] = d;
+        auto& x = c[p].ears[e];
+        x.resize(19457);
+        x[d] = p == e ? .8f : .45f;
+        for (int i = d+350; i < int(x.size()); ++i) {
+            const double t = (i-d-350)/rate;
+            x[i] = float(.0037*std::exp(-15*t)*std::sin(2*pi*51*t+.1*p+.13*e));
+        }
+    }
+    const auto r = run(c, {});
+    checkModel(c, r, {});
+    const auto late = measureLateLowBandSpatialMetrics(c[0], r.responses[0]);
+    std::cout << "51 Hz alpha " << r.appliedAlpha << " late L/R dB "
+              << late.earEnergyDeltaDb[0] << "/" << late.earEnergyDeltaDb[1] << '\n';
+    expect(late.earEnergyDeltaDb[0] < -20 && late.earEnergyDeltaDb[1] < -20, "51 Hz regression");
+}
+
 void synthetic() {
     for (double high : {150., 200.}) for (int n : {1, 2, 4}) {
         const auto c = room(n);
@@ -778,11 +985,17 @@ void synthetic() {
 int main() {
     std::cout << std::setprecision(10) << std::unitbuf;
     try {
+        lateEnergyBoundary();
+        auditMode();
+        lateEnergyGuard();
+        mixedSupport();
         roots();
         decayAndDelay();
         spatial();
         identityAndArrival();
         minimumPhase();
+        directImplementation();
+        cancellation();
         solvers();
         basis();
         edgeCases();

@@ -83,6 +83,8 @@ public:
     RetargetableBrirConvolver(const RetargetableBrirConvolver&) = delete;
     RetargetableBrirConvolver& operator=(const RetargetableBrirConvolver&) = delete;
 
+    // Storage and work of a bank with these dimensions; prepare() uses the same numbers.
+    static Resources requirement(int inputs, int sourceStates, int listenerStates, int longest, bool shortPartitions=false) noexcept;
     // Transactional: invalid/oversized bank leaves old filters/history intact.
     bool prepare(int inputs, int maximumCallback, const Bank&, std::string& error,bool shortPartitions=false,bool optimizeLayout=true);
     // optimizeLayout=false retains the original addressing/SSE2 MAC order for
@@ -111,6 +113,11 @@ public:
     // are allowed; do not reuse generations while work is outstanding. Ready
     // eligibility is checked at audio adoption, not at callback completion.
     void setLiveGenerationSource(const std::atomic<std::uint64_t>*) noexcept;
+    // Control-thread observations with a stable prepared state. Unlike stats(),
+    // these can be read during playback. Serialize with process/reset when
+    // matching both generations to one request at a callback boundary.
+    std::uint64_t committedLiveGeneration() const noexcept;
+    std::uint64_t appliedLiveGeneration() const noexcept;
     // Adopted at the START of the next input partition. A mid-partition request
     // never changes the emission tags of samples already stored in that partition.
     // Live mode accepts only sourceState == input; still process-owner only.

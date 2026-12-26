@@ -1,5 +1,7 @@
 #include "AudioStatusComponent.h"
+#include "PlatformText.h"
 #include "UiTheme.h"
+#include "HeadTracking/TrackingMessageText.h"
 #include "Ui/Spatial/PlaybackReadiness.h"
 #include <cmath>
 #include <algorithm>
@@ -110,7 +112,7 @@ void AudioStatusComponent::updateReadoutSnapshot(const RealtimeAudioDiagnostics&
         +juce::String::fromUTF8(" | 48 kHz 출력 ")+juce::String(value.outputRateReady?juce::String::fromUTF8("준비됨"):juce::String::fromUTF8("차단됨"))
         +juce::String::fromUTF8(" | 프로그램 억제 ")+juce::String(value.programSuppressed?juce::String::fromUTF8("켜짐"):juce::String::fromUTF8("꺼짐"))
         +juce::String::fromUTF8(" | 완료된 콜백 ")+juce::String((juce::int64)value.callbackCount)
-        +"\n"+engine.getFixedRmsStatus()+"\n"+engine.getSceneTrackingStatus());
+        +"\n"+head_tracking::trackingStatusText(engine.getFixedRmsStatus()+"\n"+engine.getSceneTrackingStatus()));
     const bool stale=callbackProgress.stalled(value,juce::Time::getMillisecondCounter());
     auto readinessText=playbackReadiness(value,engine.isSystemPresetTransactionActive(),stale,engine.isFixedRmsCalibrationPending());
     if(value.playbackOutputHeld && readOutputHoldReason)
@@ -124,7 +126,7 @@ void AudioStatusComponent::updateReadoutSnapshot(const RealtimeAudioDiagnostics&
     const bool inputBlocked=avrInput&&input.renderBlocked;
     const auto source=avrInput?juce::String("SPARC Virtual AVR")
         :mode==ProcessorInputSourceMode::wasapiSystemLoopback?juce::String::fromUTF8("시스템 재생음")
-        :mode==ProcessorInputSourceMode::wasapiPhysicalInput?juce::String::fromUTF8("WASAPI 입력")
+        :mode==ProcessorInputSourceMode::wasapiPhysicalInput?ui::separateInputName()
         :juce::String::fromUTF8("오디오 장치 입력");
     const auto inputState=inputBlocked?juce::String::fromUTF8("렌더링 차단")
         :inputDisconnected?(avrInput&&input.connecting?juce::String::fromUTF8("연결 중")
@@ -169,7 +171,7 @@ void AudioStatusComponent::updateReadoutSnapshot(const RealtimeAudioDiagnostics&
             +" | driver drops "+juce::String((juce::int64)input.driverDrops)+" | resets "+juce::String((juce::int64)input.resets)
             +" | generation "+juce::String((juce::int64)input.generation)+" | sequence "+juce::String((juce::int64)input.sequence));
     else if(capturedInput)
-        put(inputDetails,"WASAPI: running "+juce::String(capture.running?"yes":"no")+" | device "+capture.deviceName
+        put(inputDetails,(mode==ProcessorInputSourceMode::wasapiSystemLoopback?ui::systemCaptureName():ui::separateInputName())+": running "+juce::String(capture.running?"yes":"no")+" | device "+capture.deviceName
             +" | channels "+juce::String(capture.sourceChannels)+"\nCapture error: "+capture.lastError);
     else put(inputDetails,juce::String::fromUTF8("입력 장치 활성 채널: ")+juce::String(activeInputChannels));
     put(readiness,readinessText);

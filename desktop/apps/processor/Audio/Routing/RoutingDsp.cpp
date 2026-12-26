@@ -373,13 +373,9 @@ void MonoConvolutionBlock::rebuildForCurrentState()
     spec.maximumBlockSize = (juce::uint32) maximumBlockSize;
     spec.numChannels = 1;
 
-    for (auto& convolver : customConvolvers)
-        convolver->prepare (spec);
     for (auto& buffer : workingBuffers)
         buffer.setSize (1, maximumBlockSize);
     sanitisedInputBuffer.setSize (1, maximumBlockSize);
-
-    reset();
 
     customConvolutionLoaded = false;
     lastLoadError.clear();
@@ -403,6 +399,10 @@ void MonoConvolutionBlock::rebuildForCurrentState()
             loadedSourceChannelIndex = config.sourceChannelIndex;
         }
     }
+    // JUCE drains pending IR changes during prepare, before the first render.
+    for (auto& convolver : customConvolvers)
+        convolver->prepare (spec);
+    reset();
 }
 
 bool MonoConvolutionBlock::loadCustomFile (const juce::File& file,

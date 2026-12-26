@@ -111,8 +111,8 @@ function select(k){
   const now=ctx.currentTime;
   gains.forEach((g,i)=>{
     const p=g.gain;
-    if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(now);
-    else {const value=p.value;p.cancelScheduledValues(now);p.setValueAtTime(value,now);}
+    // Set the start point explicitly. Holding adds none while no fade runs, and the ramp would jump.
+    const value=p.value;p.cancelScheduledValues(now);p.setValueAtTime(value,now);
     p.linearRampToValueAtTime(i===picked?1:0,now+.035);
   });
 }

@@ -68,22 +68,24 @@ private:
         const auto* nl=coefficients.data()+coefficient(newHead,p,input,0);const auto* nr=coefficients.data()+coefficient(newHead,p,input,1);
         if(current)
         {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)
             if(wide)
             {
                 if(previous)fadeWide<true>(newSpectrum[0].data(),newSpectrum[1].data(),baseSpectrum[0].data(),baseSpectrum[1].data(),previousSpectrum[0].data(),previousSpectrum[1].data(),x,xp,nl,nr,bl,br,bins);
                 else fadeWide<false>(newSpectrum[0].data(),newSpectrum[1].data(),baseSpectrum[0].data(),baseSpectrum[1].data(),previousSpectrum[0].data(),previousSpectrum[1].data(),x,nullptr,nl,nr,bl,br,bins);
             }
             else
+#endif
             {
+#if defined(_M_X64) || defined(__x86_64__)
                 if(previous)fadeNarrow<true>(newSpectrum[0].data(),newSpectrum[1].data(),baseSpectrum[0].data(),baseSpectrum[1].data(),previousSpectrum[0].data(),previousSpectrum[1].data(),x,xp,nl,nr,bl,br,bins);
                 else fadeNarrow<false>(newSpectrum[0].data(),newSpectrum[1].data(),baseSpectrum[0].data(),baseSpectrum[1].data(),previousSpectrum[0].data(),previousSpectrum[1].data(),x,nullptr,nl,nr,bl,br,bins);
-            }
 #else
-            accumulate(baseSpectrum[0].data(),baseSpectrum[1].data(),x,bl,br,bins,false);
-            accumulate(newSpectrum[0].data(),newSpectrum[1].data(),x,nl,nr,bins,false);
-            if(previous)accumulate(previousSpectrum[0].data(),previousSpectrum[1].data(),xp,nl,nr,bins,false);
+                accumulate(baseSpectrum[0].data(),baseSpectrum[1].data(),x,bl,br,bins,false);
+                accumulate(newSpectrum[0].data(),newSpectrum[1].data(),x,nl,nr,bins,false);
+                if(previous)accumulate(previousSpectrum[0].data(),previousSpectrum[1].data(),xp,nl,nr,bins,false);
 #endif
+            }
         }
         else if(previous)accumulate(previousSpectrum[0].data(),previousSpectrum[1].data(),xp,nl,nr,bins,wide);
         return true;

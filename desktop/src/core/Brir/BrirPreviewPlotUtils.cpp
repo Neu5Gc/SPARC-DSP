@@ -1,4 +1,5 @@
 #include "BrirPreviewPlotUtils.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 #include <complex>
@@ -115,7 +116,8 @@ MagnitudePreviewSeries buildMagnitudePreviewSeries (const std::vector<float>& sa
         return result;
 
     const auto fftSize = nextPowerOfTwo (juce::jmax (4096, (int) samples.size()));
-    juce::dsp::FFT fft ((int) std::log2 ((double) fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 ((double) fftSize));
+    const auto& fft = fftPlan.fft();
 
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);
@@ -228,7 +230,7 @@ ImpulsePreviewTimingAlignment resolveImpulsePreviewTimingAlignment (
         if (response.responseSampleCount <= 0 || ! hasSampleOrigin
             || ! measurements::isUsableAcousticTiming (timing))
         {
-            result.warning = "Unaligned: no common valid timing reference.";
+            result.warning = juce::String::fromUTF8 ("공통 시간 기준이 없어 저장된 시간으로 표시합니다.");
             result.useStoredSampleTimeline = hardwareSeries.size() > 1;
             return result;
         }
@@ -237,7 +239,7 @@ ImpulsePreviewTimingAlignment resolveImpulsePreviewTimingAlignment (
             result.referenceOutputIndex = timing.referenceOutputIndex;
         else if (result.referenceOutputIndex != timing.referenceOutputIndex)
         {
-            result.warning = "Unaligned: hardware responses use different timing references.";
+            result.warning = juce::String::fromUTF8 ("출력마다 시간 기준이 달라 저장된 시간으로 표시합니다.");
             result.useStoredSampleTimeline = hardwareSeries.size() > 1;
             return result;
         }

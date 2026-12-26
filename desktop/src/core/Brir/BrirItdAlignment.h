@@ -40,6 +40,12 @@ struct BrirItdAnalysisOptions
 {
     int expectedDirectPeakSample = -1;
     int directPeakSearchRadiusSamples = 256;
+    std::array<int, 2> speakerDirectSamples { -1, -1 };
+
+    int expectedForSpeaker (size_t speaker) const noexcept
+    {
+        return speakerDirectSamples[speaker] >= 0 ? speakerDirectSamples[speaker] : expectedDirectPeakSample;
+    }
 };
 
 BrirItdInfo analyseBrirItd (const std::array<std::vector<float>, 4>& channels, double sampleRate);

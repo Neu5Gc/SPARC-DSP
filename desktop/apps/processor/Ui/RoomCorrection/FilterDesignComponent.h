@@ -6,6 +6,7 @@
 #include "Measurements/RoomCorrectionSystemDesign.h"
 #include "Ui/Common/MeasurementResultPlotComponent.h"
 #include "HardwareOutputProcessingComponent.h"
+#include "RoomCorrectionContext.h"
 
 #include <atomic>
 #include <cstdint>
@@ -117,6 +118,10 @@ private:
     RoutingComponent& routing;
     AudioEngine& audioEngine;
     std::optional<RoutingState> previewRouting;
+    measurements::RoomCorrectionFeedSettings previewFeeds;
+    room_ui::ApplyFeedback feedback;
+    juce::String applyOutcome;
+    std::uint64_t applyEpoch = 0;
     measurements::RoomCorrectionSystemAlignment systemAlignment;
     std::uint64_t systemAlignmentRevision = 0;
     HardwareOutputProcessingComponent hardwareOutputStrip;

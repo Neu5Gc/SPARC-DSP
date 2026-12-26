@@ -1,4 +1,5 @@
 #include "PerceptualField.h"
+#include "FftPlanCache.h"
 #include "DirectionalField.h"
 #include "DirectDecoderReference.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -49,7 +50,7 @@ std::vector<float> convolve(const std::vector<float>& a,const std::vector<float>
     const auto firstB=std::find_if(b.begin(),b.end(),[](float x){return x!=0;});
     if(firstA==a.end()||firstB==b.end())return std::vector<float>((size_t)std::min<int>(limit,(int)full),0);
     const size_t causalStart=(size_t)(firstA-a.begin())+(size_t)(firstB-b.begin());
-    juce::dsp::FFT fft(order);std::vector<std::complex<float>> x((size_t)n),y((size_t)n),z((size_t)n);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();std::vector<std::complex<float>> x((size_t)n),y((size_t)n),z((size_t)n);
     for(size_t i=0;i<a.size();++i)x[i]=a[i];for(size_t i=0;i<b.size();++i)y[i]=b[i];
     fft.perform(x.data(),z.data(),false);fft.perform(y.data(),x.data(),false);
     for(int i=0;i<n;++i)z[(size_t)i]*=x[(size_t)i];fft.perform(z.data(),y.data(),true);

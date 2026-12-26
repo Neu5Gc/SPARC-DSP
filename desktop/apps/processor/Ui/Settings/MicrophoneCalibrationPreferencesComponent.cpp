@@ -33,6 +33,7 @@ MicrophoneCalibrationPreferencesComponent::MicrophoneCalibrationPreferencesCompo
     : appStateStore (stateStore), workspace (std::move (workspaceToUse))
 {
     jassert (workspace != nullptr);
+    loadWorkspaceGeneration = workspace->replacementGeneration();
     workspace->addChangeListener (this);
     for (auto* component : { static_cast<juce::Component*> (&title), static_cast<juce::Component*> (&status),
                              static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
@@ -58,12 +59,13 @@ MicrophoneCalibrationPreferencesComponent::MicrophoneCalibrationPreferencesCompo
     conventionBox.onChange = [this]
     {
         auto calibration = workspace->microphoneCalibration();
-        if (! calibration.profile || (conventionBox.getSelectedId() != 1 && conventionBox.getSelectedId() != 2)) return;
+        if (! calibration.profile || (conventionBox.getSelectedId() != 1 && conventionBox.getSelectedId() != 2)) { refreshControls(); return; }
         calibration.profile->convention = conventionBox.getSelectedId() == 2
             ? measurements::MicrophoneCalibrationCurveConvention::correctionToAdd
             : measurements::MicrophoneCalibrationCurveConvention::responseToSubtract;
+        // Only the first answer switches the correction on. Later changes keep the user's choice.
+        calibration.applyFrequencyResponse |= calibration.profile->conventionAmbiguous;
         calibration.profile->conventionAmbiguous = false;
-        calibration.applyFrequencyResponse = true;
         calibration.applySpl = false;
         loadWarnings.clear();
         publish (std::move (calibration), juce::String::fromUTF8 ("마이크 FR 보정 곡선의 기준을 확인했습니다."));
@@ -83,7 +85,7 @@ MicrophoneCalibrationPreferencesComponent::~MicrophoneCalibrationPreferencesComp
 
 int MicrophoneCalibrationPreferencesComponent::getPreferredHeight (int width) const noexcept
 {
-    return width < 420 ? 284 : 222;
+    return width < 420 ? 356 : 270;
 }
 void MicrophoneCalibrationPreferencesComponent::paint (juce::Graphics& g)
 {
@@ -115,26 +117,40 @@ void MicrophoneCalibrationPreferencesComponent::resized()
 void MicrophoneCalibrationPreferencesComponent::beginLoad()
 {
     if (loading) return;
-    chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("측정 마이크 FR 보정 파일 불러오기"), appStateStore.getSharedMicCalibrationDirectory(), "*.cal;*.txt;*.csv");
+    chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("측정 마이크 FR 보정 파일 불러오기"), appStateStore.getSharedMicCalibrationDirectory(), "*.cal;*.txt;*.csv;*.frd");
     juce::Component::SafePointer<MicrophoneCalibrationPreferencesComponent> safeThis (this);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safeThis] (const juce::FileChooser& fileChooser)
+                          [safeThis, project = workspace->replacementGeneration()] (const juce::FileChooser& fileChooser)
     {
         if (safeThis == nullptr) return;
         const auto file = fileChooser.getResult(); safeThis->chooser.reset();
-        if (file == juce::File()) return;
-        safeThis->loading = true; const auto generation = ++safeThis->loadGeneration;
-        safeThis->status.setText (juce::String::fromUTF8 ("불러오는 중: ") + file.getFileName() + "...", juce::dontSendNotification);
-        safeThis->refreshControls();
-        safeThis->loadPool.addJob (new LoadJob (safeThis, generation, file), true);
+        if (file != juce::File() && project == safeThis->workspace->replacementGeneration())
+            safeThis->loadFile (file);
     });
+}
+
+void MicrophoneCalibrationPreferencesComponent::loadFile (const juce::File& file)
+{
+    loading = true;
+    const auto generation = ++loadGeneration;
+    loadWorkspaceGeneration = workspace->replacementGeneration();
+    status.setText (juce::String::fromUTF8 ("불러오는 중: ") + file.getFileName() + "...", juce::dontSendNotification);
+    refreshControls();
+    loadPool.addJob (new LoadJob (this, generation, file), true);
 }
 
 void MicrophoneCalibrationPreferencesComponent::installLoad (int generation, measurements::MicrophoneCalibrationLoadResult result)
 {
     if (generation != loadGeneration) return;
     loading = false;
-    if (! result) { refreshControls(); status.setText (juce::String::fromUTF8 ("FR 파일을 불러오지 못했습니다: ") + result.error, juce::dontSendNotification); return; }
+    if (loadWorkspaceGeneration != workspace->replacementGeneration())
+    {
+        loadWarnings.clear();
+        refreshControls();
+        return;
+    }
+    if (! result) { refreshControls(); status.setText (juce::String::fromUTF8 ("FR 파일을 불러오지 못했습니다: ") + result.error
+        + (workspace->microphoneCalibration().profile ? juce::String::fromUTF8 (" 기존 보정은 그대로 사용합니다.") : juce::String()), juce::dontSendNotification); status.setTooltip (status.getText()); return; }
     loadWarnings = result.warnings.joinIntoString (" ");
     measurements::MicrophoneCalibrationState calibration;
     calibration.profile = std::move (result.profile);
@@ -174,8 +190,8 @@ void MicrophoneCalibrationPreferencesComponent::refreshControls()
         useFrToggle.setEnabled (true);
     useFrToggle.setToggleState (calibration.applyFrequencyResponse, juce::dontSendNotification);
     useFrToggle.setEnabled (canEditFr);
-    conventionBox.setVisible (hasFr && ambiguous);
-    conventionBox.setEnabled (! loading && ambiguous);
+    conventionBox.setVisible (hasFr);
+    conventionBox.setEnabled (! loading && hasFr);
     if (hasProfile) conventionBox.setSelectedId (ambiguous ? 3 : calibration.profile->convention == measurements::MicrophoneCalibrationCurveConvention::correctionToAdd ? 2 : 1, juce::dontSendNotification);
     if (loading) return;
     juce::String text;
@@ -186,10 +202,18 @@ void MicrophoneCalibrationPreferencesComponent::refreshControls()
         text << ": " << calibration.profile->points.size() << juce::String::fromUTF8 ("개 FR 지점");
         if (calibration.profile->serialNumber.isNotEmpty()) text << ", S/N " << calibration.profile->serialNumber;
     }
-    else text = juce::String::fromUTF8 (".cal, .txt, .csv 형식의 측정 마이크 보정 파일을 불러오세요.");
+    else text = juce::String::fromUTF8 (".cal, .txt, .csv, .frd 형식의 측정 마이크 보정 파일을 불러오세요.");
     if (hasProfile) text << "  FR: " << (ambiguous ? juce::String::fromUTF8 ("곡선 기준을 선택하세요.") : calibration.applyFrequencyResponse ? juce::String::fromUTF8 ("켜짐.") : juce::String::fromUTF8 ("꺼짐."));
+    if (hasFr && ! ambiguous)
+    {
+        const auto correction = calibration.profile->frequencyCorrectionDbAt (20.0);
+        text << juce::String::fromUTF8 ("  20 Hz 보정값 ") << (correction > 0.0 ? "+" : "") << juce::String (correction, 1)
+             << juce::String::fromUTF8 (" dB, 파일 범위 ") << juce::roundToInt (calibration.profile->points.front().frequencyHz) << "-"
+             << juce::roundToInt (calibration.profile->points.back().frequencyHz) << " Hz.";
+    }
     if (loadWarnings.isNotEmpty()) text << "  " << loadWarnings;
     status.setText (text, juce::dontSendNotification);
+    status.setTooltip (text);
     resized();
 }
 void MicrophoneCalibrationPreferencesComponent::changeListenerCallback (juce::ChangeBroadcaster*) { refreshControls(); }

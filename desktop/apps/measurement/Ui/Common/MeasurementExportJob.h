@@ -32,13 +32,13 @@ public:
         result.target = target;
         try
         {
-            if (shouldExit()) result.error = "Save cancelled before writing.";
-            else if (! snapshot) result.error = "No measurement snapshot was supplied.";
+            if (shouldExit()) result.error = juce::String::fromUTF8 ("저장을 취소했습니다.");
+            else if (! snapshot) result.error = juce::String::fromUTF8 ("저장할 측정이 없습니다.");
             else result.succeeded = measurements::MeasurementSetExporter::exportSelected (
                 *snapshot, target, result.error, exportMetadata);
         }
-        catch (const std::exception& error) { result.error = "Measurement save failed: " + juce::String (error.what()); }
-        catch (...) { result.error = "Measurement save failed unexpectedly."; }
+        catch (const std::exception& error) { result.error = juce::String::fromUTF8 ("측정을 저장하지 못했습니다: ") + juce::String (error.what()); }
+        catch (...) { result.error = juce::String::fromUTF8 ("측정을 저장하지 못했습니다."); }
         juce::MessageManager::callAsync ([callback = std::move (completed), result = std::move (result)]() mutable
         { if (callback) callback (std::move (result)); });
         return jobHasFinished;

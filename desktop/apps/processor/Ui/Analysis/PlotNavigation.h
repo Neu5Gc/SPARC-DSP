@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JuceIncludes.h"
+#include "PlatformText.h"
 #include "ResponsePlotFrame.h"
 #include <algorithm>
 #include <array>
@@ -18,7 +19,7 @@ public:
     explicit PlotNavigation (bool logarithmicX = true, double minimumYSpan = 3.0)
         : logarithmic (logarithmicX), minYSpan (minimumYSpan)
     {
-        const std::array<juce::String, 6> names { "Reset", "Auto Y", "X -", "X +", "Y -", "Y +" };
+        const std::array<juce::String, 6> names { juce::String::fromUTF8 ("초기화"), juce::String::fromUTF8 ("Y 자동"), "X -", "X +", "Y -", "Y +" };
         for (size_t i = 0; i < buttons.size(); ++i)
         {
             auto& button = buttons[i];
@@ -26,10 +27,11 @@ public:
             button.setButtonText (names[i]);
             button.setComponentID ("analysis.navigation." + juce::String ((int) i));
             ui::styleSecondaryButton (button);
-            button.setTooltip ("Wheel: zoom X at cursor. Shift+wheel or left axis: zoom Y. Drag: pan. Double-click: reset both axes.");
+            button.setTooltip (ui::platformText ("Ctrl + 휠: 가로 확대. Shift + 휠: 세로 확대. 축 위에서는 휠만 돌려도 됩니다. 끌기: 이동. 두 번 누르기: 처음 축으로 초기화.",
+                                                 "Command + 휠: 가로 확대. Shift + 휠: 세로 확대. 축 위에서는 휠만 돌려도 됩니다. 끌기: 이동. 두 번 누르기: 처음 축으로 초기화."));
             button.onClick = [this, i]
             {
-                if (i == 0) reset();
+                if (i == 0) resetToDefaults();
                 else if (i == 1) { manualY = false; changed(); }
                 else zoom (i < 4, (i == 2 || i == 4) ? 1.5 : 1.0 / 1.5, 0.5);
             };
@@ -49,6 +51,11 @@ public:
     double xFraction (double x) const { const auto r = xCoordinates(); return (encode (x) - r.getStart()) / r.getLength(); }
     std::vector<double> frequencyTicks() const { return ui::responseFrequencyTicks (xRange()); }
     void reset() { manualX = manualY = false; changed(); }
+    // What the user asks for: lets the owner drop its own fitted defaults first.
+    void resetToDefaults() { if (onReset) onReset(); reset(); }
+    // Every plot has the same buttons, so a screen reader needs the plot name in front.
+    void setPlotName (const juce::String& name)
+    { for (auto& button : buttons) button.setTitle (name + juce::String::fromUTF8 (" · ") + button.getButtonText()); }
     void zoom (bool xAxis, double factor, double anchor)
     {
         if (! std::isfinite (factor) || factor <= 0.0 || ! std::isfinite (anchor)) return;
@@ -66,15 +73,19 @@ public:
     bool wheel (const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel,
                 juce::Rectangle<int> plot)
     {
-        if (plot.getWidth() <= 0 || plot.getHeight() <= 0 || wheel.deltaY == 0.0f) return false;
+        // macOS turns Shift + a mouse wheel step into a horizontal one.
+        const auto delta = wheel.deltaY == 0.0f && event.mods.isShiftDown() ? wheel.deltaX : wheel.deltaY;
+        if (plot.getWidth() <= 0 || plot.getHeight() <= 0 || delta == 0.0f) return false;
         const auto p = event.getPosition();
         const auto leftAxis = juce::Rectangle<int> (plot.getX() - 56, plot.getY(), 56, plot.getHeight());
         const auto bottomAxis = juce::Rectangle<int> (plot.getX(), plot.getBottom(), plot.getWidth(), 28);
         if (! plot.contains (p) && ! leftAxis.contains (p) && ! bottomAxis.contains (p)) return false;
+        // A plain wheel over the curves belongs to the scrolling page.
+        if (plot.contains (p) && ! event.mods.isShiftDown() && ! event.mods.isCommandDown()) return false;
         const bool xAxis = ! event.mods.isShiftDown() && ! leftAxis.contains (p);
         const auto anchor = xAxis ? (double) (p.x - plot.getX()) / plot.getWidth()
                                   : (double) (plot.getBottom() - p.y) / plot.getHeight();
-        zoom (xAxis, std::exp (-std::clamp ((double) wheel.deltaY, -2.0, 2.0) * 0.8), anchor);
+        zoom (xAxis, std::exp (-std::clamp ((double) delta, -2.0, 2.0) * 0.8), anchor);
         return true;
     }
     void beginDrag (const juce::MouseEvent& event, juce::Rectangle<int> plot)
@@ -93,7 +104,7 @@ public:
         const auto width = std::max (1, std::min (68, area.getWidth() / 6));
         for (auto& button : buttons) button.setBounds (area.removeFromLeft (width).reduced (2, 1));
     }
-    std::function<void()> onChange;
+    std::function<void()> onChange, onReset;
 
 private:
     static juce::Range<double> bounded (juce::Range<double> r, juce::Range<double> limits)

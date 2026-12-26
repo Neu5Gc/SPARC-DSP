@@ -199,7 +199,7 @@ inline bool reviewMeasuredYawFolder(const juce::File& folder,std::vector<Measure
     if(zero==pending.end())return fail("목표 각도 0°의 정면 측정이 필요합니다.");
     juce::StringArray lines;
     lines.add(juce::String::fromUTF8("헤드폰 가상공간·가상 XTC 추적 · 왼쪽 회전은 +, 오른쪽은 −"));
-    lines.add(juce::String::fromUTF8("연결하면 기존 가상 BRIR·ORIR 전체를 정면 측정으로 교체하고 각도별 응답을 함께 연결합니다. SUB는 제외합니다."));
+    lines.add(juce::String::fromUTF8("연결하면 기존 가상 BRIR·ORIR 전체를 정면 측정으로 교체하고 각도별 응답을 함께 연결합니다. 직접음 정렬을 끄고 SUB는 제외합니다."));
     for(size_t i=0;i<pending.size();++i)
     {
         const auto& take=pending[i];

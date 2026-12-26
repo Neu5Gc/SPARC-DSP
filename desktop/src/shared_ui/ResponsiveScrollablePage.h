@@ -39,9 +39,20 @@ inline void restoreOrMaximiseWindow(juce::DocumentWindow& window,const juce::Str
     const bool restored=saved.isNotEmpty()&&window.restoreWindowStateFromString(saved);
     if(restored)return;
     window.centreWithSize(fallbackWidth,fallbackHeight);
+    if(!maximiseFirstNormalWindow(restored,review))return;
+   #if JUCE_MAC
+    // setFullScreen would move the window to its own space without a menu bar.
+    if(const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(window.getBounds()))
+    {
+        auto area=display->userArea;
+        if(auto* peer=window.getPeer())area=peer->getFrameSize().subtractedFrom(area);
+        window.setBounds(area);
+    }
+   #else
     // On Windows JUCE's native peer implements this with SW_SHOWMAXIMIZED,
     // retaining the normal frame and normal bounds for the Restore button.
-    if(maximiseFirstNormalWindow(restored,review))window.setFullScreen(true);
+    window.setFullScreen(true);
+   #endif
 }
 template <typename ContentComponent>
 class ResponsiveWindowContent final:public juce::Component

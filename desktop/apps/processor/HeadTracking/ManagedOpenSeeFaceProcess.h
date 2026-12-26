@@ -50,11 +50,11 @@ struct ManagedOpenSeeFaceProcessSnapshot
 };
 
 /** Owns the packaged OpenSeeFace process and its Windows kill-on-close job. */
-class ManagedOpenSeeFaceProcess final
+class ManagedOpenSeeFaceProcess
 {
 public:
     ManagedOpenSeeFaceProcess();
-    ~ManagedOpenSeeFaceProcess();
+    virtual ~ManagedOpenSeeFaceProcess();
 
     static OpenSeeFaceCameraListResult listCameras (
         const juce::File& executable,
@@ -66,9 +66,10 @@ public:
     // Control-path methods: start()/stop() serialize their complete lifecycle
     // transactions. They may wait for bounded process teardown, so never call
     // them from the audio callback or a UI paint/layout path.
-    bool start (const ManagedOpenSeeFaceProcessConfig&, juce::String& error);
-    bool stop (int timeoutMs, juce::String& error) noexcept;
-    [[nodiscard]] ManagedOpenSeeFaceProcessSnapshot snapshot() const;
+    // Virtual so tests can run the tracking chain without a camera or Windows.
+    virtual bool start (const ManagedOpenSeeFaceProcessConfig&, juce::String& error);
+    virtual bool stop (int timeoutMs, juce::String& error) noexcept;
+    [[nodiscard]] virtual ManagedOpenSeeFaceProcessSnapshot snapshot() const;
 
 private:
     struct Impl;

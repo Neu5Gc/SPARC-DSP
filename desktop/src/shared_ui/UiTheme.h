@@ -23,6 +23,8 @@ inline juce::Colour textColour() { return juce::Colour (0xff242423); }
 inline juce::Colour controlBackgroundColour() { return juce::Colour (0xffffffff); }
 // Semantic foregrounds are paired with opaque fills; selection is not a warning.
 inline juce::Colour selectionColour() { return juce::Colour (0xffe7e7e3); }
+// Marked text needs more contrast against white than a selected button.
+inline juce::Colour textSelectionColour() { return juce::Colour (0xff9dbbe6); }
 inline juce::Colour primaryControlColour() { return accentColour(); }
 inline juce::Colour disabledControlColour() { return juce::Colour (0xffececea); }
 inline juce::Colour sliderControlColour() { return accentColour(); }
@@ -125,7 +127,7 @@ inline void applyEditableTextColours (juce::Component& component,
     component.setColour (juce::TextEditor::textColourId, foreground);
     component.setColour (juce::TextEditor::outlineColourId, borderColour());
     component.setColour (juce::TextEditor::focusedOutlineColourId, accent);
-    component.setColour (juce::TextEditor::highlightColourId, selectionColour());
+    component.setColour (juce::TextEditor::highlightColourId, textSelectionColour());
     component.setColour (juce::TextEditor::highlightedTextColourId, foreground);
     component.setColour (juce::CaretComponent::caretColourId, foreground);
 }
@@ -144,7 +146,7 @@ inline void applyEditableTextColours (juce::LookAndFeel& lookAndFeel,
     lookAndFeel.setColour (juce::TextEditor::textColourId, foreground);
     lookAndFeel.setColour (juce::TextEditor::outlineColourId, borderColour());
     lookAndFeel.setColour (juce::TextEditor::focusedOutlineColourId, accent);
-    lookAndFeel.setColour (juce::TextEditor::highlightColourId, selectionColour());
+    lookAndFeel.setColour (juce::TextEditor::highlightColourId, textSelectionColour());
     lookAndFeel.setColour (juce::TextEditor::highlightedTextColourId, foreground);
     lookAndFeel.setColour (juce::CaretComponent::caretColourId, foreground);
 }
@@ -334,6 +336,15 @@ inline void applyThemeRecursively (juce::Component& component)
 
     for (auto* child : component.getChildren())
         applyThemeRecursively (*child);
+}
+
+inline juce::FontOptions consoleFont()
+{
+   #if JUCE_MAC
+    return juce::FontOptions ("Menlo", 14.0f, juce::Font::plain);
+   #else
+    return juce::FontOptions ("Consolas", 16.0f, juce::Font::plain);
+   #endif
 }
 
 inline void restyleEditorContent (juce::TextEditor& editor, juce::Font font)

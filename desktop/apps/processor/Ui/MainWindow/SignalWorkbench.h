@@ -47,8 +47,8 @@ inline const std::vector<WorkbenchDestination>& workbenchDestinations()
         {WorkbenchSpace::workbench,WorkbenchPage::sourceMimo,1,juce::String::fromUTF8("가상 소스 MIMO"),juce::String::fromUTF8("가상 소스 BRIR의 MIMO 설계·검토·명시적 적용 · 물리 출력 보정과 별도")},
         {WorkbenchSpace::measurement,WorkbenchPage::roomMeasurement,2,juce::String::fromUTF8("방·스피커 측정"),juce::String::fromUTF8("출력 보정을 위한 측정과 결과 검토")},
         {WorkbenchSpace::measurement,WorkbenchPage::wornMeasurement,2,juce::String::fromUTF8("헤드폰 착용 SUB 측정"),juce::String::fromUTF8("착용 조건의 SUB 통합 · 일반 방 측정과 별도 결과")},
-        {WorkbenchSpace::measurement,WorkbenchPage::omniLayoutMeasurement,1,juce::String::fromUTF8("전지향성 · 스피커별 순차 측정"),juce::String::fromUTF8("각 스피커의 응답을 마이크 한 채널로 기록합니다.")},
-        {WorkbenchSpace::measurement,WorkbenchPage::layoutMeasurement,1,juce::String::fromUTF8("양이 · 스피커 측정"),juce::String::fromUTF8("공간 응답 작성과 품질 검토")},
+        {WorkbenchSpace::measurement,WorkbenchPage::omniLayoutMeasurement,1,juce::String::fromUTF8("무지향 · 스피커별 순차 측정"),juce::String::fromUTF8("각 스피커의 응답을 마이크 한 채널로 기록합니다.")},
+        {WorkbenchSpace::measurement,WorkbenchPage::layoutMeasurement,1,juce::String::fromUTF8("양 귀 · 스피커 측정"),juce::String::fromUTF8("공간 응답 작성과 품질 검토")},
         {WorkbenchSpace::measurement,WorkbenchPage::binauralMeasurement,1,juce::String::fromUTF8("프로세서 입력·머리 추적"),juce::String::fromUTF8("XTC·BRIR 응답 측정과 결과 전달")},
         {WorkbenchSpace::measurement,WorkbenchPage::headphoneMeasurement,2,juce::String::fromUTF8("헤드폰 보정용 측정"),juce::String::fromUTF8("헤드폰 EQ 측정과 품질 검토")},
         {WorkbenchSpace::workbench,WorkbenchPage::correction,2,juce::String::fromUTF8("룸 보정 설계"),juce::String::fromUTF8("스피커 룸 보정 단계의 설계와 명시적 적용 · 물리 출력 MIMO 및 측정 응답별 보정과 별도")},
@@ -498,13 +498,20 @@ public:
         // Resolve the current TR selection before reading its gain. A topology
         // change must never display the old output's number beside a new channel.
         const auto& outputs=bank.legacyBindings?bank.routing.outputChannels:state.layout.outputChannels;
-        juce::String key;for(size_t i=0;i<outputs.size();++i)if(i<32&&playbackOptionalIncluded(state,(int)i,OutputRole::tr))key+=juce::String((int)i)+"|";
+        // The entries keep the stored row; the text counts the connected channels like the other pages.
+        const auto order=controller.outputOrder();
+        const auto trName=[&](int row)
+        {
+            const int output=order.find(row);const bool lost=!order.to.isEmpty()&&(output<0||output>=order.connected);
+            return lost?juce::String::fromUTF8("연결되지 않은 출력"):juce::String::fromUTF8("출력 ")+juce::String(output+1);
+        };
+        juce::String key;for(size_t i=0;i<outputs.size();++i)if(i<32&&playbackOptionalIncluded(state,(int)i,OutputRole::tr))key+=juce::String((int)i)+"="+trName((int)i)+"|";
         const bool dockChanged=key!=trKey||!lastOutput||*lastOutput!=state.selected;
         if(key!=trKey)
         {
             trKey=key;const int selected=trChoice.getSelectedId();trChoice.clear(juce::dontSendNotification);
             for(size_t i=0;i<outputs.size();++i)if(i<32&&playbackOptionalIncluded(state,(int)i,OutputRole::tr))
-                trChoice.addItem(juce::String::fromUTF8("출력 ")+juce::String((int)i+1),(int)i+1);
+                trChoice.addItem(trName((int)i),(int)i+1);
             trChoice.setSelectedId(selected,juce::dontSendNotification);
             if(trChoice.getSelectedId()==0&&trChoice.getNumItems()>0)trChoice.setSelectedItemIndex(0,juce::dontSendNotification);
         }
@@ -612,9 +619,21 @@ private:
     }
     WorkbenchPage normalisePage(WorkbenchPage page) const noexcept
     {if(page==WorkbenchPage::debug)return WorkbenchPage::audioStatus;if(page==WorkbenchPage::assignments)return WorkbenchPage::playback;if(page==WorkbenchPage::crossover||page==WorkbenchPage::outputMatrix)return WorkbenchPage::subs;return page;}
+    bool frontPairAssigned() const
+    {
+        if(controller.state().selected!=PlaybackOutputType::speakers)return false;
+        const auto assigned=[&](const char* position)
+        {
+            const auto& outputs=controller.state().layout.outputChannels;
+            return std::any_of(outputs.begin(),outputs.end(),[&](const auto& output){return output.role==OutputRole::speaker&&output.speakerPosition==position;});
+        };
+        return assigned("FL")&&assigned("FR");
+    }
     bool sectionAvailable(int section) const
     {
         if(section==2)return controller.state().selected==PlaybackOutputType::speakers;
+        // Main speakers need this stage for their delay even without a subwoofer.
+        if(section==1&&frontPairAssigned())return true;
         return controller.state().active().includeSubs&&std::any_of(controller.state().layout.outputChannels.begin(),controller.state().layout.outputChannels.end(),[](const auto& output){return output.role==OutputRole::lfe;});
     }
     void updateOutputSectionPresentation()
@@ -628,14 +647,18 @@ private:
             outputSections[i].setToggleState(current.page==WorkbenchPage::subs&&current.outputSection==(int)i,juce::dontSendNotification);
             outputSections[i].setEnabled(!locked&&available);
             const auto reason=locked?juce::String::fromUTF8("작업 중 · 잠금"):available?juce::String{}:i==2?juce::String::fromUTF8("스피커 출력에서 사용"):
+                i==1&&controller.state().selected==PlaybackOutputType::speakers?juce::String::fromUTF8("FL·FR 출력 배정 필요"):
                 !controller.state().active().includeSubs?juce::String::fromUTF8("SUB 개수와 출력 배정 확인"):juce::String::fromUTF8("SUB 출력 배정 필요");
             outputSections[i].setTitle(outputSections[i].getButtonText()+(reason.isNotEmpty()?juce::String::fromUTF8 (" · ")+reason:juce::String{}));
             outputSections[i].setDescription(reason);
-            outputSections[i].setTooltip((i==2?juce::String::fromUTF8("스피커 청취 환경의 실제 출력 MIMO · SUB 없이도 사용합니다."):juce::String::fromUTF8("재생 구성의 SUB 개수와 실제 출력 배정이 필요합니다. 단일 SUB의 다음 단계는 실제 편집기가 안내합니다."))+(reason.isNotEmpty()?"\n"+reason:juce::String{}));
+            outputSections[i].setTooltip((i==2?juce::String::fromUTF8("스피커 청취 환경의 실제 출력 MIMO · SUB 없이도 사용합니다."):i==1?juce::String::fromUTF8("FL·FR 스피커 또는 SUB의 출력 배정이 필요합니다. SUB가 없어도 메인 스피커 지연을 맞출 때 사용합니다."):
+                juce::String::fromUTF8("재생 구성의 SUB 개수와 실제 출력 배정이 필요합니다. 단일 SUB의 다음 단계는 실제 편집기가 안내합니다."))+(reason.isNotEmpty()?"\n"+reason:juce::String{}));
         }
         if(current.page==WorkbenchPage::subs)sectionReason.setText(current.outputSection==2?(sectionAvailable(2)?locked?juce::String::fromUTF8("현재 작업이 물리 출력 MIMO 편집을 잠갔습니다."):
             localInlineStatus.isNotEmpty()?localInlineStatus:juce::String::fromUTF8("표시할 물리 출력 MIMO 편집기가 없습니다."):juce::String::fromUTF8("물리 출력 MIMO는 스피커 청취 환경에서 사용합니다.")):
-            sectionAvailable(current.outputSection)?juce::String::fromUTF8("다중 SUB 통합 후 크로스오버를 설정합니다. 단일 SUB 등 실제 준비 상태와 다음 단계는 아래 편집기의 안내를 따르세요."):
+            sectionAvailable(current.outputSection)?current.outputSection==1&&!sectionAvailable(0)?juce::String::fromUTF8("SUB가 없는 구성입니다. 메인 스피커의 지연을 맞춘 뒤 보정으로 넘어가세요. 다음 단계는 아래 편집기의 안내를 따르세요."):
+            juce::String::fromUTF8("다중 SUB 통합 후 크로스오버를 설정합니다. 단일 SUB 등 실제 준비 상태와 다음 단계는 아래 편집기의 안내를 따르세요."):
+            current.outputSection==1&&controller.state().selected==PlaybackOutputType::speakers?juce::String::fromUTF8("이 단계는 출력 채널에서 FL·FR 배정이 필요합니다. SUB가 없어도 사용할 수 있습니다."):
             juce::String::fromUTF8("이 단계는 재생 구성에서 SUB 개수와 출력 배정이 필요합니다. 물리 MIMO는 스피커 출력에서 SUB 없이도 사용할 수 있습니다."),juce::dontSendNotification);
     }
     bool usesResponsiveOwner(WorkbenchPage page) const noexcept
@@ -739,8 +762,9 @@ private:
         }
         if(headphones&&page==WorkbenchPage::correction)
             return juce::String::fromUTF8("스피커 전용 · 측정 응답별 보정 설계 사용");
-        if(page==WorkbenchPage::crossover)
+        if(page==WorkbenchPage::crossover&&!sectionAvailable(1))
         {
+            if(!headphones)return juce::String::fromUTF8("출력 채널에서 FL·FR 배정 필요");
             if(!state.active().includeSubs)return juce::String::fromUTF8("재생 구성에서 SUB 개수와 출력 배정 확인");
             const bool hasSub=std::any_of(state.layout.outputChannels.begin(),state.layout.outputChannels.end(),[](const auto& output){return output.role==OutputRole::lfe;});
             if(!hasSub)return juce::String::fromUTF8("출력 채널에서 SUB 배정 필요");
@@ -904,7 +928,7 @@ private:
         {
             const auto& destination=workbenchDestinations()[i];
             const int family=measurementFamily(destination.page);
-            const auto caption=destination.page==WorkbenchPage::xtc?juce::String::fromUTF8("설계·적용"):destination.page==WorkbenchPage::analysis?juce::String::fromUTF8("결과 보고서"):family==0?juce::String::fromUTF8("양이 측정"):family==1?juce::String::fromUTF8("전지향성 측정"):destinationTitle(destination);const auto reason=unavailableReason(destination.page);const bool speakerOnly=reason.isNotEmpty();
+            const auto caption=destination.page==WorkbenchPage::xtc?juce::String::fromUTF8("설계·적용"):destination.page==WorkbenchPage::analysis?juce::String::fromUTF8("결과 보고서"):family==0?juce::String::fromUTF8("양 귀 측정"):family==1?juce::String::fromUTF8("무지향 측정"):destinationTitle(destination);const auto reason=unavailableReason(destination.page);const bool speakerOnly=reason.isNotEmpty();
             const bool selected=destination.page!=WorkbenchPage::playback&&destination.page!=WorkbenchPage::subs
                 &&(current.page==destination.page||(family>=0&&family==measurementFamily(current.page)));
             // Context changes may disable the selected page. Preserve that

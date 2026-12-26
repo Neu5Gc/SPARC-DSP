@@ -4,6 +4,7 @@
 #include "Audio/ProjectAudioDevices.h"
 #include "Audio/VirtualAvr/OutputSafety.h"
 #include "Audio/Spatial/FixedRmsCalibration.h"
+#include "Routing/TrOutputProcessing.h"
 #include "Xtc/XtcModeIds.h"
 #include "Xtc/Processing/FdrpCentreDesign.h"
 
@@ -181,8 +182,20 @@ struct AudioEngine::RoutingFrontEndRuntime
     InputStageProcessor inputStage, upper;
 };
 
+struct AudioEngine::PrimaryDeviceState
+{
+    juce::AudioDeviceManager manager;
+    AudioDeviceRecovery recovery { manager, requiredOutputSampleRateHz };
+    // Driver calls can pump both the recovery timer and the rate updater.
+    // Keep their exclusion flag alive even if a nested event closes the engine.
+    bool changingDevice = false, shuttingDown = false; // Message thread only.
+};
+
 AudioEngine::AudioEngine()
-    : frontEndRuntime (
+    : primaryState (std::make_shared<PrimaryDeviceState>()),
+      deviceManager (primaryState->manager),
+      deviceRecovery (primaryState->recovery),
+      frontEndRuntime (
           std::make_unique<RoutingFrontEndRuntime>()),
       outputChainProcessor (formatManager)
 {
@@ -374,17 +387,24 @@ void AudioEngine::serviceFixedRmsCalibration()
         +(rmsJob->result.limited?" | gain limit reached":"");
 }
 
+bool AudioEngine::hasSilentRmsReference() const
+{
+    return rmsJob&&rmsJob->graph==spatialGraph&&rmsJob->ready.load(std::memory_order_acquire)&&rmsJob->result.silentReference;
+}
+
 AudioEngine::~AudioEngine()
 {
-    if(rmsJob)rmsJob->cancelled.store(true);
-    rmsPool.removeAllJobs(true,5000);
+    primaryState->shuttingDown = true;
     stopTimer();
     deviceRecovery.stop();
     cancelPendingUpdate();
+    if(rmsJob)rmsJob->cancelled.store(true);
+    rmsPool.removeAllJobs(true,5000);
     measurementSession.cancelMeasurementCapture();
     loopbackCapture.stop();
     virtualAvrInput.stop();
-    for (const auto& sink : auxOutputSinks)
+    const auto sinks = auxOutputSinks;
+    for (const auto& sink : sinks)
         if (sink != nullptr)
             sink->setEnabled (false);
 
@@ -392,40 +412,35 @@ AudioEngine::~AudioEngine()
 }
 
 bool AudioEngine::initialise (juce::String& error,
-                              const juce::String& savedDeviceStateXml,
+                              const juce::String& storedDeviceStateXml,
                               const std::vector<juce::String>& savedAuxOutputDeviceStateXmls,
                               int auxOutputDeviceCountToRestore)
 {
     if (ux_lab::isReviewMode()) {error=ux_lab::disconnectedReason();return false;}
-    auto initialiseWithWindowsAudioFallback = [&]() -> juce::String
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return false;
+    const juce::ScopedValueSetter<bool> changing (state->changingDevice, true);
+    auto initialiseWithDefaultAudioFallback = [&]() -> juce::String
     {
-        auto initialiseError = deviceManager.initialise (0, 256, nullptr, true, {}, nullptr);
-
-        if (initialiseError.isNotEmpty())
-            return initialiseError;
-
-        auto& deviceTypes = deviceManager.getAvailableDeviceTypes();
-
-        for (auto* deviceType : deviceTypes)
-        {
-            if (deviceType == nullptr)
-                continue;
-
-            deviceType->scanForDevices();
-
-            if (deviceType->getTypeName().containsIgnoreCase ("Windows Audio"))
-                deviceManager.setCurrentAudioDeviceType (deviceType->getTypeName(), true);
-        }
-
-        return {};
+#if JUCE_WINDOWS
+        return openDefaultWindowsDevice (deviceManager);
+#else
+        auto initialiseError = deviceManager.initialise (2, 256, nullptr, true, {}, nullptr);
+        if (! state->shuttingDown && initialiseError.isNotEmpty())
+            initialiseError = deviceManager.initialise (0, 256, nullptr, true, {}, nullptr);
+        return initialiseError;
+#endif
     };
 
+    const auto savedDeviceStateXml=project_audio_devices::isUnrecorded(storedDeviceStateXml)?juce::String():storedDeviceStateXml;
+    std::unique_ptr<juce::XmlElement> savedState;
     juce::String initialiseError;
     bool explicitlyDisconnected=false;
 
     if (savedDeviceStateXml.isNotEmpty())
     {
-        if (auto savedState = juce::parseXML (savedDeviceStateXml))
+        savedState = juce::parseXML (savedDeviceStateXml);
+        if (savedState != nullptr)
         {
             explicitlyDisconnected=savedState->getStringAttribute("audioInputDeviceName").isEmpty()
                 &&savedState->getStringAttribute("audioOutputDeviceName",savedState->getStringAttribute("audioDeviceName")).isEmpty();
@@ -442,11 +457,12 @@ bool AudioEngine::initialise (juce::String& error,
                                                         nullptr);
         }
         else
-            initialiseError = "Saved audio device state could not be parsed.";
+            initialiseError = juce::String::fromUTF8("저장된 오디오 장치 설정을 읽을 수 없습니다.");
     }
 
     if (savedDeviceStateXml.isEmpty())
-        initialiseError = initialiseWithWindowsAudioFallback();
+        initialiseError = initialiseWithDefaultAudioFallback();
+    if (state->shuttingDown) return false;
 
     // Initial callback registration and auxiliary restoration are one setup
     // transaction. Starting recovery earlier makes deviceStarting() gate the
@@ -468,10 +484,11 @@ bool AudioEngine::initialise (juce::String& error,
         }
     };
 
-    const auto startRecovery = [this]
+    const auto startRecovery = [this, &savedState]
     {
-        deviceRecovery.start();
-        confirmedPrimaryOutputChannels.store (deviceRecovery.getRequestedOutputChannelCount());
+        deviceRecovery.start (savedState.get());
+        // A device opened by default is requested as stereo but can have more outputs.
+        confirmedPrimaryOutputChannels.store (juce::jmax (getActiveChannelCount (false), deviceRecovery.getRequestedOutputChannelCount()));
         startTimer (500);
     };
 
@@ -493,7 +510,9 @@ bool AudioEngine::initialise (juce::String& error,
         deviceManager.addAudioCallback(this);startRecovery();restoreAuxiliaryDevices();
         return error.isEmpty();
     }
-    if (! applyRequiredOutputSampleRate (error))
+    const auto rateApplied = applyRequiredOutputSampleRate (error);
+    if (state->shuttingDown) return false;
+    if (! rateApplied)
     {
         // Keep lifecycle notifications connected while the rate guard mutes
         // this device, so a later supported selection recovers without restart.
@@ -524,14 +543,20 @@ bool AudioEngine::requestDeviceRecovery()
 
 juce::String AudioEngine::getDeviceRecoveryStatus() const
 {
-    juce::String text = "Primary: " + deviceRecovery.getStatus();
+    juce::String text = juce::String::fromUTF8("주 장치 · ") + deviceRecovery.getStatus();
     for (size_t i = 0; i < auxOutputSinks.size(); ++i)
         if (auxOutputSinks[i] != nullptr)
-            text << "\nOutput " << (int) i + 2 << ": " << auxOutputSinks[i]->getDeviceRecoveryStatus();
+            text << juce::String::fromUTF8("\n출력 ") << (int) i + 2 << juce::String::fromUTF8(" · ") << auxOutputSinks[i]->getDeviceRecoveryStatus();
     if (isUsingWasapiInput())
     {
         const auto diagnostics = loopbackCapture.getDiagnostics();
-        text << "\nLoopback: " << (diagnostics.running ? "Connected" : "Waiting / retrying");
+        text << juce::String::fromUTF8(isUsingPhysicalInput() ? "\n물리 입력 · " : "\n시스템 재생음 · ");
+        if (!diagnostics.running)
+            text << juce::String::fromUTF8("연결 대기 중");
+        else if (!diagnostics.capturedFrames || diagnostics.idle)
+            text << juce::String::fromUTF8("입력 대기 중. 재생 상태와 녹음 권한을 확인하세요.");
+        else
+            text << juce::String::fromUTF8(diagnostics.priming ? "버퍼 준비 중" : "연결됨");
         if (diagnostics.lastError.isNotEmpty()) text << " (" << diagnostics.lastError << ")";
     }
     return text;
@@ -564,6 +589,13 @@ void AudioEngine::audioDeviceError (const juce::String&)
 
 void AudioEngine::timerCallback()
 {
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return;
+    // A nested message loop may have consumed the asynchronous notification
+    // during an open. Retry on the next outer tick, never inside that open.
+    if (requiredOutputSampleRateCorrectionPending.load (std::memory_order_acquire))
+        triggerAsyncUpdate();
+    const juce::ScopedValueSetter<bool> servicing (state->changingDevice, true);
     serviceFixedRmsCalibration();
     reclaimSpatialTransition();
     {
@@ -575,13 +607,20 @@ void AudioEngine::timerCallback()
     const auto manual = manualRecoveryPending && mayReopen;
     manualRecoveryPending = false;
     auto changed = deviceRecovery.service (now, mayReopen, manual);
+    if (state->shuttingDown) return;
     bool unavailable = ! deviceRecovery.isAudioAllowed();
     if (changed)
         confirmedPrimaryOutputChannels.store (getActiveChannelCount (false), std::memory_order_release);
-    for (const auto& sink : auxOutputSinks)
+    // Never borrow a vector slot across an open/close. Removal disables the
+    // sink immediately, but its driver must outlive the entire service call.
+    const auto sinks = auxOutputSinks;
+    for (const auto& sink : sinks)
     {
         if (sink == nullptr || ! sink->isEnabled()) continue;
-        changed = sink->serviceDeviceRecovery (now, mayReopen && deviceRecovery.isAudioAllowed(), manual) || changed;
+        const bool recovered = sink->serviceDeviceRecovery (now, mayReopen && deviceRecovery.isAudioAllowed(), manual);
+        if (state->shuttingDown) return;
+        if (! sink->isEnabled()) continue;
+        changed = changed || recovered;
         unavailable = unavailable || (sink->hasDeviceRecoveryTarget() && ! sink->isDeviceRecoveryReady());
     }
     if (unavailable && measurementSession.isMeasurementCaptureActive())
@@ -589,6 +628,7 @@ void AudioEngine::timerCallback()
     if (changed)
     {
         handleOutputDeviceConfigurationChanged();
+        if (state->shuttingDown) return;
         sendChangeMessage();
     }
     refreshOutputTransport();
@@ -659,6 +699,16 @@ void AudioEngine::restoreInputDeviceSelections(juce::String loopback,juce::Strin
 void AudioEngine::setInputSourceMode (ProcessorInputSourceMode mode, const juce::String& loopbackDeviceId,bool authorizeAvr)
 {
     if (measurementSession.isMeasurementWorkflowBusy()) return;
+#if ! JUCE_WINDOWS
+#if JUCE_MAC
+    if (mode != ProcessorInputSourceMode::wasapiSystemLoopback || ! WasapiLoopbackCapture::isSupported())
+        mode = ProcessorInputSourceMode::physicalInput;
+    authorizeAvr = false;
+#else
+    mode = ProcessorInputSourceMode::physicalInput;
+    authorizeAvr = false;
+#endif
+#endif
     if(getInputSourceMode()==mode
         &&(mode!=ProcessorInputSourceMode::wasapiSystemLoopback||getLoopbackDeviceId()==loopbackDeviceId)
         &&(mode!=ProcessorInputSourceMode::wasapiPhysicalInput||getPhysicalCaptureDeviceId()==loopbackDeviceId))return;
@@ -667,6 +717,7 @@ void AudioEngine::setInputSourceMode (ProcessorInputSourceMode mode, const juce:
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         inputPeaks.clear();
+        retainSceneXtc = false;
         inputSourceMode.store ((int) mode, std::memory_order_release);
         using std::swap;
         swap (loopbackCaptureDeviceId, nextLoopbackDeviceId);
@@ -714,15 +765,13 @@ AudioEngine::prepareStaticFilterInstall (const DesignedFilterSet& filters) const
     auto maximumBlockSize = 512;
     for (;;)
     {
-        geometryRevision = xtcProcessorGeometryRevision.load (
-            std::memory_order_acquire);
+        geometryRevision = getRoutingRestoreGeneration();
         if ((geometryRevision & 1u) != 0u)
             continue;
         sampleRate = callbackSampleRate.load (std::memory_order_acquire);
         maximumBlockSize = callbackMaximumBlockSize.load (
             std::memory_order_acquire);
-        if (geometryRevision == xtcProcessorGeometryRevision.load (
-                                    std::memory_order_acquire))
+        if (geometryRevision == getRoutingRestoreGeneration())
             break;
     }
 
@@ -829,6 +878,7 @@ bool AudioEngine::installPreparedStaticFilters (
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         if (! installPreparedStaticFiltersLocked (
                 *prepared,
+                getRoutingRestoreGeneration(),
                 startBypassed,
                 previousProcessor,
                 retiredTransitionProcessor))
@@ -844,15 +894,14 @@ bool AudioEngine::installPreparedStaticFilters (
 
 bool AudioEngine::installPreparedStaticFiltersLocked (
     PreparedStaticFilterInstall& prepared,
+    std::uint64_t admittedGeneration,
     bool startBypassed,
     std::unique_ptr<StaticStftProcessor>& previousProcessor,
     std::unique_ptr<StaticStftProcessor>& retiredTransitionProcessor)
 {
     if (spatialModePhase != SpatialModePhase::idle && spatialModePhase != SpatialModePhase::publishing)
         return false;
-    if (prepared.geometryRevision
-            != xtcProcessorGeometryRevision.load (
-                std::memory_order_acquire))
+    if (prepared.geometryRevision != admittedGeneration)
         return false;
 
     // Restore the genuinely audible origin before copying any delay history.
@@ -897,6 +946,7 @@ bool AudioEngine::installPreparedStaticFiltersLocked (
     }
     previousProcessor = std::move (staticStftProcessor);
     staticStftProcessor = std::move (prepared.processor);
+    retainSceneXtc = false;
     return true;
 }
 
@@ -934,9 +984,7 @@ AudioEngine::installPreparedStaticFiltersWithActiveCrossfade (
             genericInstallStartBypassed = startBypassed
                                        || directOutputOverrideNow;
         }
-        else if (prepared->geometryRevision
-                != xtcProcessorGeometryRevision.load (
-                    std::memory_order_acquire))
+        else if (prepared->geometryRevision != getRoutingRestoreGeneration())
             return ActiveStaticFilterInstallResult::geometryChanged;
         else if (staticFilterTransitionActive)
             return ActiveStaticFilterInstallResult::transitionBusy;
@@ -1026,13 +1074,20 @@ AudioEngine::installPreparedStaticFiltersWithActiveCrossfade (
             }
         }
 
-        if (shouldUseGenericInstall
-            && ! installPreparedStaticFiltersLocked (
-                *prepared,
-                genericInstallStartBypassed,
-                previousProcessor,
-                retiredTransitionProcessor))
-            return ActiveStaticFilterInstallResult::geometryChanged;
+        if (shouldUseGenericInstall)
+        {
+            // Repeated same-mode edits can supersede a bank before its Scene arrives.
+            // Never grant this exception to an already mismatched graph.
+            const bool keep = spatialGraph && spatialGraph->design().sceneGraph
+                && isSpeakerModeActive() && !directOutputOverrideNow
+                && genericInstallStartBypassed == xtcBypassed.load()
+                && !isSystemPresetTransactionActive() && spatialGraph->design().physicalXtc
+                && (retainSceneXtc || spatialGraph->design().physicalXtc == staticStftProcessor->rmsCoefficients());
+            if (!installPreparedStaticFiltersLocked (*prepared, getRoutingRestoreGeneration(), genericInstallStartBypassed,
+                                                     previousProcessor, retiredTransitionProcessor))
+                return ActiveStaticFilterInstallResult::geometryChanged;
+            retainSceneXtc = keep;
+        }
     }
 
     if (shouldUseGenericInstall)
@@ -1179,6 +1234,7 @@ void AudioEngine::clearFilters()
     std::unique_ptr<StaticStftProcessor> retiredTransitionProcessor;
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
+        retainSceneXtc = false;
         if (spatialModePhase != SpatialModePhase::idle && spatialModePhase != SpatialModePhase::publishing)
         {
             spatialModeClearRequested=true;
@@ -1236,6 +1292,7 @@ void AudioEngine::setSpeakerOutputSuppressed (bool shouldSuppress) noexcept
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         speakerOutputSuppressed.store (shouldSuppress,
                                        std::memory_order_release);
+        if (shouldSuppress) retainSceneXtc = false;
         if (shouldSuppress)
             retiredTransitionProcessor =
                 enterDirectOutputOverrideLocked();
@@ -1254,10 +1311,10 @@ juce::String AudioEngine::serialiseDeviceState() const
 juce::var AudioEngine::captureAudioDeviceConfiguration() const
 {
     juce::var value(new juce::DynamicObject());auto* o=value.getDynamicObject();
-    auto primary=serialiseDeviceState();
-    if(primary.isEmpty())primary="<DEVICESETUP audioInputDeviceName=\"\" audioOutputDeviceName=\"\" audioDeviceInChans=\"0\" audioDeviceOutChans=\"0\"/>";
+    const auto primaryXml=deviceRecovery.createSnapshotXml();
+    const auto primary=project_audio_devices::setupOrDisconnected(primaryXml?primaryXml->toString():juce::String());
     juce::Array<juce::var> aux;
-    for(const auto& state:serialiseAuxOutputDeviceStates())aux.add(state);
+    for(const auto& state:serialiseAuxOutputDeviceStates())aux.add(project_audio_devices::setupOrDisconnected(state));
     o->setProperty("version",1);o->setProperty("primary",primary);o->setProperty("auxiliary",aux);
     o->setProperty("inputMode",(int)getInputSourceMode());o->setProperty("loopback",getLoopbackDeviceId());
     o->setProperty("capture",getPhysicalCaptureDeviceId());o->setProperty("latencyMs",loopbackTargetLatencyMs.load());
@@ -1266,26 +1323,40 @@ juce::var AudioEngine::captureAudioDeviceConfiguration() const
 
 bool AudioEngine::resetAudioDeviceConfiguration(juce::String& error)
 {
-    if(measurementSession.isMeasurementWorkflowBusy()){error="Finish measurement before resetting audio devices.";return false;}
-    // Join producers before acquiring the primary callback lock. Auxiliary
-    // callbacks are stopped before their objects leave the primary's vector.
-    if (!loopbackCapture.stop())
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return false;
+    const juce::ScopedValueSetter<bool> changing (state->changingDevice, true);
+    if(measurementSession.isMeasurementWorkflowBusy()){error=juce::String::fromUTF8("측정이 끝난 뒤 장치를 바꾸세요.");return false;}
+    // Join producers before acquiring the primary callback lock.
+    const auto stopped = loopbackCapture.stop();
+    if (state->shuttingDown) return false;
+    if (! stopped)
     { error = loopbackCapture.getDiagnostics().lastError; return false; }
     virtualAvrInput.stop();
+    if (state->shuttingDown) return false;
     stopTimer();deviceRecovery.stop();manualRecoveryPending=false;
-    for(auto& sink:auxOutputSinks)if(sink)sink->setEnabled(false);
-    std::vector<std::unique_ptr<AuxOutputDeviceSink>> retired;
+    // Detach before closing: a stop callback can destroy the engine. Its
+    // destructor must neither re-close the same driver nor release it mid-stop.
+    std::vector<std::shared_ptr<AuxOutputDeviceSink>> retired;
     {
-        const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+        const juce::ScopedLock lock(state->manager.getAudioCallbackLock());
         inputPeaks.clear();
         retired.swap(auxOutputSinks);inputSourceMode.store((int)ProcessorInputSourceMode::physicalInput);
         loopbackCaptureDeviceId.clear();physicalCaptureDeviceId.clear();loopbackTargetLatencyMs.store(20.0);
     }
+    for (const auto& sink : retired)
+    {
+        if (sink) sink->setEnabled (false);
+        if (state->shuttingDown) return false;
+    }
     retired.clear();
+    if (state->shuttingDown) return false;
     juce::AudioDeviceManager::AudioDeviceSetup empty;
     empty.sampleRate=48000.0;empty.bufferSize=128;
     empty.useDefaultInputChannels=empty.useDefaultOutputChannels=false;
-    error=deviceManager.setAudioDeviceSetup(empty,true);
+    const auto closeError = state->manager.setAudioDeviceSetup (empty, true);
+    if (state->shuttingDown) return false;
+    error = closeError;
     confirmedPrimaryOutputChannels.store(0);
     deviceRecovery.start();
     // Publish the disconnected topology now, before a subsequent Project read
@@ -1295,12 +1366,16 @@ bool AudioEngine::resetAudioDeviceConfiguration(juce::String& error)
     return error.isEmpty()&&deviceManager.getCurrentAudioDevice()==nullptr;
 }
 
-bool AudioEngine::restoreAudioDeviceConfiguration(const juce::var& value,juce::String& error)
+bool AudioEngine::restoreAudioDeviceConfiguration(const juce::var& value,juce::String& error,bool primaryChosen,bool primaryMissing)
 {
+    const auto primaryLifetime = primaryState;
+    if (primaryLifetime->shuttingDown || primaryLifetime->changingDevice) return false;
     if(!project_audio_devices::validate(value,error))return false;
-    if(measurementSession.isMeasurementWorkflowBusy()){error="Finish measurement before restoring Project devices.";return false;}
+    if(measurementSession.isMeasurementWorkflowBusy()){error=juce::String::fromUTF8("측정이 끝난 뒤 프로젝트를 여세요.");return false;}
     const auto prior = captureAudioDeviceConfiguration();
-    if(project_audio_devices::fingerprint(value)==project_audio_devices::fingerprint(prior))return true;
+    // JUCE forgets a choice only while it reopens the device.
+    const bool choiceStays=primaryChosen||serialiseDeviceState().isEmpty();
+    if(choiceStays&&project_audio_devices::fingerprint(value)==project_audio_devices::fingerprint(prior))return true;
     // Check every named device before touching the running setup. JUCE's fallback
     // is disabled as well; a missing receiver must never become another speaker.
     const auto checkXml=[&](const juce::String& text){
@@ -1312,7 +1387,7 @@ bool AudioEngine::restoreAudioDeviceConfiguration(const juce::var& value,juce::S
             if((in.isEmpty()||type->getDeviceNames(true).contains(in))&&(out.isEmpty()||type->getDeviceNames(false).contains(out)))return true;
             break;
         }
-        error="Project device unavailable: "+(out.isNotEmpty()?out:in)+". Current devices were retained.";return false;
+        error=juce::String::fromUTF8("프로젝트에 저장된 장치가 연결되어 있지 않습니다: ")+(out.isNotEmpty()?out:in)+juce::String::fromUTF8(". 장치를 연결한 뒤 다시 여세요. 지금 장치는 그대로 유지합니다.");return false;
     };
     const auto mode=(ProcessorInputSourceMode)(int)value["inputMode"];
     const auto selectedKey = mode == ProcessorInputSourceMode::wasapiPhysicalInput ? "capture" : "loopback";
@@ -1321,13 +1396,17 @@ bool AudioEngine::restoreAudioDeviceConfiguration(const juce::var& value,juce::S
                                   || mode == ProcessorInputSourceMode::wasapiPhysicalInput;
     const auto inputChanged = getInputSourceMode() != mode
                            || (externalWindowsInput && prior[selectedKey].toString() != selectedId);
+    // Legacy unselected slots were empty strings. Never pass one to the default-open overload.
+    juce::Array<juce::var> auxiliary;
+    for(const auto& state:*value["auxiliary"].getArray())
+        auxiliary.add(project_audio_devices::setupOrDisconnected(state.toString()));
     const bool sameOutputSetup = value["primary"].toString() == prior["primary"].toString()
-        && *value["auxiliary"].getArray() == *prior["auxiliary"].getArray();
-    const bool keepOutputOpen = sameOutputSetup && deviceManager.getCurrentAudioDevice() != nullptr;
+        && auxiliary == *prior["auxiliary"].getArray();
+    const bool keepOutputOpen = choiceStays && sameOutputSetup && deviceManager.getCurrentAudioDevice() != nullptr;
     if(externalWindowsInput && (inputChanged || !keepOutputOpen)){
         const auto devices=mode==ProcessorInputSourceMode::wasapiPhysicalInput?getAvailablePhysicalCaptureDevices():getAvailableSystemLoopbackDevices();
         if(!project_audio_devices::hasSelectedEndpoint(devices, selectedId))
-        {error="Project input device unavailable. Current devices were retained.";return false;}
+        {error=juce::String::fromUTF8("프로젝트에 저장된 입력 장치가 연결되어 있지 않습니다. 지금 장치는 그대로 유지합니다.");return false;}
     }
     if (keepOutputOpen)
     {
@@ -1342,22 +1421,34 @@ bool AudioEngine::restoreAudioDeviceConfiguration(const juce::var& value,juce::S
         error.clear();
         return true;
     }
-    if(!checkXml(value["primary"].toString()))return false;
-    for(const auto& state:*value["auxiliary"].getArray())if(!checkXml(state.toString()))return false;
-    if(!resetAudioDeviceConfiguration(error))return false;
+    if(!primaryMissing)
+    {
+        if(!checkXml(value["primary"].toString()))return false;
+        for(const auto& state:auxiliary)if(!checkXml(state.toString()))return false;
+    }
+    if (! resetAudioDeviceConfiguration (error) || primaryLifetime->shuttingDown) return false;
     deviceRecovery.stop();
-    const auto primaryXml=juce::parseXML(value["primary"].toString());
-    const bool hasPrimary=primaryXml->getStringAttribute("audioInputDeviceName").isNotEmpty()
-        ||primaryXml->getStringAttribute("audioOutputDeviceName",primaryXml->getStringAttribute("audioDeviceName")).isNotEmpty();
-    const bool primaryOk=!hasPrimary||applyDeviceStateXml(value["primary"].toString(),error);
-    deviceRecovery.start();
-    if(!primaryOk)return false;
-    for(const auto& state:*value["auxiliary"].getArray())if(addAuxOutputDevice(state.toString(),true)<0)
-    {error="Could not restore a Project auxiliary output.";return false;}
+    const auto primary=value["primary"].toString();
+    const bool primaryOk=(primaryChosen&&!project_audio_devices::namesDevice(primary))||applyDeviceStateXml(primary,error,primaryChosen);
+    if(primaryLifetime->shuttingDown)return false;
+    const auto requested=juce::parseXML(primary);
+    deviceRecovery.start(requested.get());
+    if(!primaryOk&&!primaryChosen&&requested)deviceRecovery.waitFor(*requested);
+    if(!primaryOk&&!primaryMissing)return false;
+    const auto expected=AudioDeviceRecovery::readSetup(*requested);
+    if(!primaryOk&&expected.bufferSize>0)
+    {
+        // What the caller prepares now is for the missing device, not for the closed one.
+        xtcProcessorGeometryRevision.fetch_add(1,std::memory_order_acq_rel);
+        callbackMaximumBlockSize.store(juce::jmax(64,expected.bufferSize),std::memory_order_release);
+        xtcProcessorGeometryRevision.fetch_add(1,std::memory_order_release);
+    }
+    for(const auto& state:auxiliary)if(addAuxOutputDevice(state.toString(),true)<0)
+    {error=juce::String::fromUTF8("프로젝트의 보조 출력 장치를 열지 못했습니다.");return false;}
     loopbackTargetLatencyMs.store((double)value["latencyMs"]);
     restoreInputDeviceSelections(value["loopback"].toString(),value["capture"].toString());
     setInputSourceMode(mode,value[mode==ProcessorInputSourceMode::wasapiPhysicalInput?"capture":"loopback"].toString());
-    confirmedPrimaryOutputChannels.store(deviceRecovery.getRequestedOutputChannelCount());
+    confirmedPrimaryOutputChannels.store(juce::jmax(getActiveChannelCount(false),deviceRecovery.getRequestedOutputChannelCount()));
     ensureRoutingStateMatchesCurrentDevice();sendChangeMessage();error.clear();return true;
 }
 
@@ -1385,7 +1476,7 @@ int AudioEngine::getAuxOutputDeviceCount() const noexcept
 
 int AudioEngine::addAuxOutputDevice (const juce::String& savedDeviceStateXml, bool shouldOpenSavedDevice)
 {
-    auto sink = std::make_unique<AuxOutputDeviceSink>();
+    auto sink = std::make_shared<AuxOutputDeviceSink>();
     juce::String auxOutputError;
     if (! sink->initialise (auxOutputError, savedDeviceStateXml, shouldOpenSavedDevice))
     {
@@ -1417,7 +1508,7 @@ void AudioEngine::removeAuxOutputDevice (int index)
     if (! juce::isPositiveAndBelow (index, (int) auxOutputSinks.size()))
         return;
 
-    std::unique_ptr<AuxOutputDeviceSink> retired;
+    std::shared_ptr<AuxOutputDeviceSink> retired;
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         retired = std::move(auxOutputSinks[(size_t) index]);
@@ -1495,79 +1586,93 @@ std::vector<int> AudioEngine::getAvailableOutputBufferSizes() const
 bool AudioEngine::applyCommonOutputDeviceTiming (double sampleRate, int bufferSize, juce::String& error)
 {
     error.clear();
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return false;
+    const juce::ScopedValueSetter<bool> changing (state->changingDevice, true);
 
     if (! std::isfinite (sampleRate) || bufferSize <= 0)
     {
-        error = "Invalid output sample rate or buffer size.";
+        error = juce::String::fromUTF8("샘플레이트와 버퍼 크기를 확인하세요.");
         return false;
     }
 
     if (isUsingVirtualAvrInput() && !avr::VirtualAvrInput::supportsBlockSize(bufferSize))
     {
-        error = "Virtual AVR requires an output buffer of 1 to 8192 samples.";
+        error = juce::String::fromUTF8("Virtual AVR 입력에는 8192 샘플 이하의 출력 버퍼가 필요합니다.");
         return false;
     }
 
     if (! isRequiredOutputSampleRate (sampleRate))
     {
-        error = "SPARC DSP requires a 48000 Hz output device rate.";
+        error = juce::String::fromUTF8("출력 장치를 48000 Hz로 설정하세요.");
         return false;
     }
 
     if(auto* device=deviceManager.getCurrentAudioDevice())
         if(!device->getAvailableBufferSizes().contains(bufferSize))
-        {error="The selected driver does not advertise this buffer size. Use its control panel, then refresh the device settings.";return false;}
+        {error=juce::String::fromUTF8("이 드라이버가 지원하지 않는 버퍼 크기입니다. 드라이버 제어판에서 바꾼 뒤 장치 설정을 새로 고치세요.");return false;}
 
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     deviceManager.getAudioDeviceSetup (setup);
-    setup.sampleRate = sampleRate;
-    setup.bufferSize = bufferSize;
-
-    error = deviceManager.setAudioDeviceSetup (setup, true);
-    if (error.isNotEmpty())
-        return false;
-
-    juce::String auxTimingError;
+    if (! deviceRecovery.prepareTimingChange (setup))
     {
-        // An aux timing change may restart its device callback and reconfigure the
-        // shared mirror ring. The primary producer must not write that ring while
-        // the aux device transitions.
-        const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
-        for (int index = 0; index < (int) auxOutputSinks.size(); ++index)
+        error = juce::String::fromUTF8 ("선택한 오디오 장치와 채널이 복구된 뒤 버퍼 크기를 바꾸세요.");
+        return false;
+    }
+
+    if (! isRequiredOutputSampleRate (setup.sampleRate) || setup.bufferSize != bufferSize)
+    {
+        setup.sampleRate = sampleRate;
+        setup.bufferSize = bufferSize;
+        // Ask for the resolved ports. Do not let JUCE save a driver's
+        // silently reduced mask as a new user choice during this open.
+        setup.useDefaultInputChannels = setup.useDefaultOutputChannels = false;
+        const auto openError = state->manager.setAudioDeviceSetup (setup, false);
+        if (state->shuttingDown) return false;
+        error = openError;
+        if (error.isNotEmpty()) return false;
+        if (! deviceRecovery.acceptReopenedTiming (setup))
         {
-            auto& sink = auxOutputSinks[(size_t) index];
-            if (sink == nullptr)
-                continue;
-
-            juce::String auxError;
-            if (! sink->syncDeviceTiming (sampleRate, bufferSize, auxError) && auxError.isNotEmpty())
-            {
-                auxTimingError = "Additional output " + juce::String (index + 1) + " timing could not be applied: " + auxError;
-                break;
-            }
+            deviceRecovery.deviceStopped();
+            error = juce::String::fromUTF8 ("주 장치를 다시 연 뒤 사용 가능한 채널이 바뀌었습니다.");
+            return false;
         }
+
+        // setAudioDeviceSetup ignores an identical setup, even with 'true'.
+        // initialise records the XML and skips the audio open for an exact match.
+        const auto xml = deviceRecovery.createSnapshotXml();
+        const auto actual = state->manager.getAudioDeviceSetup();
+        if (! xml || xml->getStringAttribute ("deviceType") != state->manager.getCurrentAudioDeviceType()
+            || AudioDeviceRecovery::readSetup (*xml) != actual)
+        {
+            error = juce::String::fromUTF8 ("버퍼 크기를 바꾸는 동안 장치 설정이 변경되었습니다.");
+            return false;
+        }
+        const auto saveError = state->manager.initialise (actual.inputChannels.countNumberOfSetBits(),
+                                                          actual.outputChannels.countNumberOfSetBits(), xml.get(), false);
+        if (state->shuttingDown) return false;
+        error = saveError;
+        if (error.isNotEmpty()) return false;
     }
 
-    if (auxTimingError.isNotEmpty())
-    {
-        error = auxTimingError;
-        sendChangeMessage();
-        return false;
-    }
+    const bool auxFollowed = syncAuxOutputsToPrimaryTiming(error);
+    if (state->shuttingDown || (! auxFollowed && error.isEmpty())) return false;
 
+    // The primary already runs with the new block, also when an aux refused it.
     ensureRoutingStateMatchesCurrentDevice();
     sendChangeMessage();
+    if (! auxFollowed) return false;
     const auto actualBufferSize=getCurrentOutputBufferSize();
     if(actualBufferSize!=bufferSize)
     {
-        error="Requested "+juce::String(bufferSize)+" samples, but the driver opened at "+juce::String(actualBufferSize)
-            +" samples. Check the driver's control panel; the displayed buffer is the actual value.";
+        error=juce::String::fromUTF8("요청한 버퍼는 ")+juce::String(bufferSize)+juce::String::fromUTF8(" 샘플이지만 드라이버는 ")+juce::String(actualBufferSize)
+            +juce::String::fromUTF8(" 샘플로 열었습니다. 드라이버 제어판을 확인하세요. 화면에는 실제 값을 표시합니다.");
         return false;
     }
     return true;
 }
 
-bool AudioEngine::applyDeviceStateXml (const juce::String& stateXml, juce::String& error)
+bool AudioEngine::applyDeviceStateXml (const juce::String& stateXml, juce::String& error, bool chosen)
 {
     if (stateXml.isEmpty())
     {
@@ -1579,16 +1684,18 @@ bool AudioEngine::applyDeviceStateXml (const juce::String& stateXml, juce::Strin
 
     if (xml == nullptr)
     {
-        error = "Saved audio device state could not be parsed.";
+        error = juce::String::fromUTF8("저장된 오디오 장치 설정을 읽을 수 없습니다.");
         return false;
     }
 
-    error = deviceManager.initialise (savedPhysicalInputChannelRequirement (*xml),
-                                      256,
-                                      xml.get(),
-                                      false,
-                                      {},
-                                      nullptr);
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return false;
+    const juce::ScopedValueSetter<bool> changing (state->changingDevice, true);
+    const auto openError = chosen
+        ? state->manager.initialise (savedPhysicalInputChannelRequirement (*xml), 256, xml.get(), false)
+        : openWithoutChoice (state->manager, xml->getStringAttribute ("deviceType"), AudioDeviceRecovery::readSetup (*xml));
+    if (state->shuttingDown) return false;
+    error = openError;
     if (error.isEmpty() && ! applyRequiredOutputSampleRate (error))
         return false;
     if (error.isEmpty())
@@ -1606,11 +1713,13 @@ void AudioEngine::handleOutputDeviceConfigurationChanged()
         return;
     }
 
-    // Aux device setup can restart an aux callback and resize its mirror ring.
-    // Pause the primary producer while that independent lifecycle transition runs.
+    juce::String error;
+    if (! syncAuxOutputsToPrimaryTiming(error))
     {
-        const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
-        syncAuxOutputsToPrimaryTiming();
+        if (error.isEmpty()) return;
+        // An aux that cannot follow is retried by its own recovery. The primary
+        // still needs the plan for its current channel count.
+        juce::Logger::writeToLog(error);
     }
     ensureRoutingStateMatchesCurrentDevice();
     // Actual primary starts already restart capture in audioDeviceAboutToStart.
@@ -1698,9 +1807,9 @@ bool AudioEngine::setInputSourceVolumeDb (double gainDb, juce::String& error)
 {
     error.clear();
     if (measurementSession.isMeasurementWorkflowBusy())
-    { error = "Input source volume is locked during a measurement workflow."; return false; }
+    { error = juce::String::fromUTF8("측정 중에는 입력 음량을 바꿀 수 없습니다."); return false; }
     if (!std::isfinite (gainDb) || gainDb < -60.0 || gainDb > 12.0)
-    { error = "Input source volume must be between -60 and +12 dB."; return false; }
+    { error = juce::String::fromUTF8("입력 음량은 -60~+12 dB에서 설정하세요."); return false; }
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         if (routingState.inputPreampDb == gainDb) return true;
@@ -1717,9 +1826,9 @@ bool AudioEngine::setAtmosProgrammeGainDb(double gainDb,juce::String& error)
 {
     error.clear();
     if(measurementSession.isMeasurementWorkflowBusy())
-    {error="Atmos level is locked during a measurement workflow.";return false;}
+    {error=juce::String::fromUTF8("측정 중에는 Atmos 레벨을 바꿀 수 없습니다.");return false;}
     if(!std::isfinite(gainDb)||gainDb < -24.0||gainDb > 12.0)
-    {error="Atmos level must be between -24 and +12 dB.";return false;}
+    {error=juce::String::fromUTF8("Atmos 레벨은 -24~+12 dB에서 설정하세요.");return false;}
     const auto linear=juce::Decibels::decibelsToGain((float)gainDb);
     {
         const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
@@ -1743,7 +1852,11 @@ juce::String AudioEngine::getPhysicalResponseCalibrationIdentity()
 }
 void AudioEngine::recompileRoutingPlan (const RoutingState& source)
 {
-    const auto compileResult = compileRoutingPlan (source, getActiveInputChannelCount(), getActiveOutputChannelCount());
+    recompileRoutingPlan (source, getActiveInputChannelCount(), getActiveOutputChannelCount());
+}
+void AudioEngine::recompileRoutingPlan (const RoutingState& source, int inputCount, int outputCount)
+{
+    const auto compileResult = compileRoutingPlan (source, inputCount, outputCount);
     compiledRoutingPlan = compileResult.plan;
     routingValidationResult = compileResult.validation;
     routingState = compiledRoutingPlan.toRoutingState();
@@ -1767,27 +1880,50 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
         if(!validOutputResponseCalibration(channel.speakerCalibration)||!validOutputResponseCalibration(channel.trCalibration))
         {error="Invalid physical response calibration; the current sound is retained.";return false;}
     if(!std::isfinite(newState.atmosGainDb)||newState.atmosGainDb < -24.0||newState.atmosGainDb > 12.0)
-    {error="Atmos level must be between -24 and +12 dB.";return false;}
+    {error=juce::String::fromUTF8("Atmos 레벨은 -24~+12 dB에서 설정하세요.");return false;}
     if (measurementSession.isMeasurementWorkflowBusy()) { error = "Routing is locked during a measurement workflow."; return false; }
     auto geometryRevision = std::uint64_t {};
     auto sampleRate = 48000.0;
     auto maximumBlockSize = 512;
     for (;;)
     {
-        geometryRevision = xtcProcessorGeometryRevision.load (
-            std::memory_order_acquire);
+        geometryRevision = getRoutingRestoreGeneration();
         if ((geometryRevision & 1u) != 0u)
             continue;
         sampleRate = callbackSampleRate.load (std::memory_order_acquire);
         maximumBlockSize = callbackMaximumBlockSize.load (
             std::memory_order_acquire);
-        if (geometryRevision == xtcProcessorGeometryRevision.load (
-                                    std::memory_order_acquire))
+        if (geometryRevision == getRoutingRestoreGeneration())
             break;
     }
 
-    const auto activeInputCount = getActiveInputChannelCount();
-    const auto activeOutputCount = getActiveOutputChannelCount();
+    // A document that goes back to its missing device keeps its own channel counts.
+    const auto deviceMissing = restoreAcceptedProject && ! deviceRecovery.isAudioAllowed()
+        && deviceManager.getCurrentAudioDevice() == nullptr;
+    // The cached width is for display and buffer sizing only. A saved route
+    // needs a live producer, including when its last known width still matches.
+    const auto inputCount = [&]
+    {
+        if (deviceMissing) return (int) newState.inputChannels.size();
+        return isUsingWasapiInput() ? loopbackCapture.getCapturedChannelCount() : getActiveInputChannelCount();
+    };
+    const auto outputCount = [&] { return deviceMissing ? (int) newState.outputChannels.size() : getActiveOutputChannelCount(); };
+    const auto activeInputCount = inputCount();
+    const auto activeOutputCount = outputCount();
+    if (! deviceMissing && isUsingWasapiInput()
+        && (activeInputCount <= 0 || (int) newState.inputChannels.size() > activeInputCount))
+    {
+        error = "The capture input is not ready for the requested routing channels.";
+        return false;
+    }
+    if (deviceMissing && (compiledRoutingPlan.activeInputCount != activeInputCount
+                          || compiledRoutingPlan.activeOutputCount != activeOutputCount))
+    {
+        // Nothing plays, so the runtimes can be resized here.
+        const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
+        recompileRoutingPlan (newState, activeInputCount, activeOutputCount);
+        prepareProcessingObjects (sampleRate, maximumBlockSize);
+    }
     auto candidate = compileRoutingPlan (newState,
                                          activeInputCount,
                                          activeOutputCount);
@@ -1818,11 +1954,9 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
         || (restoreAcceptedProject && isSystemPresetMuteSettled());
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
-        if (geometryRevision
-                != xtcProcessorGeometryRevision.load (
-                    std::memory_order_acquire)
-            || activeInputCount != getActiveInputChannelCount()
-            || activeOutputCount != getActiveOutputChannelCount())
+        if (geometryRevision != getRoutingRestoreGeneration()
+            || activeInputCount != inputCount()
+            || activeOutputCount != outputCount())
         {
             error = "The audio device changed while preparing the routing state.";
             return false;
@@ -1895,6 +2029,10 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
             error);
         if (prepared == nullptr)
             return false;
+        // A newly prepared TR must not ramp from unity through the saved level.
+        // The enclosing output runtime already crossfades the old and new chains.
+        if (isTrOutput(prepared->config.role))
+            prepared->runtime->tr.reset();
         calibrationIdentities[outputIndex]=prepared->runtime->calibration.identity();
         preparedOutputRuntimes.push_back (std::move (prepared));
     }
@@ -1907,11 +2045,9 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
     std::vector<OutputChannelConfig> retiredOutputConfig;
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
-        if (geometryRevision
-                != xtcProcessorGeometryRevision.load (
-                    std::memory_order_acquire)
-            || activeInputCount != getActiveInputChannelCount()
-            || activeOutputCount != getActiveOutputChannelCount())
+        if (geometryRevision != getRoutingRestoreGeneration()
+            || activeInputCount != inputCount()
+            || activeOutputCount != outputCount())
         {
             error = "The audio device changed before the prepared routing state could be installed.";
             return false;
@@ -1991,6 +2127,13 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
             if(!restoreAcceptedProject&&!outputMatrixRuntime.canInstall(matrices,error))return false;
         }
 
+        // The capture worker does not take the output callback lock. Check it
+        // at the commit point and use that same generation for the entire swap.
+        if (activeInputCount != inputCount() || geometryRevision != getRoutingRestoreGeneration())
+        {
+            error = "The capture input changed before the routing state could be installed.";
+            return false;
+        }
         if (! outputChainProcessor.installPreparedOutputRuntimesAndConfig (
                 preparedOutputRuntimes,
                 prospectiveOutputConfig,
@@ -1999,6 +2142,7 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
             return false;
 
         if (projectGraph && !restoreAcceptedProject) previousSpatialEnabled=spatialEnabled.load();
+        if (projectGraph || restoreAcceptedProject) retainSceneXtc = false;
         if (systemPresetXtc)
         {
             if(projectGraph)
@@ -2007,7 +2151,7 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
 
                 retiredModeProcessor=setSpatialModeLocked(spatial::rendererUsesXtc(config),config.enabled);
             }
-            const auto installed = installPreparedStaticFiltersLocked(*systemPresetXtc, startBypassed, retiredSystemStatic, retiredSystemTransition);
+            const auto installed = installPreparedStaticFiltersLocked(*systemPresetXtc, geometryRevision, startBypassed, retiredSystemStatic, retiredSystemTransition);
             jassert(installed); juce::ignoreUnused(installed);
         }
 
@@ -2070,7 +2214,7 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
                 retiredModeProcessor=setSpatialModeLocked(spatial::rendererUsesXtc(config),config.enabled);
             spatialGraphMix=restoreAcceptedProject?1.0f:0.0f;spatialFault.store(0);
             publishedSpatialWarmupSamples.store(spatialWarmup);
-            publishedSpatialLatencySamples.store(spatialGraph->latencySamples());
+            publishedSpatialLatencySamples.store(spatialGraph->displayedLatencySamples());
             publishedSpatialPluginLatencySamples.store(spatialGraph->pluginHost()?spatialGraph->pluginHost()->latencySamples():0);
         }
     }
@@ -2158,6 +2302,7 @@ bool AudioEngine::publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph> pre
     {error="Playback changed after headphone EQ calibration. Prior filters retained; apply again.";return false;}
     if(spatialFault.load()==2 || (spatialGraph && spatialGraph->hasFault()))
     {
+        retainSceneXtc = false;
         retiredDisabledGraph=std::move(spatialGraph);
         retiredFaultPrevious=std::move(previousSpatialGraph);
         spatialEnableMix=0.0f;spatialGraphMix=1.0f;
@@ -2183,6 +2328,7 @@ bool AudioEngine::publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph> pre
         retiredDisabledGraph=std::move(spatialGraph);
     previousSpatialEnabled=spatialEnabled.load();
     previousSpatialGraph = std::move(spatialGraph);
+    retainSceneXtc = false;
     spatialGraph = std::move(prepared);
     previousSpatialOutputRouter=spatialOutputRouter;
     previousSpatialOutputRoutingValid=true;
@@ -2194,7 +2340,7 @@ bool AudioEngine::publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph> pre
         && spatialGraph->design().configuration.enabled && staticStftProcessor->hasFilters() && !xtcBypassed.load())
         spatialWarmup += staticStftProcessor->getTotalLatencySamples();
     publishedSpatialWarmupSamples.store (spatialWarmup, std::memory_order_release);
-    publishedSpatialLatencySamples.store (spatialGraph->latencySamples(), std::memory_order_release);
+    publishedSpatialLatencySamples.store (spatialGraph->displayedLatencySamples(), std::memory_order_release);
     publishedSpatialPluginLatencySamples.store (
         spatialGraph->pluginHost() != nullptr ? spatialGraph->pluginHost()->latencySamples() : 0,
         std::memory_order_release);
@@ -2231,6 +2377,7 @@ bool AudioEngine::needsSpatialModeTransitionLocked(bool speaker, bool enabled) c
 void AudioEngine::queueSpatialModeLocked(std::unique_ptr<PendingSpatialMode> request)
 {
     jassert(spatialModePhase == SpatialModePhase::idle && !pendingSpatialMode);
+    retainSceneXtc = false;
     spatialModeRolledBack = false;
     spatialModeOrigin = { spatialGraph, outputMatrixRuntime.accepted(false), spatialEnabled.load() };
     pendingSpatialEnable.store(request->enabled ? 1 : 0);
@@ -2417,6 +2564,7 @@ void AudioEngine::applySpatialModeFade(juce::AudioBuffer<float>& output, int sam
 std::unique_ptr<StaticStftProcessor> AudioEngine::setSpatialModeLocked (bool speaker, bool enabled) noexcept
 {
     const bool wasActive=isSpeakerModeActive();
+    if (wasActive != (speaker && enabled)) retainSceneXtc = false;
     speakerModeSelected.store(speaker);
     spatialEnabled.store(enabled);
     if(spatialGraph&&spatialGraph->design().sceneGraph)
@@ -2548,6 +2696,7 @@ void AudioEngine::reclaimSpatialTransition()
         if (spatialModePhase != SpatialModePhase::idle) return;
         if (spatialFault.load()==1 && spatialGraphMix < 1.0f)
         {
+            retainSceneXtc = false;
             retired=std::move(spatialGraph);spatialGraph=std::move(previousSpatialGraph);
             if(previousSpatialOutputRoutingValid)spatialOutputRouter=previousSpatialOutputRouter;
             retiredMatrices=outputMatrixRuntime.rollback(spatialOutputRouter,false);
@@ -2683,7 +2832,7 @@ void AudioEngine::renderSpatialGraph(const juce::AudioBuffer<float>& source,int 
         stage.state.store(!currentOk?3:((i>0&&!spatialEnabled.load())?0:(spatialWarmup>0&&value.state==1?2:value.state)));
         stage.latencySamples.store(value.latencySamples);stage.processMs.store(value.processMs);stage.peakDb.store(value.peakDb);
     }
-    publishedSpatialReference.store(design.referenceDelaySamples);
+    publishedSpatialReference.store(design.referenceDelaySamples + design.targetReferenceSamples.brirLead);
     appliedBrirTrim.store(design.appliedBrirTrimSamples);appliedTargetTrim.store(design.appliedTargetTrimSamples);
     suggestedBrirTrim.store(design.suggestedBrirTrimSamples);suggestedTargetTrim.store(design.suggestedTargetTrimSamples);
     publishedSpatialGain.store(design.appliedGainDb);
@@ -2784,7 +2933,8 @@ void AudioEngine::setXtcBypassed (bool shouldBypass)
     std::unique_ptr<StaticStftProcessor> retiredTransitionProcessor;
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
-        xtcBypassed.store (effectiveBypass, std::memory_order_release);
+        if (xtcBypassed.exchange(effectiveBypass, std::memory_order_acq_rel) != effectiveBypass)
+            retainSceneXtc = false;
         staticXtcBypassSettled.store (false, std::memory_order_release);
         if (!isSpeakerModeActive()||(spatialGraph&&spatialGraph->design().sceneGraph))
         {
@@ -3040,15 +3190,26 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const auto sourceChannels = juce::jmax (programBusWidth, compiledRoutingPlan.activeInputCount);
     const auto primaryOutputChannels = juce::jmax (0, numOutputChannels);
     const auto auxOutputChannels = getAuxOutputChannelCount();
-    const auto aggregateOutputChannels = juce::jmax (primaryOutputChannels + auxOutputChannels,
-                                                      (int) compiledRoutingPlan.outputChannels.size());
-    if (! hasPreparedCapacity (inputBuffer, inputChannels, numSamples)
+    const auto aggregateOutputChannels = primaryOutputChannels + auxOutputChannels;
+    const bool wrongLayout = aggregateOutputChannels != (int) compiledRoutingPlan.outputChannels.size()
+                          || aggregateOutputChannels != renderedOutputBlockView.getNumChannels();
+    if (wrongLayout || ! hasPreparedCapacity (inputBuffer, inputChannels, numSamples)
         || ! hasPreparedCapacity (programBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (fadingProgramBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (postXtcBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (staticTransitionOldPostXtcBuffer, programBusWidth, numSamples)
         || ! hasPreparedCapacity (renderedOutputBuffer, juce::jmax (1, aggregateOutputChannels), numSamples))
     {
+        if (wrongLayout)
+        {
+            inputTransportEpochPending = true;
+            if (outputChainProcessor.matrixCorrection())
+            {
+                outputChainProcessor.invalidateMimo();
+                setPlaybackOutputHeld(true);
+                playbackOutputRevalidation.store(true);
+            }
+        }
         inputPeaks.clear();
         for (int channel = 0; channel < numOutputChannels; ++channel)
             if (outputChannelData != nullptr && outputChannelData[channel] != nullptr)
@@ -3075,14 +3236,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         programBusWidth,
         numSamples);
     renderedOutputBlock.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                          renderedOutputBuffer.getNumChannels(),
+                                          aggregateOutputChannels,
                                           numSamples);
     inputBlock.clear();
     programBusBlock.clear();
     fadingProgramBusBlock.clear();
     postXtcBlock.clear();
 
-    if (measurementActive && measurementRoute == MeasurementSignalRoute::processorInput)
+    const bool syntheticInput = measurementActive && measurementRoute == MeasurementSignalRoute::processorInput;
+    const bool separateExcitation = measurementActive && isUsingVirtualAvrInput()
+        && (measurementRoute == MeasurementSignalRoute::processorOutput
+            || measurementRoute == MeasurementSignalRoute::processorCorrectedOutput);
+    if (syntheticInput || separateExcitation)
     {
         // Keep the receiver's consumer clock moving while a sweep substitutes
         // for programme audio. Never attach that programme's object metadata
@@ -3094,11 +3259,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         }
         // BRIR/global-correction measurements replace the program source here,
         // then traverse the same input, bus, XTC and output processing as audio.
-        measurementSession.processExternalAudioBlock (inputChannelData,
-                                                       numInputChannels,
-                                                       inputBlock.getArrayOfWritePointers(),
-                                                       inputBlock.getNumChannels(),
-                                                       numSamples);
+        if (syntheticInput)
+            measurementSession.processExternalAudioBlock (inputChannelData, numInputChannels,
+                inputBlock.getArrayOfWritePointers(), inputBlock.getNumChannels(), numSamples);
         recentNonFiniteInputSamples.store (0, std::memory_order_release);
     }
     else if (isUsingVirtualAvrInput() && inputBuffer.getNumChannels()==int(avr::sceneChannels))
@@ -3113,19 +3276,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     else
         copyInputChannelsToBuffer (inputChannelData, numInputChannels, numSamples, inputBlock);
 
-    const bool syntheticInput = measurementActive && measurementRoute == MeasurementSignalRoute::processorInput;
     const bool receiverInput = isUsingVirtualAvrInput();
+    const bool receiverProgramme = receiverInput && !syntheticInput && !separateExcitation;
     const auto meterEpoch = receiverInput ? virtualAvrInput.meterEpoch() : 0;
     const bool meterInput = ! measurementActive && (! receiverInput || meterEpoch != 0);
     if (! meterInput || (receiverInput && ! inputPeaks.matchesReceiver (meterEpoch)))
         inputPeaks.clear();
-    const bool fullAvrInput=isUsingVirtualAvrInput()&&!syntheticInput&&inputBuffer.getNumChannels()==32;
+    const bool fullAvrInput=receiverProgramme&&inputBuffer.getNumChannels()==32;
     recentInputPeakDb.store (peakDbForBuffer (fullAvrInput?inputBuffer:inputBlock,numSamples), std::memory_order_release);
-    const bool stereoFrontsUnavailable=isUsingVirtualAvrInput()&&!syntheticInput&&spatialGraph
+    const bool stereoFrontsUnavailable=receiverProgramme&&spatialGraph
         &&spatialGraph->design().configuration.stereoListening&&!spatialGraph->design().configuration.spatialBypassed
         &&std::all_of(virtualAvrInput.sceneSamples(),virtualAvrInput.sceneSamples()+numSamples,[](const auto& f){
             const auto lanes=avr::stereoFrontLanes(f);return lanes[0]<0&&lanes[1]<0;});
-    const bool unsupportedObjects=stereoFrontsUnavailable||(isUsingVirtualAvrInput()&&!syntheticInput
+    const bool unsupportedObjects=stereoFrontsUnavailable||(receiverProgramme
         && (!spatialGraph || !spatialGraph->design().sceneGraph||spatialGraph->design().configuration.spatialBypassed)
         && std::any_of(virtualAvrInput.sceneSamples(),virtualAvrInput.sceneSamples()+numSamples,[](const auto& f){return f.objects;}));
     avrSceneRequired.store(unsupportedObjects,std::memory_order_release);
@@ -3149,7 +3312,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         && fadingProgramBusBuffer.getNumChannels()==int(avr::sceneChannels);
     if(matScene&&unsupportedObjects)
         for(int c=16;c<32;++c)inputBuffer.clear(c,0,numSamples);
-    const int avrSource=isUsingVirtualAvrInput()?(syntheticInput?2:unsupportedObjects?3:1):0;
+    const int avrSource=receiverInput?(!receiverProgramme?2:unsupportedObjects?3:1):0;
     if(!retireAvrInputHistory(avrSource,avrSource==1?virtualAvrInput.sceneSamples()[0].epoch:0))
     {
         for(int c=0;c<numOutputChannels;++c)if(outputChannelData&&outputChannelData[c])
@@ -3233,7 +3396,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         if (!rawSpatial && !unifiedScene && isSpeakerModeActive()) spatialInputView.applyGain(xtcInputGainLinear.load());
     }
     const float spatialStart = spatialEnableMix;
-    if (spatialGraph && (unifiedScene || spatialEnabled.load() || spatialEnableMix>0.0f || rawSpatial)) renderSpatialGraph(matScene?programBusBuffer:spatialInputView,numSamples,!syntheticInput);
+    if (spatialGraph && (unifiedScene || spatialEnabled.load() || spatialEnableMix>0.0f || rawSpatial)) renderSpatialGraph(matScene?programBusBuffer:spatialInputView,numSamples,receiverProgramme);
     if(rawSpatial && spatialGraph && (spatialFault.load()==0 || previousSpatialGraph
         || (spatialFault.load()==1 && !spatialGraph->hasFault())))
         for(int c=0;c<juce::jmin(2,spatialUpmixBuffer.getNumChannels());++c)
@@ -3258,7 +3421,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         // consumed the original program inputs, including separate SUB/TR feeds.
         earOutputs=spatialGraph->earOutputIndices();
         for (int ear=0;ear<2;++ear)
-            if (earOutputs[(size_t)ear]>=0)
+            if (juce::isPositiveAndBelow(earOutputs[(size_t)ear],spatialOutputBuffer.getNumChannels()))
                 for (int n=0;n<numSamples;++n)
                 {
                     const auto mix=spatialStart+(spatialEnableMix-spatialStart)*(float)(n+1)/(float)numSamples;
@@ -3356,7 +3519,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     else spatialAuxiliaryValid=0;
     if (rawSpatial && !explicitOutputRouting)
         for (int ear=0;ear<2;++ear)
-            if (earOutputs[(size_t)ear]>=0)
+            if (juce::isPositiveAndBelow(earOutputs[(size_t)ear],spatialOutputBuffer.getNumChannels()))
                 spatialOutputBuffer.copyFrom(earOutputs[(size_t)ear],0,postXtcBlock,ear,0,numSamples);
     if (rawSpatial && (spatialEnabled.load() || spatialStart>0.0f || spatialEnableMix>0.0f)
         && (spatialFault.load()==2 || (spatialFault.load()==1 && !previousSpatialGraph && spatialGraph->hasFault())))
@@ -3401,7 +3564,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                 spatialRoutedBuffer.applyGainRamp(0,numSamples,spatialStart,spatialEnableMix);
                 const auto& plan=spatialGraph->design();
                 if(spatial::rendererUsesXtc(plan.configuration)
-                    &&(isSpeakerOutputSuppressed()||(plan.physicalXtc&&plan.physicalXtc!=staticStftProcessor->rmsCoefficients())))
+                    &&(isSpeakerOutputSuppressed()||(!retainSceneXtc&&plan.physicalXtc&&plan.physicalXtc!=staticStftProcessor->rmsCoefficients())))
                     spatialRoutedBuffer.clear();
             }
         }
@@ -3608,7 +3771,8 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     atmosProgrammeGain.prepare(sampleRate);
     maximumCallbackDurationMs.store(0,std::memory_order_relaxed);lateCallbackCount.store(0,std::memory_order_relaxed);
     callbackMaximumBlockSize.store (blockSize, std::memory_order_release);
-    syncAuxOutputsToPrimaryTiming();
+    // JUCE can hold the primary callback lock here. Recovery reconciles aux
+    // timing on the control thread after validating this start.
     prepareProcessingObjects (sampleRate, blockSize);
     ensureRoutingStateMatchesCurrentDevice();
     // A device restart invalidates all in-flight convolver histories. Do not
@@ -3650,12 +3814,18 @@ bool AudioEngine::applyRequiredOutputSampleRate (juce::String& error)
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     deviceManager.getAudioDeviceSetup (setup);
     setup.sampleRate = requiredOutputSampleRateHz;
-    error = deviceManager.setAudioDeviceSetup (setup, true);
+    // A previous explicit XML can coexist with a temporary system default.
+    // Automatic rate correction never constitutes a new device selection.
+    const auto state = primaryState;
+    const juce::ScopedValueSetter<bool> changing (state->changingDevice, true);
+    const auto openError = state->manager.setAudioDeviceSetup (setup, false);
+    if (state->shuttingDown) return false;
+    error = openError;
     if (error.isEmpty())
     {
         auto* reopenedDevice = deviceManager.getCurrentAudioDevice();
         if (reopenedDevice == nullptr || ! isRequiredOutputSampleRate (reopenedDevice->getCurrentSampleRate()))
-            error = "The selected output device could not be opened at 48000 Hz.";
+            error = juce::String::fromUTF8("선택한 출력 장치를 48000 Hz로 열지 못했습니다.");
     }
 
     requiredOutputSampleRateActive.store (error.isEmpty(), std::memory_order_release);
@@ -3671,6 +3841,8 @@ void AudioEngine::requestRequiredOutputSampleRate()
 
 void AudioEngine::handleAsyncUpdate()
 {
+    const auto state = primaryState;
+    if (state->shuttingDown || state->changingDevice) return;
     requiredOutputSampleRateCorrectionPending.store (false, std::memory_order_release);
     if (isRequiredOutputSampleRate (getCurrentOutputSampleRate()))
     {
@@ -3683,6 +3855,7 @@ void AudioEngine::handleAsyncUpdate()
     requiredOutputSampleRateCorrectionAwaitingDeviceStart.store (true, std::memory_order_release);
     juce::String ignoredError;
     const auto applied = applyRequiredOutputSampleRate (ignoredError);
+    if (state->shuttingDown) return;
     requiredOutputSampleRateCorrectionInProgress.store (false, std::memory_order_release);
     if (! applied)
         requiredOutputSampleRateCorrectionAwaitingDeviceStart.store (false, std::memory_order_release);
@@ -3732,10 +3905,16 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
                                                    juce::jmax (reconnectCapacity,
                                                                juce::jmax (getActiveOutputChannelCount(),
                                                                            (int) compiledRoutingPlan.outputChannels.size())));
+    // Reserve reconnect space, but size all callback views to the installed layout.
+    // JUCE can allocate a channel table when a view grows, so only grow here.
+    const int lanes = (int) compiledRoutingPlan.outputChannels.size();
     renderedOutputBuffer.setSize (outputBufferChannels, maximumBlockSize);
+    renderedOutputBuffer.clear();
     spatialOutputBuffer.setSize(outputBufferChannels,maximumBlockSize);
+    spatialOutputBuffer.setSize(lanes,maximumBlockSize,false,true,true);
     spatialUpmixBuffer.setSize(2,maximumBlockSize);
     spatialRoutedBuffer.setSize(outputBufferChannels,maximumBlockSize);
+    spatialRoutedBuffer.setSize(lanes,maximumBlockSize,false,true,true);
     spatialOriginalBuffer.setSize(maximumProcessorInputChannels,maximumBlockSize);
     spatialDelayedOriginalBuffer.setSize(maximumProcessorInputChannels,maximumBlockSize);
     spatialOriginalBuffer.clear();spatialDelayedOriginalBuffer.clear();spatialRoutedBuffer.clear();
@@ -3750,8 +3929,10 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
     const auto retiredOutputMatrices=outputMatrixRuntime.resetForDevice();
     correctedExcitationBuffer.setSize(outputBufferChannels, maximumBlockSize);
     rawReferenceBuffer.setSize(outputBufferChannels, maximumBlockSize);
-    correctedExcitationView.setDataToReferTo(correctedExcitationBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
-    rawReferenceView.setDataToReferTo(rawReferenceBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
+    correctedExcitationBuffer.clear();
+    rawReferenceBuffer.clear();
+    correctedExcitationView.setDataToReferTo(correctedExcitationBuffer.getArrayOfWritePointers(), lanes, maximumBlockSize);
+    rawReferenceView.setDataToReferTo(rawReferenceBuffer.getArrayOfWritePointers(), lanes, maximumBlockSize);
     inputBlockView.setDataToReferTo (inputBuffer.getArrayOfWritePointers(),
                                      inputBuffer.getNumChannels(),
                                      maximumBlockSize);
@@ -3770,7 +3951,7 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
         staticTransitionOldPostXtcBuffer.getNumChannels(),
         maximumBlockSize);
     renderedOutputBlockView.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                              renderedOutputBuffer.getNumChannels(),
+                                              lanes,
                                               maximumBlockSize);
     // Audio is stopped on this lifecycle path, so a superseded transition can
     // be destroyed and the active front end can be re-prepared in place.
@@ -4069,7 +4250,8 @@ void AudioEngine::refreshOutputTransport (bool force)
     }
     else transportHistoryPreserveCount.fetch_add (1, std::memory_order_relaxed);
     for (const auto& snapshot : timingSnapshots)
-        snapshot.first->setCommonPresentationFrames (presentation, snapshot.second);
+        snapshot.first->setCommonPresentationFrames (presentation, snapshot.second,
+                                                       transition.resetPrimaryHistory());
     commonOutputPresentationFrames.store (presentation);
     outputTransportSignature = signature;
     transportEventSequence.fetch_add (1, std::memory_order_acq_rel);
@@ -4130,7 +4312,8 @@ void AudioEngine::dispatchOutputTransport (juce::AudioBuffer<float>& source, flo
     {
         // Valid-frame count discards history without clearing/allocating in realtime.
         primaryTransportValid = 0;
-        transportFadeSamples = primaryTransportDelay > 0 ? 128 : 0;
+        // Retire programme history without attenuating the calibrated excitation.
+        transportFadeSamples = primaryTransportDelay > 0 && observedAvrSource != 2 ? 128 : 0;
     }
     for (int sample = 0; sample < samples && transportFadeSamples > 0; ++sample)
     {
@@ -4171,22 +4354,49 @@ void AudioEngine::dispatchOutputTransport (juce::AudioBuffer<float>& source, flo
     }
 }
 
-void AudioEngine::syncAuxOutputsToPrimaryTiming()
+// False with an error: an aux refused the timing, all others follow it. False
+// without an error: the topology or the engine is gone, so touch nothing.
+bool AudioEngine::syncAuxOutputsToPrimaryTiming(juce::String& error)
 {
-    auto* device = deviceManager.getCurrentAudioDevice();
-    if (device == nullptr)
-        return;
-
-    for (int index = 0; index < (int) auxOutputSinks.size(); ++index)
+    const auto state = primaryState;
+    juce::StringArray refused;
+    juce::String reason;
+    std::vector<std::shared_ptr<AuxOutputDeviceSink>> sinks;
+    std::uint64_t revision;
+    double rate;
+    int block;
     {
-        auto& sink = auxOutputSinks[(size_t) index];
-        if (sink == nullptr)
-            continue;
-
-        juce::String error;
-        if (! sink->syncDeviceTiming (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(), error) && error.isNotEmpty())
-            juce::Logger::writeToLog ("Additional output " + juce::String (index + 1) + " timing sync failed: " + error);
+        const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+        if (! deviceManager.getCurrentAudioDevice()) return true;
+        // Capture can publish its format while an auxiliary output opens.
+        // Only an output device change invalidates the negotiated timing.
+        revision = xtcProcessorGeometryRevision.load (std::memory_order_acquire);
+        rate = getCurrentOutputSampleRate();
+        block = getCurrentOutputBufferSize();
+        sinks = auxOutputSinks;
     }
+    for (size_t index = 0; index < sinks.size(); ++index)
+    {
+        const auto& sink = sinks[index];
+        if (! sink || ! sink->isEnabled()) continue;
+        juce::String why;
+        const bool ok = sink->syncDeviceTiming(rate,block,why);
+        if (state->shuttingDown || ! sink->isEnabled()) return false;
+        {
+            const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+            if (revision != xtcProcessorGeometryRevision.load (std::memory_order_acquire) || ! deviceManager.getCurrentAudioDevice()
+                || index >= auxOutputSinks.size()
+                || auxOutputSinks[index] != sink) return false;
+        }
+        if (ok) continue;
+        if (refused.isEmpty()) reason = why;
+        refused.add (juce::String ((int) index + 1));
+    }
+    error = refused.isEmpty() ? juce::String()
+        : juce::String::fromUTF8("추가 출력 장치 ") + refused.joinIntoString (", ") + juce::String::fromUTF8("의 설정을 확인하세요. ") + reason;
+    // The caller refreshes transport with the new timing revisions before
+    // the restarted sinks can resume reading.
+    return error.isEmpty();
 }
 
 void AudioEngine::copyRenderedOutputToPrimaryDevice (const juce::AudioBuffer<float>& renderedOutput,

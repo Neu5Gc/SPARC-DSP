@@ -1,4 +1,5 @@
 #include "PerceptualRoom.h"
+#include "FftPlanCache.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -437,7 +438,7 @@ std::vector<float> perceptualRoomPathKernel(const RoomPath& path,double cutoff,d
 }
 struct PerceptualEarlyCompiler::Impl
 {
-    using Z=std::complex<float>;juce::dsp::FFT fft{11};
+    using Z=std::complex<float>;
     std::vector<Z> input=std::vector<Z>(2048),a=input,b=input,output=input;
 };
 PerceptualEarlyCompiler::PerceptualEarlyCompiler():impl(std::make_unique<Impl>()){}
@@ -454,10 +455,12 @@ PreparedRoomPath PerceptualEarlyCompiler::prepare(const RoomPath& path,double cu
     std::array<float,129> sinc{};double sum=0;
     for(int n=0;n<129;++n){const double x=n-64-fraction,w=.42-.5*std::cos(2*pi*n/128)+.08*std::cos(4*pi*n/128);
         const double v=(std::abs(x)<1e-12?1.:std::sin(pi*x)/(pi*x))*w;sinc[n]=(float)v;sum+=v;}
+    // Looked up per call: a compiler object may be used on another thread.
+    const auto& fft=FftPlanCache::get(11);
     auto& w=*impl;std::fill(w.input.begin(),w.input.end(),Impl::Z{});
-    for(size_t n=0;n<out.taps.size();++n)w.input[n]=out.taps[n];w.fft.perform(w.input.data(),w.a.data(),false);
-    std::fill(w.input.begin(),w.input.end(),Impl::Z{});for(int n=0;n<129;++n)w.input[(size_t)n]=(float)(sinc[n]/sum);w.fft.perform(w.input.data(),w.b.data(),false);
-    for(size_t n=0;n<w.a.size();++n)w.a[n]*=w.b[n];w.fft.perform(w.a.data(),w.output.data(),true);
+    for(size_t n=0;n<out.taps.size();++n)w.input[n]=out.taps[n];fft.perform(w.input.data(),w.a.data(),false);
+    std::fill(w.input.begin(),w.input.end(),Impl::Z{});for(int n=0;n<129;++n)w.input[(size_t)n]=(float)(sinc[n]/sum);fft.perform(w.input.data(),w.b.data(),false);
+    for(size_t n=0;n<w.a.size();++n)w.a[n]*=w.b[n];fft.perform(w.a.data(),w.output.data(),true);
     out.taps.resize(out.taps.size()+128);for(size_t n=0;n<out.taps.size();++n)out.taps[n]=w.output[n].real();out.offset-=64;return out;
 }
 PerceptualLatePolicy perceptualLatePolicy(const PerceptualRoomSettings& s)

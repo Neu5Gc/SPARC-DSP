@@ -71,7 +71,7 @@ ImpulsePreviewTimingAlignment resolveImpulsePreviewTimingAlignment (
 /** Converts a stored sample to presentation time. Valid hardware paths use
     their detected direct peak; reference-aligned paths use the stored fractional
     reference origin. Both subtract the measured reference speaker's delay when
-    available. Non-hardware BRIR keeps its IR-start presentation. */
+    available. BRIR callers pass one common start for all curves. */
 double mapImpulsePreviewSampleToMs (int sample,
                                     int rewStyleIrStartSample,
                                     double sampleRate,

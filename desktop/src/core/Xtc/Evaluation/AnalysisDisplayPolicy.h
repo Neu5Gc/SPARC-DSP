@@ -8,12 +8,13 @@
 
 namespace xtc::analysis_display
 {
+// Every curve colour reaches at least 3:1 on white.
 inline juce::Colour leftPrimaryColour() noexcept   { return juce::Colour (0xff1f5f99); }
-inline juce::Colour leftSecondaryColour() noexcept { return juce::Colour (0xff79b8df); }
-inline juce::Colour leftEnvelopeColour() noexcept  { return juce::Colour (0xff3d8fc4); }
+inline juce::Colour leftSecondaryColour() noexcept { return juce::Colour (0xff3a93c7); }
+inline juce::Colour leftEnvelopeColour() noexcept  { return juce::Colour (0xff0f3a63); }
 inline juce::Colour rightPrimaryColour() noexcept  { return juce::Colour (0xffa62932); }
-inline juce::Colour rightSecondaryColour() noexcept { return juce::Colour (0xffe58d94); }
-inline juce::Colour rightEnvelopeColour() noexcept { return juce::Colour (0xffca5059); }
+inline juce::Colour rightSecondaryColour() noexcept { return juce::Colour (0xffe0656e); }
+inline juce::Colour rightEnvelopeColour() noexcept { return juce::Colour (0xff6f141c); }
 
 inline bool alignSmoothedBranchesToEnvelope (std::vector<double>& firstBranchDb,
                                               std::vector<double>& secondBranchDb,

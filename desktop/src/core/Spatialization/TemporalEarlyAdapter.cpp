@@ -1,4 +1,5 @@
 #include "TemporalEarlyAdapter.h"
+#include "FftPlanCache.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cfenv>
@@ -102,7 +103,7 @@ std::vector<float> convolveComplete(const std::vector<float>& a,const std::vecto
     check(cancel);
     if(b.size()==1&&b[0]==1)return a; // Exact zero-spread material/guard identity.
     int order=0,n=1;while((std::size_t)n<length){n*=2;++order;}
-    using Z=std::complex<float>;juce::dsp::FFT fft(order);
+    using Z=std::complex<float>;const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<Z> x((std::size_t)n),y((std::size_t)n),z((std::size_t)n);
     std::size_t firstA=a.size(),firstB=b.size();
     for(std::size_t i=0;i<a.size();++i){if(i%1024==0)check(cancel);if(magnitude(a[i])>0)firstA=std::min(firstA,i);x[i]=a[i];}

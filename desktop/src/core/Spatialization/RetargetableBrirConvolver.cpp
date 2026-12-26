@@ -32,7 +32,7 @@ thread_local RetargetableBrirConvolver::Stats* offlineStats=nullptr;
 void accumulateStereo(Complex* left, Complex* right, const Complex* x,
                       const Complex* hLeft, const Complex* hRight, int count,bool wide=false) noexcept
 {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)
     if(wide){retarget_detail::stereoWide(left,right,x,hLeft,hRight,count);return;}
 #else
     (void)wide;
@@ -127,6 +127,9 @@ struct RetargetableBrirConvolver::State
     std::atomic<int> readyHead{-1};
     const std::atomic<std::uint64_t>* latestGeneration=nullptr;
     std::array<std::uint64_t,liveSlots> slotGeneration{};
+    // Slot indices are reused by the publisher. Expose only the generation
+    // copied while the process owner still holds the corresponding slot.
+    std::atomic<std::uint64_t> committedGeneration{0}, appliedGeneration{0};
     std::array<std::uint64_t,liveSlots> slotReadySample{};
     std::atomic<std::uint64_t> publishedInputSample{0};
     std::uint64_t inputSample=0;
@@ -175,6 +178,12 @@ struct RetargetableBrirConvolver::State
         if(live&&currentHead!=requestedHead)slotOwner[(size_t)currentHead].store(0,std::memory_order_release);
         // Invalid history is ignored, not physically cleared across the bank.
         write = valid = fill = tailProgress = 0; fault = false; currentHead = latchedHead = requestedHead;
+        if (live)
+        {
+            const auto retained = slotGeneration[(size_t)currentHead];
+            committedGeneration.store(retained, std::memory_order_release);
+            appliedGeneration.store(retained, std::memory_order_release);
+        }
         for (auto& ear : pendingOutput) ear.fill(0);
         for (auto& ear : overlap) ear.fill(0);
         counters = {};
@@ -191,6 +200,7 @@ struct RetargetableBrirConvolver::State
     void commit(int head)noexcept
     {
         requestedHead=head;counters.lastPoseCommitSample=inputSample;
+        committedGeneration.store(slotGeneration[(size_t)head], std::memory_order_release);
         const auto readyAt=slotReadySample[(size_t)head];
         if(readyAt<=inputSample)counters.maximumObservedReadyToCommitSamples=std::max(counters.maximumObservedReadyToCommitSamples,inputSample-readyAt);
     }
@@ -243,25 +253,26 @@ struct RetargetableBrirConvolver::State
                             const auto* xp=sharedPrevious?history.data()+historyOffset(input,previousAt):nullptr;
                             const auto* oldl=coefficients.data()+coefficientOffset(source,currentHead,0,p);
                             const auto* oldr=coefficients.data()+coefficientOffset(source,currentHead,1,p);
-#if defined(_M_X64) || defined(__x86_64__)
                             auto* nl=currentSpectrum[0].data();auto* nr=currentSpectrum[1].data();
                             auto* ol=oldSpectrum[0].data();auto* oright=oldSpectrum[1].data();
                             auto* pl=previousSpectrum[0].data();auto* pr=previousSpectrum[1].data();
+#if defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)
                             if(wide)
                             {
                                 if(sharedPrevious)retarget_detail::fadeWide<true>(nl,nr,ol,oright,pl,pr,x,xp,hl,hr,oldl,oldr,bins);
                                 else retarget_detail::fadeWide<false>(nl,nr,ol,oright,pl,pr,x,nullptr,hl,hr,oldl,oldr,bins);
                             }
                             else
+#endif
                             {
+#if defined(_M_X64) || defined(__x86_64__)
                                 if(sharedPrevious)retarget_detail::fadeNarrow<true>(nl,nr,ol,oright,pl,pr,x,xp,hl,hr,oldl,oldr,bins);
                                 else retarget_detail::fadeNarrow<false>(nl,nr,ol,oright,pl,pr,x,nullptr,hl,hr,oldl,oldr,bins);
-                            }
 #else
-                            accumulateStereo(currentSpectrum[0].data(),currentSpectrum[1].data(),x,hl,hr,bins);
-                            accumulateStereo(oldSpectrum[0].data(),oldSpectrum[1].data(),x,oldl,oldr,bins);
-                            if(sharedPrevious)accumulateStereo(previousSpectrum[0].data(),previousSpectrum[1].data(),xp,hl,hr,bins);
+                                accumulateStereo(nl,nr,x,hl,hr,bins);accumulateStereo(ol,oright,x,oldl,oldr,bins);
+                                if(sharedPrevious)accumulateStereo(pl,pr,xp,hl,hr,bins);
 #endif
+                            }
                             if(sharedPrevious)continue; // Its exact previous product was included above.
                         }
                         else
@@ -361,6 +372,8 @@ struct RetargetableBrirConvolver::State
         }
         if(live&&changing)slotOwner[(size_t)currentHead].store(0,std::memory_order_release);
         currentHead = next; ++counters.partitions;
+        if (live && changing)
+            appliedGeneration.store(slotGeneration[(size_t)currentHead], std::memory_order_release);
         write = (write + 1) % ringSize; fill = 0;
         return true;
     }
@@ -371,6 +384,17 @@ RetargetableBrirConvolver::~RetargetableBrirConvolver() = default;
 RetargetableBrirConvolver::RetargetableBrirConvolver(RetargetableBrirConvolver&&) noexcept = default;
 RetargetableBrirConvolver& RetargetableBrirConvolver::operator=(RetargetableBrirConvolver&&) noexcept = default;
 
+RetargetableBrirConvolver::Resources RetargetableBrirConvolver::requirement(int inputs, int sources, int heads, int longest, bool shortPartitions) noexcept
+{
+    const std::size_t block = shortPartitions ? 128 : partitionSize, bins = block + 1;
+    const std::size_t parts = ((std::size_t)longest + block - 1) / block, ring = parts + 1, lanes = (std::size_t)inputs;
+    Resources r;
+    r.allocatedBytes = sizeof(State) + ((std::size_t)sources * heads * 2 * parts * bins + lanes * ring * bins) * sizeof(Complex)
+        + lanes * ring * sizeof(int) + lanes * block * sizeof(float);
+    r.maximumComplexMacsPerPartition = lanes * parts * bins * 2 * 2 * 2;
+    r.partitions = (int)parts; r.longestImpulse = longest;
+    return r;
+}
 bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const Bank& bank, std::string& error,bool shortPartitions,bool optimizeLayout)
 {
     const int block=shortPartitions?128:partitionSize,bins=block+1;
@@ -392,9 +416,8 @@ bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const B
     const int parts = (longest + block - 1) / block, ring = parts + 1;
     const std::size_t coefficientCount = bank.responses.size() * 2 * parts * bins;
     const std::size_t historyCount = (std::size_t)inputs * ring * bins;
-    const std::size_t bytes = sizeof(State) + (coefficientCount + historyCount) * sizeof(Complex)
-        + (std::size_t)inputs * ring * sizeof(int) + (std::size_t)inputs * block * sizeof(float);
-    const std::size_t macs = (std::size_t)inputs * parts * bins * 2 * 2 * 2;
+    const auto needed = requirement(inputs, bank.sourceStates, bank.listenerStates, longest, shortPartitions);
+    const std::size_t bytes = needed.allocatedBytes, macs = needed.maximumComplexMacsPerPartition;
     if (bytes > maximumBytes || macs > maximumComplexMacs)
     {
         error="BRIR bank exceeds memory/work budget: inputs="+std::to_string(inputs)
@@ -416,6 +439,8 @@ bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const B
         next->usage.contiguousBank=optimizeLayout;
 #if defined(_M_X64) || defined(__x86_64__)
         next->usage.complexSimdLanes=next->wide?4:2;
+#elif defined(__aarch64__)
+        next->usage.complexSimdLanes=next->wide?2:1; // 128-bit NEON
 #endif
         next->coefficients.resize(coefficientCount); next->history.resize(historyCount);
         next->historySource.resize((std::size_t)inputs * ring); next->pendingInput.resize((std::size_t)inputs * block);
@@ -498,6 +523,10 @@ bool RetargetableBrirConvolver::prepareLive(int maximumCallback,const std::vecto
 }
 void RetargetableBrirConvolver::setLiveGenerationSource(const std::atomic<std::uint64_t>* latest) noexcept
 {if(state)state->latestGeneration=latest;}
+std::uint64_t RetargetableBrirConvolver::committedLiveGeneration() const noexcept
+{return state ? state->committedGeneration.load(std::memory_order_acquire) : 0;}
+std::uint64_t RetargetableBrirConvolver::appliedLiveGeneration() const noexcept
+{return state ? state->appliedGeneration.load(std::memory_order_acquire) : 0;}
 bool RetargetableBrirConvolver::publishLiveFilters(const std::vector<Response>& filters,std::uint64_t generation) noexcept
 {
     if(!state||!state->live||filters.size()!=(size_t)state->inputs)return false;

@@ -1,4 +1,5 @@
 #include "SpatialBrirExport.h"
+#include "FftPlanCache.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -102,7 +103,7 @@ bool magnitude (const std::vector<float>& impulse, const std::vector<double>& fr
     std::vector<std::complex<float>> input (size), output (size);
     for (size_t n = 0; n < impulse.size(); ++n) input[n] = { impulse[n], 0 };
     if (cancelled (cancel)) return false;
-    juce::dsp::FFT fft (order); fft.perform (input.data(), output.data(), false);
+    const FftPlanCache::Lease fftPlan (order); fftPlan.perform (input.data(), output.data(), false);
     // Integrate overlap with spectral-bin cells. At LF an interval smaller than
     // one bin still gets the correct local value rather than an empty window.
     for (const auto f : frequencies)

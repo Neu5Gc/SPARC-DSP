@@ -3,6 +3,11 @@
 
 namespace xtc::head_tracking
 {
+ManagedOpenSeeFaceSource::ManagedOpenSeeFaceSource (std::unique_ptr<ManagedOpenSeeFaceProcess> helper)
+    : process (helper != nullptr ? std::move (helper) : std::make_unique<ManagedOpenSeeFaceProcess>())
+{
+}
+
 ManagedOpenSeeFaceSource::~ManagedOpenSeeFaceSource()
 {
     stop();
@@ -53,7 +58,7 @@ bool ManagedOpenSeeFaceSource::start (
         &&!verifyPackagedTrackingRuntime(bundled.executable.getParentDirectory().getParentDirectory(),error))return false;
 
     juce::String stopError;
-    const auto previousProcessStopped = process.stop (1500, stopError);
+    const auto previousProcessStopped = process->stop (1500, stopError);
     receiver.stopListening();
     {
         const juce::ScopedLock lock (stateLock);
@@ -93,7 +98,7 @@ bool ManagedOpenSeeFaceSource::start (
     processConfig.maximumThreads = effectiveConfig.maximumThreads;
     processConfig.model = effectiveConfig.model;
 
-    if (! process.start (processConfig, error))
+    if (! process->start (processConfig, error))
     {
         receiver.stopListening();
         const juce::ScopedLock lock (stateLock);
@@ -111,7 +116,7 @@ bool ManagedOpenSeeFaceSource::start (
     const auto failReadiness = [this, &error] (juce::String failure)
     {
         juce::String stopError;
-        if (! process.stop (1500, stopError) && stopError.isNotEmpty())
+        if (! process->stop (1500, stopError) && stopError.isNotEmpty())
             failure += " Cleanup also failed: " + stopError;
         receiver.stopListening();
 
@@ -133,19 +138,11 @@ bool ManagedOpenSeeFaceSource::start (
         }
 
         const auto receiverStateNow = receiver.snapshot();
-        const auto nowSeconds = OpenSeeFaceUdpReceiver::nowSeconds();
-        if (receiverStateNow.latestPose.has_value()
-            && classifyFreshness (&*receiverStateNow.latestPose, nowSeconds).freshness
-                   == Freshness::fresh)
-        {
-            return true;
-        }
-
         if (receiverStateNow.lastLifecycleError.isNotEmpty())
             return failReadiness ("OpenSeeFace receiver failed while waiting for a pose: "
                                   + receiverStateNow.lastLifecycleError);
 
-        const auto processState = process.snapshot();
+        const auto processState = process->snapshot();
         if (! processState.running)
         {
             // The helper may print its failure just before a clean exit. Give
@@ -160,7 +157,7 @@ bool ManagedOpenSeeFaceSource::start (
                    && juce::Time::getMillisecondCounterHiRes() < diagnosisDeadline)
             {
                 juce::Thread::sleep (10);
-                diagnosedState = process.snapshot();
+                diagnosedState = process->snapshot();
             }
 
             auto failure = diagnosedState.lastError;
@@ -172,10 +169,23 @@ bool ManagedOpenSeeFaceSource::start (
             return failReadiness (failure);
         }
 
+        // A final datagram can outlive its sender. Check both endpoints
+        // before accepting a pose or the no-face timeout.
+        if (! receiverStateNow.listening)
+            return failReadiness ("Managed webcam helper or loopback receiver is not running.");
+
+        const auto nowSeconds = OpenSeeFaceUdpReceiver::nowSeconds();
+        if (receiverStateNow.latestPose.has_value()
+            && classifyFreshness (&*receiverStateNow.latestPose, nowSeconds).freshness
+                   == Freshness::fresh)
+        {
+            return true;
+        }
+
+        // The helper has kept the camera for the whole period. Nobody sitting in
+        // front of it yet is not a failure, so leave it running.
         if (juce::Time::getMillisecondCounterHiRes() >= deadline)
-            return failReadiness ("OpenSeeFace did not produce a valid pose within "
-                                  + juce::String (effectiveConfig.readinessTimeoutMs)
-                                  + " ms.");
+            return true;
 
         juce::Thread::sleep (10);
     }
@@ -184,7 +194,7 @@ bool ManagedOpenSeeFaceSource::start (
 void ManagedOpenSeeFaceSource::stop() noexcept
 {
     juce::String processError;
-    process.stop (1500, processError);
+    process->stop (1500, processError);
     receiver.stopListening();
 
     const juce::ScopedLock lock (stateLock);
@@ -202,7 +212,7 @@ ManagedOpenSeeFaceSourceSnapshot ManagedOpenSeeFaceSource::snapshot() const
         result.lastError = lastError;
     }
     result.receiver = receiver.snapshot();
-    result.process = process.snapshot();
+    result.process = process->snapshot();
     if (result.requested && ! result.process.running
         && result.process.exitCode.has_value() && result.lastError.isEmpty())
     {

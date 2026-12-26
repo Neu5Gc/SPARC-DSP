@@ -1,5 +1,6 @@
 #pragma once
 #include "UxLabProfile.h"
+#include "BoundedJson.h"
 #include "Spatialization/SpatialPostEq.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <functional>
@@ -38,8 +39,14 @@ inline bool save(const juce::File& directory,juce::String name,spatial::SpatialP
     spatial::SpatialPostEqSettings checked;
     if(!spatial::deserialisePostEq(spatial::serialisePostEq(settings),checked,error))return false;
     const auto assets=directory.getChildFile("Assets").getChildFile(juce::Uuid().toString());
-    if(directory.isSymbolicLink()||directory.getChildFile("Assets").isSymbolicLink()||assets.createDirectory().failed())
+    if(directory.isSymbolicLink()||directory.getChildFile("Assets").isSymbolicLink()||assets.exists()||assets.createDirectory().failed())
     {error="Cannot create the headphone preset asset folder.";return false;}
+    struct PendingAssets
+    {
+        juce::File child;
+        bool published=false;
+        ~PendingAssets(){if(!published)child.deleteRecursively();}
+    } pending{assets};
     juce::Array<juce::var> records;int index=0;
     for(auto* path:paths(settings))
     {
@@ -48,7 +55,8 @@ inline bool save(const juce::File& directory,juce::String name,spatial::SpatialP
         if(!source.existsAsFile()||source.getSize()<1||source.getSize()>64*1024*1024)
         {error="Preset response is missing or exceeds 64 MiB: "+source.getFileName();return false;}
         const auto target=assets.getChildFile(juce::String(index)+source.getFileExtension());
-        if(!source.copyFileTo(target)){error="Cannot retain preset response: "+source.getFileName();return false;}
+        if(!source.copyFileTo(target)||!source.hasIdenticalContentTo(target))
+        {error=juce::String::fromUTF8("응답 사본을 확인할 수 없습니다. 저장 공간을 확인하세요. ")+source.getFileName();return false;}
         juce::var record(new juce::DynamicObject());
         *path=target.getRelativePathFrom(directory).replaceCharacter('\\','/');
         record.getDynamicObject()->setProperty("slot",index);
@@ -61,10 +69,13 @@ inline bool save(const juce::File& directory,juce::String name,spatial::SpatialP
     object->setProperty("settings",spatial::serialisePostEq(settings));object->setProperty("assets",records);
     // Publish without replacing another writer's preset with the same name.
     juce::TemporaryFile staged(file);
-    if(!staged.getFile().replaceWithText(juce::JSON::toString(document,true)))
-    {error="Cannot write headphone preset.";return false;}
+    const auto text=juce::JSON::toString(document,true);
+    if(!staged.getFile().replaceWithText(text)||staged.getFile().getSize()!=(juce::int64)text.getNumBytesAsUTF8()
+        ||staged.getFile().loadFileAsString()!=text)
+    {error=juce::String::fromUTF8("프리셋을 저장하지 못했습니다. 저장 공간을 확인하세요.");return false;}
     if(!publishNew(staged.getFile(),file))
     {error="Cannot publish this preset. The name may already exist.";return false;}
+    pending.published=true;
     ++revision();return true;
 }
 inline bool load(const juce::File& file,spatial::SpatialPostEqSettings& settings,juce::String& error)
@@ -72,7 +83,10 @@ inline bool load(const juce::File& file,spatial::SpatialPostEqSettings& settings
     error.clear();
     if(!file.existsAsFile()||file.isSymbolicLink()||file.getSize()>2*1024*1024)
     {error="Invalid headphone preset file.";return false;}
-    const auto document=juce::JSON::parse(file.loadFileAsString());
+    const auto text=file.loadFileAsString();
+    if(!persistence::detail::boundedJson(text.toRawUTF8(),text.getNumBytesAsUTF8()))
+    {error=juce::String::fromUTF8("프리셋 형식을 확인하세요.");return false;}
+    const auto document=juce::JSON::parse(text);
     if(document.getProperty("format",{}).toString()!="SPARC-headphone-preset-v1"
        ||!spatial::deserialisePostEq(document.getProperty("settings",{}),settings,error))
     {if(error.isEmpty())error="Unsupported headphone preset.";return false;}

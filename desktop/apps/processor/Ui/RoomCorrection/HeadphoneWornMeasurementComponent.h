@@ -105,26 +105,26 @@ public:
         const juce::String& topology,const juce::String& position,const juce::String& identity,double gain,juce::String& error)
     {
         if(!capture.succeeded()||capture.inputChannelCount!=2||capture.outputProtectionTriggered||capture.clipLatched[0]||capture.clipLatched[1]
-            ||capture.nonFiniteInputSamples[0]||capture.nonFiniteInputSamples[1]||capture.armedNonFiniteInputSamples[0]||capture.armedNonFiniteInputSamples[1]){error="Capture failed, clipped, or contains invalid input. Previous measurements are retained.";return {};}
+            ||capture.nonFiniteInputSamples[0]||capture.nonFiniteInputSamples[1]||capture.armedNonFiniteInputSamples[0]||capture.armedNonFiniteInputSamples[1]){error=juce::String::fromUTF8("입력과 클리핑을 확인하고 다시 측정하세요. 기존 응답은 유지됩니다.");return {};}
         std::vector<measurements::MeasurementPath> paths;
         for(int ear=0;ear<2;++ear)
         {
             measurements::AcousticTimingSettings settings;settings.allowReferenceAlignedTarget=true;
             const auto analysis=measurements::analyseAcousticTiming(capture.recordedInputs[(size_t)ear],timing.markerSweep,sweep,timing.schedule,settings);
             if(analysis.status!=measurements::AcousticTimingStatus::valid&&analysis.status!=measurements::AcousticTimingStatus::referenceAligned)
-            {error="Ear timing is not reliable: "+analysis.failureReason;return {};}
+            {error=juce::String::fromUTF8("귀 마이크 타이밍을 확인하고 다시 측정하세요. ")+analysis.failureReason;return {};}
             const auto target=measurements::extractAcousticTimingTargetRecording(capture.recordedInputs[(size_t)ear],timing.schedule);
             BrirMeasurementProcessor::ProcessingOptions options;options.excitationGainLinear=gain;options.outputLength=48000;options.preRollSamples=4800;
             if(analysis.status==measurements::AcousticTimingStatus::referenceAligned)options.cropStartHintSample=analysis.targetCropStartSample;
             else options.directPeakHintSample=analysis.targetDirectPeakSample;
             const auto pass=BrirMeasurementProcessor::processCapturedMonoPass(target,capture.sampleRate,sweep,options);
-            if(!pass.available||pass.anyFinalNearZero){error="The SUB ear response could not be recovered: "+pass.error;return {};}
+            if(!pass.available||pass.anyFinalNearZero){error=juce::String::fromUTF8("SUB 응답을 복원하지 못했습니다. 다시 측정하세요. ")+pass.error;return {};}
             measurements::MeasurementPath path;path.key={{measurements::MeasurementTargetDomain::hardwareOutput,sub},ear==0?measurements::MeasurementReceiverRole::leftEar:measurements::MeasurementReceiverRole::rightEar};
             path.stableLabel="Headphones worn / SUB Out "+juce::String(sub+1)+(ear==0?" / left ear":" / right ear");
             path.sampleRate=capture.sampleRate;path.playbackOutputChannel=path.routingOutputIndex=sub;path.physicalMicChannel=capture.inputChannels[(size_t)ear];path.outputRole=OutputRole::lfe;
             path.capturedOutputChannelCount=(int)route.outputChannels.size();for(const auto& o:route.outputChannels)path.capturedOutputRoles.push_back(o.role);
             path.capturedTopologyIdentifier=topology;path.measurementPositionId=position;path.capturedUtc=juce::Time::getCurrentTime().toISO8601(true);
-            path.captureCondition="headphones-worn";path.headphoneIdentifier=identity;path.impulseSamples=pass.finalResponses[0];path.validatedDirectPeakSample=analysis.status==measurements::AcousticTimingStatus::valid?juce::jlimit(0,(int)path.impulseSamples.size()-1,pass.directPeakSample-pass.cropStartSample):-1;
+            path.sweepRangeHz=pass.sweepRangeHz;path.captureCondition="headphones-worn";path.headphoneIdentifier=identity;path.impulseSamples=pass.finalResponses[0];path.validatedDirectPeakSample=analysis.status==measurements::AcousticTimingStatus::valid?juce::jlimit(0,(int)path.impulseSamples.size()-1,pass.directPeakSample-pass.cropStartSample):-1;
             path.acousticTiming.status=analysis.status;path.acousticTiming.referenceOutputIndex=phones[(size_t)ear];path.acousticTiming.relativeDelayMs=analysis.relativeDelayMs;path.acousticTiming.relativeDelaySamples=analysis.relativeDelaySamples;
             path.acousticTiming.confidence=analysis.confidence;path.acousticTiming.snrDb=analysis.snrDb;path.acousticTiming.clockDriftAvailable=analysis.clockDriftAvailable;path.acousticTiming.clockDriftPpm=analysis.clockDriftPpm;
             path.acousticTiming.referenceOriginSample=analysis.referenceOriginSample-pass.cropStartSample;path.acousticTiming.message="Timing relative to the worn headphone ear output. "+analysis.warning;
@@ -159,7 +159,7 @@ private:
             reason=juce::String::fromUTF8("헤드폰 모델과 착용 상태를 기록하고 착용을 확인하세요.");
         measure.setEnabled(!busy && reason.isEmpty());
         measure.setTooltip(reason);
-        reference.setEnabled(!busy && lastSub>=0);
+        reference.setEnabled(!busy && lastSub>=0 && output.getSelectedId()==lastSub+1 && measuredEpoch==workspace->replacementGeneration());
     }
     void refreshChannels()
     {
@@ -229,7 +229,7 @@ private:
                 if(!prepared->timing.valid){safe->finish(prepared->timing.error);return;}
                 if(safe->controller.revision()!=revision||safe->engine.getRoutingRevision()!=routingRevision||safe->workspace->changeRevision()!=roomRevision
                     ||safe->engine.getOutputTopologyIdentifier()!=topology||safe->workspace->measurementPositionId()!=position)
-                {safe->finish("Measurement cancelled before capture: output or listening conditions changed.");return;}
+                {safe->finish(juce::String::fromUTF8("출력이나 청취 조건이 바뀌어 측정을 취소했습니다."));return;}
                 auto plan=createRawPlan(prepared->sweep,prepared->timing,sub,phones,microphones,gain);
                 juce::String error;const bool started=safe->engine.getMeasurementSession().startSegmentedMeasurementCapture(std::move(plan),
                     [safe,token,revision,routingRevision,roomRevision,route,topology,position,model,phones,gain,sub,prepared](MeasurementCaptureResult capture)
@@ -242,26 +242,36 @@ private:
                             juce::MessageManager::callAsync([safe,token,revision,routingRevision,roomRevision,topology,position,sub,paths=std::move(paths),error]() mutable
                             {
                                 if(!safe||token!=safe->generation)return;
-                                if(safe->controller.revision()!=revision||safe->engine.getRoutingRevision()!=routingRevision||safe->workspace->changeRevision()!=roomRevision||safe->engine.getOutputTopologyIdentifier()!=topology||safe->workspace->measurementPositionId()!=position){safe->finish("Measurement discarded: output or listening conditions changed.");return;}
+                                if(safe->controller.revision()!=revision||safe->engine.getRoutingRevision()!=routingRevision||safe->workspace->changeRevision()!=roomRevision||safe->engine.getOutputTopologyIdentifier()!=topology||safe->workspace->measurementPositionId()!=position){safe->finish(juce::String::fromUTF8("출력이나 청취 조건이 바뀌어 측정 결과를 버렸습니다."));return;}
                                 if(paths.empty()){safe->finish(error);return;}
                                 juce::String why;if(!safe->workspace->replaceTarget(paths.front().key.target,paths,why)){safe->finish(why);return;}
-                                safe->lastSub=sub;std::vector<measurement_ui::MeasurementPlotSeries> series;
+                                safe->lastSub=sub;safe->measuredEpoch=safe->workspace->replacementGeneration();std::vector<measurement_ui::MeasurementPlotSeries> series;
                                 for(const auto& path:paths){measurement_ui::MeasurementPlotSeries item;item.stableId=measurements::measurementPathStableId(path.key);item.name=path.stableLabel;item.impulse=path.impulseSamples;item.colour=path.key.receiver==measurements::MeasurementReceiverRole::leftEar?juce::Colours::cornflowerblue:juce::Colours::orange;item.acousticTiming=path.acousticTiming;series.push_back(std::move(item));}
-                                safe->plot.setSeries(std::move(series),48000);safe->selectReference();safe->finish("Two ear responses stored in headphone RC. Timing is relative to each headphone ear; choose one correction reference explicitly.");
+                                safe->plot.setSeries(std::move(series),48000);safe->selectReference();safe->finish(juce::String::fromUTF8("양쪽 귀 응답을 저장했습니다. 보정 기준 귀를 선택하세요. SUB 지연은 자동으로 바꾸지 않습니다."));
                             });
                         }),true);
                     },error,safe.getComponent());
-                if(!started)safe->finish(error);else safe->setStatusText(juce::String::fromUTF8("SUB·헤드폰 타이밍 표식 녹음 중. 헤드폰과 귀 마이크 위치를 유지하세요."));
+                if(!started)safe->finish(error);else {const auto clock=safe->engine.getMeasurementSession().separateClockNotice();safe->setStatusText(juce::String::fromUTF8("SUB·헤드폰 타이밍 표식 녹음 중. 헤드폰과 귀 마이크 위치를 유지하세요.")
+                    +(clock.isEmpty()?juce::String():"\n"+clock));}
             });
         }),true);
     }
     void selectReference()
-    {if(lastSub<0||controller.state().selected!=PlaybackOutputType::headphones)return;const auto selected=reference.getSelectedId()==2?measurements::MeasurementReceiverRole::rightEar:measurements::MeasurementReceiverRole::leftEar;for(const auto& entry:workspace->snapshot().designs)if(entry.key.target.domain==measurements::MeasurementTargetDomain::hardwareOutput&&entry.key.target.logicalIndex==lastSub)workspace->setDesignIncluded(entry.stableId,entry.key.receiver==selected);}
+    {
+        if(lastSub<0 || controller.state().selected!=PlaybackOutputType::headphones
+           || measuredEpoch!=workspace->replacementGeneration() || output.getSelectedId()!=lastSub+1)return;
+        const auto selected=reference.getSelectedId()==2?measurements::MeasurementReceiverRole::rightEar:measurements::MeasurementReceiverRole::leftEar;
+        for(const auto& entry:workspace->designEntriesForUi()){
+            const auto* p=workspace->measurementResults().findPath(entry.key);
+            if(p && p->captureCondition=="headphones-worn" && p->routingOutputIndex==lastSub)
+                workspace->setDesignIncluded(entry.stableId,entry.key.receiver==selected);
+        }
+    }
     void finish(const juce::String& text){setBusy(false);engine.getMeasurementSession().endMeasurementPostProcessing(this);engine.getMeasurementSession().endMeasurementWorkflow(this);stopTimer();setStatusText(text);}
     void cancelCapture(){if(!busy)return;++generation;engine.getMeasurementSession().cancelMeasurementCapture(this);finish(juce::String::fromUTF8("측정 취소됨. 이전 결과는 유지됩니다."));}
     void timerCallback() override{if(busy)engine.getMeasurementSession().dispatchPendingMeasurementCompletion();else stopTimer();}
     PlaybackOutputController& controller;AudioEngine& engine;std::shared_ptr<measurements::RoomCorrectionWorkspace> workspace;
-    juce::ThreadPool worker{1};bool busy=false;std::uint64_t generation=0;int lastSub=-1;
+    juce::ThreadPool worker{1};bool busy=false;std::uint64_t generation=0;int lastSub=-1;std::uint64_t measuredEpoch=0;
     std::array<juce::Rectangle<int>,3> cards;
     measurement_ui::MeasurementWorkflowHeader workflowHeader;juce::Label setupHeading,captureHeading,reviewHeading;
     std::function<void()> preferredSizeChanged;

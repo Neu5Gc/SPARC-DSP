@@ -122,7 +122,7 @@ bool configureRendererPreset(const SpatialConfiguration& original, const Rendere
             return fail("Package does not cover input direction: " + juce::String(channel.id));
     if (next.destination == RenderDestination::speakers) next.speakerSharedModel = next.sharedModel;
     next.enabled = true; next.rawBrirPlayback = true; next.projectWorkflow=true; next.destination = RenderDestination::headphones;
-    next.field.enabled=true;next.field.mode=0; // Package already contains its full field.
+    next.field.enabled=true;next.field.mode=0;next.continuousBrir=false; // Package already contains its full field.
     next.sharedModel = false; // Explicit imported FIR bank, including synthesized candidates.
     next.listeningLayout = next.virtualLayout; next.secondaryListeningLayout.reset();
     next.virtualBrirs = preset.responses;

@@ -1,10 +1,23 @@
 #pragma once
 
 #include "JuceIncludes.h"
+#include <functional>
 
 namespace xtc
 {
 class AppStateStore;
+class AudioEngine;
+class OmnidirectionalMeasurementComponent;
+class RoutingComponent;
+
+namespace ui
+{
+class MeasurementCloseGuard;
+void connectRoomMeasurementRouting (OmnidirectionalMeasurementComponent&, AudioEngine&, RoutingComponent&);
+void requestWindowClose (MeasurementCloseGuard&,
+                         std::function<void (std::function<void()>)> requestProjectClose,
+                         std::function<void()> close);
+}
 
 class ProcessorWindow : public juce::DocumentWindow
 {

@@ -1,5 +1,6 @@
 #include "GeometrySharedHrtf.h"
 #include "RigidSphereHrtf.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -183,7 +184,6 @@ struct ResidualCache
 {
     const SofaSource& source;
     const TrackingSettings& settings;
-    juce::dsp::FFT fft { fftOrder };
     std::map<int, std::vector<Complex>> nodes;
     juce::String error;
 
@@ -194,7 +194,7 @@ struct ResidualCache
         const auto& samples = templateSamples (response, settings);
         std::vector<std::complex<float>> input ((size_t) geometrySharedFftSize), output (input.size());
         for (size_t i = 0; i < samples.size(); ++i) input[i] = { samples[i], 0.0f };
-        fft.perform (input.data(), output.data(), false);
+        xtc::spatial::FftPlanCache::get (fftOrder).perform (input.data(), output.data(), false);
         const auto delay = templateEarDelay (response, settings) + nodeTiming (angle, source, settings);
         auto& values = nodes[angle];
         values.resize ((size_t) geometrySharedFftSize / 2 + 1);
@@ -348,7 +348,7 @@ TrackingBankBuildResult buildGeometrySharedTrackingBank (
     if (result.error.isNotEmpty()) return result;
     result.commonDelaySamples = geometrySharedCommonDelaySamples;
     ResidualCache cache { *source, settings };
-    juce::dsp::FFT fft (fftOrder);
+    const auto& fft = xtc::spatial::FftPlanCache::get (fftOrder);
     std::vector<std::complex<float>> spectrum ((size_t) geometrySharedFftSize), timeDomain (spectrum.size());
     const auto& ring = source->responsesByElevationAndAzimuthDeg.at (settings.hrtfElevationDegrees);
     auto worstEdge = 0.0;

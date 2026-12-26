@@ -37,7 +37,7 @@ DebugComponent::DebugComponent (AudioEngine& engine)
     consoleEditor.setColour (juce::TextEditor::highlightColourId, ui::selectionColour());
     consoleEditor.setColour (juce::TextEditor::highlightedTextColourId, ui::textColour());
     consoleEditor.setColour (juce::CaretComponent::caretColourId, juce::Colours::transparentBlack);
-    ui::restyleEditorContent (consoleEditor, juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+    ui::restyleEditorContent (consoleEditor, ui::consoleFont());
 
     audioEngine.addChangeListener (this);
     ui::applyThemeRecursively (*this);
@@ -119,6 +119,6 @@ void DebugComponent::refreshConsole()
 
 
     if (consoleEditor.getText()!=text)
-        ui::setStyledEditorText (consoleEditor, text, juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+        ui::setStyledEditorText (consoleEditor, text, ui::consoleFont());
 }
 } // namespace xtc

@@ -3,6 +3,7 @@
 #include "Brir/BrirConditioning.h"
 #include "DenseGaussianSmoothing.h"
 #include "SourceCorrectionDesigner.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <algorithm>
 #include <array>
@@ -300,7 +301,8 @@ std::vector<float> minimumPhaseImpulseFromMagnitude (const std::vector<double>& 
             logMagnitude[(size_t) (fftSize - bin)] = { value, 0.0f };
     }
 
-    juce::dsp::FFT fft (fftOrderForSize (fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+    const auto& fft = fftPlan.fft();
     fft.perform (logMagnitude.data(), cepstrum.data(), true);
     if (cancellationRequested (shouldCancel))
         return {};
@@ -392,7 +394,8 @@ std::vector<float> finiteImpulseFromPositiveSpectrum (
         if (bin > 0 && bin < fftSize / 2)
             spectrum[(size_t) (fftSize - bin)] = { (float) value.real(), (float) -value.imag() };
     }
-    juce::dsp::FFT fft (fftOrderForSize (fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+    const auto& fft = fftPlan.fft();
     fft.perform (spectrum.data(), timeDomain.data(), true);
     std::vector<float> result ((size_t) firLength, 0.0f);
     for (int sample = 0; sample < firLength; ++sample)
@@ -622,7 +625,8 @@ static bool populateFilterAndPredictionDiagnostics (
         return false;
     }
 
-    juce::dsp::FFT fft (fftOrderForSize (fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);
     for (size_t sample = 0; sample < filterImpulse.size(); ++sample)
@@ -828,7 +832,8 @@ static CorrectionDesignResult designMinimumPhaseCorrectionInternal (
 
     result.timings.conditioningMs = elapsedStage();
     const auto fftSize = nextPowerOfTwo (std::max ({ 4096, firLength * 4, (int) measurementImpulse.size() * 2 }));
-    juce::dsp::FFT fft (fftOrderForSize (fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);
     for (size_t sample = 0; sample < measurementImpulse.size() && sample < timeDomain.size(); ++sample)
@@ -1141,7 +1146,8 @@ static CorrectionDesignResult designMinimumPhaseCorrectionInternal (
         std::vector<std::complex<float>> roomSpectrum ((size_t) fftSize);
         for (size_t sample = 0; sample < roomImpulse.size(); ++sample)
             roomTime[sample] = { roomImpulse[sample], 0.0f };
-        juce::dsp::FFT fft (fftOrderForSize (fftSize));
+        const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+        const auto& fft = fftPlan.fft();
         fft.perform (roomTime.data(), roomSpectrum.data(), false);
         std::vector<std::complex<double>> combined ((size_t) fftSize / 2 + 1);
         for (size_t bin = 0; bin < combined.size(); ++bin)
@@ -1410,7 +1416,8 @@ std::optional<double> estimateDefaultCorrectionTargetLevel (
 
     const auto fftSize = nextPowerOfTwo (
         std::max (4096, (int) measurementImpulse.size() * 2));
-    juce::dsp::FFT fft (fftOrderForSize (fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);
     for (size_t sample = 0; sample < measurementImpulse.size(); ++sample)
@@ -1497,7 +1504,8 @@ TechnicalCorrectionRecommendation recommendTechnicalCorrection (
         }
         const auto fftSize = nextPowerOfTwo (std::max (
             4096, (int) measurement.measurementImpulse.size() * 2));
-        juce::dsp::FFT fft (fftOrderForSize (fftSize));
+        const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrderForSize (fftSize));
+        const auto& fft = fftPlan.fft();
         std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
         std::vector<std::complex<float>> spectrum ((size_t) fftSize);
         for (size_t sample = 0; sample < measurement.measurementImpulse.size(); ++sample)
@@ -1627,7 +1635,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
 
     if (path.acousticTiming.status == AcousticTimingStatus::referenceAligned)
     {
-        error = "Reference-aligned LFE correction requires the full retained impulse; direct arrival is unknown.";
+        error = juce::String::fromUTF8 ("직접음 시점을 모르는 SUB는 전체 응답이 필요합니다. IR 창을 끄세요.");
         preparedImpulse.clear();
         return false;
     }
@@ -1635,7 +1643,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
     auto irStart = ImpulseIrStartEstimate {};
     if (path.impulseWindow.referenceMode == ImpulseReferenceMode::irStart)
     {
-        irStart = findRewStyleIrStart (path.impulseSamples, directPeak);
+        irStart = findRewStyleIrStart (path.impulseSamples, directPeak, path.sampleRate);
         if (! irStart.reliable)
         {
             error = irStart.warning.isNotEmpty()
@@ -1653,7 +1661,7 @@ bool prepareCorrectionInput (const MeasurementPath& path,
         (int) path.impulseSamples.size(), path.sampleRate, settings);
     if (! window.isEnabled() || window.weights.size() != preparedImpulse.size())
     {
-        error = "The impulse window is invalid for the selected measurement.";
+        error = juce::String::fromUTF8 ("IR 창의 기준과 길이를 확인하세요.");
         preparedImpulse.clear();
         return false;
     }

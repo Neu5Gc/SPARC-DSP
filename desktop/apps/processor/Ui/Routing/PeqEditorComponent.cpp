@@ -1,9 +1,13 @@
 #include "PeqEditorComponent.h"
 
+#include "DecibelText.h"
+#include "PlatformText.h"
+
 #include "Routing/RewEqImport.h"
 #include "Routing/TrOutputProcessing.h"
 #include "UiTheme.h"
 
+#include <algorithm>
 #include <cmath>
 #include <tuple>
 
@@ -55,6 +59,19 @@ juce::dsp::IIR::Coefficients<float>::Ptr makeBandCoefficients (const PeqBandConf
     }
 
     return Coefficients::makePeakFilter (sampleRate, frequencyHz, q, 1.0f);
+}
+
+double responsePeakHz (const PeqBandConfig& band)
+{
+    // A low-pass or high-pass with resonance peaks beside its corner frequency.
+    // The bilinear transform bends that offset near the top of the band.
+    const auto q = juce::jmax (0.1, band.q);
+    if ((band.type != PeqBandType::lowPass && band.type != PeqBandType::highPass) || q <= 0.7072)
+        return band.frequencyHz;
+    constexpr double sampleRate = 48000.0;
+    const auto shift = std::sqrt (1.0 - 1.0 / (2.0 * q * q));
+    const auto corner = std::tan (juce::MathConstants<double>::pi * juce::jlimit (10.0, sampleRate * 0.45, band.frequencyHz) / sampleRate);
+    return sampleRate / juce::MathConstants<double>::pi * std::atan (band.type == PeqBandType::lowPass ? corner * shift : corner / shift);
 }
 
 float mapDbToY (juce::Rectangle<int> plotBounds, double db)
@@ -209,13 +226,13 @@ public:
 
         g.setColour (textColour.withAlpha (0.78f));
         g.setFont (juce::FontOptions (14.0f));
-        xtc::ui::drawText (g, juce::String::fromUTF8("게인 ") + juce::String (gainDb, 1) + " dB", plotBounds.getRight() - 160, plotBounds.getY() + 4, 150, 16, juce::Justification::right, false);
-        xtc::ui::drawText (g, juce::String::fromUTF8("권장 ") + juce::String (recommendedGainDb, 1) + " dB", plotBounds.getRight() - 180, plotBounds.getY() + 22, 170, 16, juce::Justification::right, false);
+        xtc::ui::drawText (g, juce::String::fromUTF8("게인 ") + ui::decibelText (gainDb) + " dB", plotBounds.getRight() - 160, plotBounds.getY() + 4, 150, 16, juce::Justification::right, false);
+        xtc::ui::drawText (g, juce::String::fromUTF8("권장 ") + ui::decibelText (recommendedGainDb) + " dB", plotBounds.getRight() - 180, plotBounds.getY() + 22, 170, 16, juce::Justification::right, false);
         if(previewNotice.isNotEmpty())
             xtc::ui::drawText (g, previewNotice, plotBounds.getX()+6, plotBounds.getY()+44,
                 juce::jmax(40,plotBounds.getWidth()-12),18,juce::Justification::left,false);
         if (showTrSlope)
-            xtc::ui::drawText (g, "TR slope included", plotBounds.getRight() - 180, plotBounds.getY() + 40, 170, 16, juce::Justification::right, false);
+            xtc::ui::drawText (g, juce::String::fromUTF8("TR 음색 기울기 포함"), plotBounds.getRight() - 180, plotBounds.getY() + 40, 170, 16, juce::Justification::right, false);
         xtc::ui::drawText (g, "dB", bounds.getX(), bounds.getY(), plotLeftAxisWidth, 16, juce::Justification::centred, false);
         xtc::ui::drawText (g, "Hz", plotBounds.getRight() - 26, plotBounds.getBottom() + 16, 26, 16, juce::Justification::right, false);
     }
@@ -225,9 +242,20 @@ public:
 private:
     void rebuildResponsePaths()
     {
-        constexpr int points = 512;
-        std::array<double,points> frequency {}, combined {};
-        for(int i=0;i<points;++i) frequency[(size_t)i]=plotMinFrequencyHz*std::pow(plotMaxFrequencyHz/plotMinFrequencyHz,(double)i/(points-1));
+        // A narrow filter can fit between two grid points. Its own peak is added,
+        // so the drawn curve and the headroom reach the real maximum.
+        std::vector<double> frequency; frequency.reserve(1024);
+        for(int i=0;i<512;++i) frequency.push_back(plotMinFrequencyHz*std::pow(plotMaxFrequencyHz/plotMinFrequencyHz,i/511.0));
+        for(const auto* list:{&bands,&fixedBands})
+            for(const auto& band:*list)
+                if(band.enabled)
+                    // Single-precision coefficients move a narrow low peak slightly.
+                    for(int step=-8;step<=8;++step)
+                        frequency.push_back(juce::jlimit(plotMinFrequencyHz,plotMaxFrequencyHz,responsePeakHz(band)*(1.0+step/(16.0*juce::jmax(1.0,band.q)))));
+        std::sort(frequency.begin(),frequency.end());
+        const int points=(int)frequency.size();
+        std::vector<double> combined(frequency.size());
+        const auto position=[&](int i){return (float)(std::log(frequency[(size_t)i]/plotMinFrequencyHz)/std::log(plotMaxFrequencyHz/plotMinFrequencyHz));};
         bandPaths.clear(); bandPaths.resize(bands.size()); combinedPath.clear();
         const auto normalizedY=[](double db) { return (float)((plotMaxDb-juce::jlimit((double)plotMinDb,(double)plotMaxDb,db))/(plotMaxDb-plotMinDb)); };
         for(size_t index=0;index<bands.size();++index)
@@ -241,7 +269,7 @@ private:
                 const auto magnitude=coefficients->getMagnitudeForFrequency(frequency[(size_t)i],48000.0);
                 const auto db=juce::Decibels::gainToDecibels(magnitude,-120.0);
                 combined[(size_t)i]+=db;
-                const auto x=(float)i/(points-1); const auto y=normalizedY(db);
+                const auto x=position(i); const auto y=normalizedY(db);
                 if(i==0) outline.startNewSubPath(x,y); else outline.lineTo(x,y);
                 fill.lineTo(x,y);
             }
@@ -256,12 +284,13 @@ private:
                 combined[(size_t) i] += juce::Decibels::gainToDecibels (
                     coefficients->getMagnitudeForFrequency (frequency[(size_t) i], 48000.0), -120.0);
         }
+        const auto slope=showTrSlope?makeTrSlopeResponse(trSlope,48000.0):TrSlopeResponse{};
         double maximumBoost=0.0;
         for(int i=0;i<points;++i)
         {
-            if(showTrSlope) combined[(size_t)i]+=evaluateTrSlopeGainDbAtFrequency(trSlope,frequency[(size_t)i],48000.0);
+            if(showTrSlope) combined[(size_t)i]+=slope.gainDbAtFrequency(frequency[(size_t)i]);
             maximumBoost=std::max(maximumBoost,combined[(size_t)i]);
-            const auto x=(float)i/(points-1); const auto y=normalizedY(combined[(size_t)i] + (includeGainInResponse ? gainDb : 0.0));
+            const auto x=position(i); const auto y=normalizedY(combined[(size_t)i] + (includeGainInResponse ? gainDb : 0.0));
             if(i==0) combinedPath.startNewSubPath(x,y); else combinedPath.lineTo(x,y);
         }
         recommendedGainDb=-maximumBoost;
@@ -382,8 +411,8 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     copyEqButton.setButtonText(juce::String::fromUTF8("복사"));pasteEqButton.setButtonText(juce::String::fromUTF8("붙여넣기"));
     copyEqButton.onClick = [this] { copyEqToClipboard(); };
     pasteEqButton.onClick = [this] { pasteEqFromClipboard(); };
-    copyEqButton.setTooltip (juce::String::fromUTF8("이 EQ를 REW / Equalizer APO 텍스트로 복사합니다 (Ctrl+C)."));
-    pasteEqButton.setTooltip (juce::String::fromUTF8("REW / Equalizer APO 텍스트로 이 EQ를 바꿉니다 (Ctrl+V)."));
+    copyEqButton.setTooltip (ui::platformText ("이 EQ를 REW / Equalizer APO 텍스트로 복사합니다 (Ctrl+C).", "이 EQ를 REW / Equalizer APO 텍스트로 복사합니다 (⌘C)."));
+    pasteEqButton.setTooltip (ui::platformText ("REW / Equalizer APO 텍스트로 이 EQ를 바꿉니다 (Ctrl+V).", "REW / Equalizer APO 텍스트로 이 EQ를 바꿉니다 (⌘V)."));
 
     headroomLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.75f));
     headroomLabel.setMinimumHorizontalScale(1.f);
@@ -750,6 +779,8 @@ void PeqEditorComponent::rebuildBandControls()
         {
             if (index < config.peqBands.size())
             {
+                // The clicked button owns this function, so it has to outlive the rebuild.
+                const auto clicked = std::exchange (rows, {});
                 config.peqBands.erase (config.peqBands.begin() + (int) index);
                 rebuildBandControls();
                 commit();
@@ -877,9 +908,9 @@ void PeqEditorComponent::commit (bool notifyChange)
     trCompressorReleaseSlider.setEnabled(showTrControls&&config.trCompressor.enabled);
     trCompressorReleaseSlider.setValue(config.trCompressor.releaseMs,juce::dontSendNotification);
     const auto recommendedGainDb = plot->getRecommendedGainDb();
-    headroomLabel.setText (juce::String::fromUTF8("현재 ") + juce::String (config.gainDb, 1)
-                               + juce::String::fromUTF8(" dB    권장 헤드룸 게인 ") + juce::String (recommendedGainDb, 1)
-                               + juce::String::fromUTF8(" dB    차이 ") + juce::String (recommendedGainDb - config.gainDb, 1) + " dB",
+    headroomLabel.setText (juce::String::fromUTF8("현재 ") + ui::decibelText (config.gainDb)
+                               + juce::String::fromUTF8(" dB    권장 헤드룸 게인 ") + ui::decibelText (recommendedGainDb)
+                               + juce::String::fromUTF8(" dB    차이 ") + ui::decibelText (recommendedGainDb - config.gainDb) + " dB",
                            juce::dontSendNotification);
     headroomLabel.setTooltip(juce::String::fromUTF8("권장값은 참고용입니다. 현재 EQ 게인을 자동으로 바꾸지 않습니다. ")+headroomLabel.getText());
 
@@ -913,9 +944,29 @@ void PeqEditorComponent::setConfig (const ChannelDspConfig& next)
     trSlopePivotSlider.setValue(config.trSlope.pivotFrequencyHz,juce::dontSendNotification);
     trSlopeAmountSlider.setValue(config.trSlope.slopeDbPerOct,juce::dontSendNotification);
     trCompressorEnableButton.setToggleState(config.trCompressor.enabled,juce::dontSendNotification);
-    rebuildBandControls();
+    if (importStatusLabel.isVisible()) setImportStatus ({});
+    // Keep the controls when only values changed: one of them may be under the mouse.
+    if (rows.size() == config.peqBands.size())
+        showBandValues();
+    else
+        rebuildBandControls();
     commit(false);
     resized();
+}
+
+void PeqEditorComponent::showBandValues()
+{
+    for (size_t index = 0; index < rows.size(); ++index)
+    {
+        const auto& band = config.peqBands[index];
+        const auto& row = rows[index];
+        row.enabled->setToggleState (band.enabled, juce::dontSendNotification);
+        row.type->setSelectedId ((int) band.type + 1, juce::dontSendNotification);
+        row.frequency->setValue (band.frequencyHz, juce::dontSendNotification);
+        row.gain->setValue (band.gainDb, juce::dontSendNotification);
+        row.q->setValue (band.q, juce::dontSendNotification);
+        updateBandRowState (index);
+    }
 }
 
 int PeqEditorComponent::getPreferredPlotHeight (int width) noexcept
@@ -1001,7 +1052,7 @@ bool PeqEditorComponent::handleClipboardKey (const juce::KeyPress& key, juce::Co
 {
     if (focused && focused != this && !isParentOf(focused)) return false;
     if (focused && (dynamic_cast<juce::TextEditor*>(focused) || focused->findParentComponentOfClass<juce::TextEditor>())) return false;
-    if (!key.getModifiers().isCtrlDown() || key.getModifiers().isAltDown() || key.getModifiers().isShiftDown()) return false;
+    if (!key.getModifiers().isCommandDown() || key.getModifiers().isAltDown() || key.getModifiers().isShiftDown()) return false;
     if (key.getKeyCode() == 'C') { copyEqToClipboard(); return true; }
     if (key.getKeyCode() == 'V') { pasteEqFromClipboard(); return true; }
     return false;

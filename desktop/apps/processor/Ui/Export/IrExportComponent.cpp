@@ -26,7 +26,7 @@ juce::String koreanExportMessage(const juce::String& value)
     if(value=="The accepted graph has no review snapshot. Reapply the Renderer to retain this stage.")return juce::String::fromUTF8("적용된 결과에 검토용 자료가 없습니다. 렌더러를 다시 적용하면 이 단계를 보관할 수 있습니다.");
     if(value=="No Room Correction measurements are loaded.")return juce::String::fromUTF8("불러온 실내 보정 측정 자료가 없습니다.");
     if(value=="No applied Room Correction record is available.")return juce::String::fromUTF8("적용된 실내 보정 기록이 없습니다.");
-    if(value=="IR export cancelled. The partial folder remains INCOMPLETE.")return juce::String::fromUTF8("내보내기를 취소했습니다. 일부 결과 폴더는 INCOMPLETE 표시를 유지합니다.");
+    if(value=="IR export cancelled. The partial folder remains INCOMPLETE.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
     if(value=="Choose a new export folder. Existing files are never overwritten.")return juce::String::fromUTF8("새 내보내기 폴더를 선택하세요. 기존 파일은 덮어쓰지 않습니다.");
     if(value=="Choose a new export folder; existing files are never overwritten.")return juce::String::fromUTF8("새 내보내기 폴더를 선택하세요. 기존 파일은 덮어쓰지 않습니다.");
     if(value=="Cannot create export folder.")return juce::String::fromUTF8("내보내기 폴더를 만들 수 없습니다. 저장 위치와 쓰기 권한을 확인하세요.");
@@ -39,6 +39,35 @@ juce::String koreanExportMessage(const juce::String& value)
     if(value=="Cannot write ORIR WAV.")return juce::String::fromUTF8("ORIR WAV를 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
     if(value=="Cannot write room measurement.")return juce::String::fromUTF8("실내 측정 응답을 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
     if(value=="Cannot write applied room FIR.")return juce::String::fromUTF8("적용된 실내 보정 FIR을 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Installed headphone export cancelled.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
+    if(value=="BRIR export cancelled.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
+    if(value=="ETC export cancelled.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
+    if(value=="Post-EQ impulse export cancelled.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
+    if(value=="BRIR export cancelled; directory remains INCOMPLETE.")return juce::String::fromUTF8("내보내기를 취소했습니다.");
+    if(value=="No installed Headphone BRIR filters to export.")return juce::String::fromUTF8("적용된 헤드폰 BRIR 필터가 없습니다. 공간 구성에서 적용한 뒤 다시 내보내세요.");
+    if(value=="No installed direction filters found.")return juce::String::fromUTF8("적용된 방향별 필터가 없습니다. 공간 구성에서 적용한 뒤 다시 내보내세요.");
+    if(value=="No installed transfer for this direction.")return juce::String::fromUTF8("일부 방향에 적용된 필터가 없습니다. 렌더러를 다시 적용하세요.");
+    if(value=="Invalid installed Scene basis index.")return juce::String::fromUTF8("적용된 결과의 방향 정보가 맞지 않습니다. 렌더러를 다시 적용하세요.");
+    if(value=="Disable tracking and apply a static Renderer before export. Neutral filters are never substituted for the live pose.")return juce::String::fromUTF8("머리 추적을 끄고 고정 렌더러를 적용한 뒤 내보내세요.");
+    if(value=="Installed FIR support exceeds export capacity.")return juce::String::fromUTF8("적용된 필터가 너무 길어 내보낼 수 없습니다.");
+    if(value=="Headphone EQ render became nonfinite.")return juce::String::fromUTF8("헤드폰 EQ 계산 결과가 올바르지 않습니다. EQ 설정을 확인하세요.");
+    if(value=="Headphone IIR tail did not settle within 10 seconds; export rejected instead of silently truncating.")return juce::String::fromUTF8("헤드폰 EQ의 울림이 10초 안에 끝나지 않아 내보내지 않았습니다. Q가 매우 높은 EQ를 낮추세요.");
+    if(value=="Cannot create export marker.")return juce::String::fromUTF8("내보내기 폴더에 쓸 수 없습니다. 저장 위치와 쓰기 권한을 확인하세요.");
+    if(value=="Cannot create incomplete marker.")return juce::String::fromUTF8("내보내기 폴더에 쓸 수 없습니다. 저장 위치와 쓰기 권한을 확인하세요.");
+    if(value=="Cannot create export status marker.")return juce::String::fromUTF8("내보내기 폴더에 쓸 수 없습니다. 저장 위치와 쓰기 권한을 확인하세요.");
+    if(value=="Cannot create export directory.")return juce::String::fromUTF8("내보내기 폴더를 만들 수 없습니다. 저장 위치와 쓰기 권한을 확인하세요.");
+    if(value=="Select a new directory; existing exports are never overwritten.")return juce::String::fromUTF8("새 내보내기 폴더를 선택하세요. 기존 파일은 덮어쓰지 않습니다.");
+    if(value=="Could not write installed stereo WAV.")return juce::String::fromUTF8("필터 WAV를 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Could not write channel map.")return juce::String::fromUTF8("채널 표를 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Cannot write export metadata.")return juce::String::fromUTF8("내보내기 설명 파일을 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Could not complete export marker.")return juce::String::fromUTF8("완료 표시를 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Cannot write completion marker.")return juce::String::fromUTF8("완료 표시를 저장할 수 없습니다. 저장 위치와 남은 공간을 확인하세요.");
+    if(value=="Cannot remove incomplete marker.")return juce::String::fromUTF8("미완료 표시를 지울 수 없습니다. 저장 위치의 쓰기 권한을 확인하세요.");
+    if(value=="Attached response export exceeds 128 MiB worker budget.")return juce::String::fromUTF8("연결된 응답이 128 MiB를 넘어 한 번에 내보낼 수 없습니다.");
+    if(value=="Export exceeds the standard RIFF WAV size limit.")return juce::String::fromUTF8("결과가 WAV 파일 크기 한도를 넘어 내보낼 수 없습니다.");
+    if(value=="Invalid IR sample rate.")return juce::String::fromUTF8("응답의 샘플레이트가 올바르지 않습니다. 원본 파일을 확인하세요.");
+    if(value=="Empty or oversized impulse response.")return juce::String::fromUTF8("응답이 비어 있거나 너무 깁니다. 원본 파일을 확인하세요.");
+    if(value=="Nonfinite impulse response.")return juce::String::fromUTF8("응답에 올바르지 않은 값이 있습니다. 원본 파일을 확인하세요.");
     return value;
 }
 }
@@ -56,7 +85,7 @@ IrExportComponent::IrExportComponent(AudioEngine& source,std::shared_ptr<measure
     stageHeading.setText(juce::String::fromUTF8("응답 단계"),juce::dontSendNotification);stageHeading.setFont(juce::FontOptions(18.0f,juce::Font::bold));
     scope.setText(juce::String::fromUTF8("머리 추적은 제외합니다. 회전은 0 / 0 / 0, 이동은 0 / 0 / 0으로 내보내며 실시간 자세와 컨볼루션 이력은 읽지 않습니다.\n\nFloat32 WAV의 레벨·타이밍을 유지합니다. 자동 정규화나 샘플레이트 변환은 하지 않습니다.\n\n적용된 공간 필터는 소스 / Atmos 볼륨, 엔진 공통 보충 게인, 후단 하드웨어 보정과 장치 지연을 제외합니다. 비선형 압축·보호는 IR로 표현할 수 없습니다.\n\n복원한 필터 묶음에는 중간 준비 캐시가 없을 수 있습니다. 사용 불가 사유를 확인하고 필요한 경우 렌더러를 다시 적용하세요. 편집 중 설정으로 대체하지 않습니다."),juce::dontSendNotification);
     status.setText({},juce::dontSendNotification);
-    addAndMakeVisible(stages);stages.setComponentID("export.stage");stages.setScrollWheelEnabled(false);
+    addAndMakeVisible(stages);stages.setComponentID("export.stage");stages.setTitle(juce::String::fromUTF8("내보낼 응답 단계"));stages.setScrollWheelEnabled(false);
     for(auto* button:{&exportButton,&refreshButton,&cancelButton,&openButton,&copyButton})
     {addAndMakeVisible(*button);ui::styleSecondaryButton(*button);}
     ui::stylePrimaryButton(exportButton);exportButton.setComponentID("export.start");refreshButton.setComponentID("export.refresh");
@@ -76,16 +105,21 @@ IrExportComponent::IrExportComponent(AudioEngine& source,std::shared_ptr<measure
     };
     detailsButton.onClick=[this]{specsExpanded=!specsExpanded;scope.setVisible(specsExpanded);detailsButton.setButtonText(specsExpanded?juce::String::fromUTF8("파일 형식·포함 범위 접기"):juce::String::fromUTF8("파일 형식·포함 범위 자세히"));refreshLayout();};
     stages.setTextWhenNothingSelected(juce::String::fromUTF8("내보낼 자료를 먼저 준비하세요"));
-    stages.onChange=[this]{explicitStage=true;updateSelection();};refreshButton.onClick=[this]{refreshAvailability();};
+    stages.onChange=[this]{explicitStage=true;if(!busy)status.setText({},juce::dontSendNotification);updateSelection();};refreshButton.onClick=[this]{refreshAvailability();};
     exportButton.onClick=[this]{chooseDirectory();};cancelButton.onClick=[this]
-    {if(job){job->cancelled=true;status.setText(juce::String::fromUTF8("내보내기를 취소하는 중입니다. 일부 결과 폴더는 INCOMPLETE 표시를 유지합니다."),juce::dontSendNotification);cancelButton.setEnabled(false);refreshLayout();}};
-    openButton.onClick=[this]{if(lastDirectory.isDirectory())lastDirectory.startAsProcess();};
+    {if(job){job->cancelled=true;status.setText(juce::String::fromUTF8("내보내기를 취소하는 중입니다."),juce::dontSendNotification);cancelButton.setEnabled(false);refreshLayout();}};
+    openButton.onClick=[this]
+    {
+        if(lastDirectory.isDirectory()){lastDirectory.startAsProcess();return;}
+        lastDirectory=juce::File{};folder.setText({},juce::dontSendNotification);
+        status.setText(juce::String::fromUTF8("내보낸 폴더가 그 자리에 없습니다. 옮기거나 지웠는지 확인하세요."),juce::dontSendNotification);updateSelection();
+    };
     copyButton.onClick=[this]{juce::SystemClipboard::copyTextToClipboard(diagnosticText());};
     refreshAvailability();
 }
 IrExportComponent::~IrExportComponent()
 {
-    chooser.reset();if(job)job->cancelled=true;
+    stopTimer();chooser.reset();if(job)job->cancelled=true;
     workers.removeAllJobs(true,-1);
 }
 spatial::IrExportSnapshot IrExportComponent::capture(bool measurements)
@@ -129,7 +163,24 @@ void IrExportComponent::refreshAvailability()
     if(!explicitStage&&selection==0)
         for(size_t i=0;i<measurementExports.size();++i)if(measurementExports[i].available()){selection=firstMeasurementId+(int)i;break;}
     stages.setSelectedId(selection,juce::dontSendNotification);updateSelection();
+    shownAvailability=availabilityKey();
 }
+juce::String IrExportComponent::availabilityKey()
+{
+    juce::String key;
+    for(const auto& choice:spatial::irExportChoices(capture(false)))key<<(int)choice.stage<<(choice.available()?"+":"-")<<choice.unavailable<<"|";
+    for(const auto& entry:measurementExports)key<<(entry.available()?"+":"-");
+    return key;
+}
+// Filters finish in the background. Rebuild the list only on a real change and never under an open menu.
+void IrExportComponent::timerCallback()
+{
+    if(!isShowing()){stopTimer();return;}
+    if(!busy&&!chooser&&!stages.isPopupActive()&&availabilityKey()!=shownAvailability)refreshAvailability();
+}
+void IrExportComponent::updatePolling(){if(isShowing())startTimer(1000);else stopTimer();}
+void IrExportComponent::visibilityChanged(){updatePolling();}
+void IrExportComponent::parentHierarchyChanged(){updatePolling();}
 void IrExportComponent::selectInstalledBrir()
 {explicitStage=true;refreshAvailability();stages.setSelectedId(1,juce::dontSendNotification);updateSelection();}
 const IrExportComponent::MeasurementExport* IrExportComponent::selectedMeasurement() const
@@ -173,7 +224,7 @@ void IrExportComponent::updateSelection()
     prepareButton.setButtonText(juce::String::fromUTF8("자료 준비 화면 열기"));
     prepareButton.setVisible(!available&&!ui::usesCanonicalNavigation(*this));prepareButton.setEnabled(!busy&&!ui::usesCanonicalNavigation(*this));
     exportButton.setEnabled(!busy&&available);cancelButton.setEnabled(busy&&job&&!job->cancelled);
-    cancelButton.setVisible(busy);openButton.setVisible(!measurement&&lastDirectory!=juce::File{});copyButton.setVisible(!measurement);
+    cancelButton.setVisible(busy);openButton.setVisible(lastDirectory!=juce::File{});copyButton.setVisible(!measurement);
     openButton.setEnabled(!busy&&lastDirectory!=juce::File{});refreshButton.setEnabled(!busy);stages.setEnabled(!busy);
     refreshLayout();
 }
@@ -184,19 +235,31 @@ void IrExportComponent::chooseDirectory()
     if(busy||chooser)return;
     if(const auto* measurement=selectedMeasurement())
     {
-        if(measurement->available())measurement->write();
+        if(!measurement->available()){updateSelection();return;}
+        if(measurement->writeAndReport)
+        {
+            const juce::Component::SafePointer<IrExportComponent> safe(this);
+            measurement->writeAndReport([safe](bool ok,juce::String message,juce::File directory)
+            {if(safe)safe->showMeasurementResult(ok,message,directory);});
+        }
+        else if(measurement->write)
+        {
+            status.setText(juce::String::fromUTF8("저장할 위치를 고르세요. 저장 결과는 이 자료를 만든 측정 화면에 표시됩니다."),juce::dontSendNotification);
+            measurement->write();
+        }
         updateSelection();return;
     }
     const auto index=stages.getSelectedId()-1;
     if(index<0||index>=(int)choices.size()||!choices[(size_t)index].available())return;
     const auto stage=choices[(size_t)index].stage;auto snapshot=capture(stage==spatial::IrExportStage::roomMeasurements||stage==spatial::IrExportStage::appliedRoomFilters);
-    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("새 IR 내보내기 폴더의 상위 폴더 선택"),ux_lab::dataRoot().getChildFile("Exports"),juce::String{},true);
+    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("새 IR 내보내기 폴더의 상위 폴더 선택"),startDirectory(),juce::String{},true);
     setBusy(true);const juce::Component::SafePointer<IrExportComponent> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
         [safe,snapshot=std::move(snapshot),stage](const juce::FileChooser& selected) mutable
         {
             if(!safe)return;const auto parent=selected.getResult();safe->chooser.reset();
             if(parent==juce::File{}){safe->setBusy(false);return;}
+            safe->lastParent=parent;
             const auto name="SPARC-IR-"+juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+juce::Uuid().toString().substring(0,8);
             safe->start(std::move(snapshot),stage,parent.getChildFile(name));
         });
@@ -214,11 +277,37 @@ void IrExportComponent::start(spatial::IrExportSnapshot snapshot,spatial::IrExpo
         juce::MessageManager::callAsync([safe,state,directory,error,ok]
         {
             if(!safe||safe->job!=state)return;
-            safe->lastDirectory=directory;safe->job.reset();safe->setBusy(false);
-            safe->status.setText(ok?juce::String::fromUTF8("내보내기 완료. 설명 파일(manifest)에서 타이밍·채널·포함 범위를 확인하세요."):juce::String::fromUTF8("내보내기를 완료하지 못했습니다. 저장 위치와 사용 가능 여부를 확인하세요. 사유: ")+koreanExportMessage(error),juce::dontSendNotification);
-            safe->refreshAvailability();
+            safe->finishExport(ok,state->cancelled.load(),error,directory);
         });
     });
+}
+void IrExportComponent::finishExport(bool ok,bool wasCancelled,const juce::String& error,const juce::File& directory)
+{
+    job.reset();keepExistingFolder(directory);setBusy(false);
+    juce::String text;
+    if(ok)text=juce::String::fromUTF8("내보내기 완료. 설명 파일(manifest)에서 타이밍·채널·포함 범위를 확인하세요.");
+    else if(wasCancelled)
+        text=juce::String::fromUTF8(directory.isDirectory()?"내보내기를 취소했습니다. 폴더에 남은 파일은 완성본이 아니며 INCOMPLETE 표시가 있습니다.":"내보내기를 취소했습니다.");
+    else text=juce::String::fromUTF8("내보내기를 완료하지 못했습니다. ")+koreanExportMessage(error);
+    status.setText(text,juce::dontSendNotification);
+    refreshAvailability();
+}
+void IrExportComponent::showMeasurementResult(bool ok,const juce::String& message,const juce::File& directory)
+{
+    if(ok)keepExistingFolder(directory);
+    status.setText(message.isNotEmpty()?message:ok?juce::String::fromUTF8("측정 결과를 저장했습니다."):juce::String{},juce::dontSendNotification);
+    updateSelection();
+}
+// Never name or offer a folder that was not created; the last real one stays available.
+void IrExportComponent::keepExistingFolder(const juce::File& directory)
+{
+    if(directory.isDirectory())lastDirectory=directory;
+    folder.setText(lastDirectory==juce::File{}?juce::String{}:lastDirectory.getFullPathName(),juce::dontSendNotification);
+}
+juce::File IrExportComponent::startDirectory() const
+{
+    if(lastParent.isDirectory())return lastParent;
+    return ux_lab::isReviewMode()?ux_lab::dataRoot().getChildFile("Exports"):juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
 }
 juce::String IrExportComponent::diagnosticText() const
 {return juce::String::fromUTF8("SPARC DSP / IR 내보내기\n")+stages.getText()+"\n"+description.getText()+"\n"+availability.getText()+"\n"+status.getText()+"\n"+folder.getText();}
@@ -256,8 +345,8 @@ IrExportComponent::Layout IrExportComponent::measureLayout(int width) const
         if(buttonX>x&&buttonX+buttonWidth>x+contentWidth){buttonX=x;y+=48;}
         layout.buttons[i]={buttonX,y,buttonWidth,40};buttonX+=buttonWidth+12;
     }
-    y+=52;if(!selectedMeasurement()&&status.getText().isNotEmpty()){layout.status={x,y,contentWidth,textHeight(status,contentWidth)};y=layout.status.getBottom()+8;}
-    if(!selectedMeasurement()&&folder.getText().isNotEmpty()){layout.folder={x,y,contentWidth,textHeight(folder,contentWidth)};y=layout.folder.getBottom()+8;}
+    y+=52;if(status.getText().isNotEmpty()){layout.status={x,y,contentWidth,textHeight(status,contentWidth)};y=layout.status.getBottom()+8;}
+    if(folder.getText().isNotEmpty()){layout.folder={x,y,contentWidth,textHeight(folder,contentWidth)};y=layout.folder.getBottom()+8;}
     if(detailsButton.isVisible()){layout.details={x,y,std::min(300,contentWidth),40};y+=52;}
     if(scope.isVisible()){layout.scope={x,y,contentWidth,textHeight(scope,contentWidth)};y=layout.scope.getBottom()+8;}
     layout.leftCard={margin,top,inner,y-top+8};
@@ -273,7 +362,7 @@ void IrExportComponent::refreshLayout()
 void IrExportComponent::resized()
 {
     layoutCache=measureLayout(getWidth());const auto& layout=layoutCache;lastPreferredHeight=layout.height;
-    status.setVisible(!selectedMeasurement()&&status.getText().isNotEmpty());folder.setVisible(!selectedMeasurement()&&folder.getText().isNotEmpty());
+    status.setVisible(status.getText().isNotEmpty());folder.setVisible(folder.getText().isNotEmpty());
     help.setBounds(layout.help);stageHeading.setBounds(layout.heading);stages.setBounds(layout.stage);
     prepareButton.setBounds(layout.prepare);detailsButton.setBounds(layout.details);
     description.setBounds(layout.description);availability.setBounds(layout.availability);scope.setBounds(layout.scope);

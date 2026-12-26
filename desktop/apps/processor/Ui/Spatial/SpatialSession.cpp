@@ -1,10 +1,16 @@
 #include "SpatialSession.h"
+#include "Spatialization/BinauralBrirPreparation.h"
+#include <utility>
 #include "ListeningDesignCache.h"
+#include "RendererPackageRequest.h"
 #include "Audio/Spatial/InstalledHeadphoneExport.h"
 #include "SpatialBrirReviewComponent.h"
+#include "SpatialMessageText.h"
 #include "Spatialization/SpatialPreparationAnalysis.h"
 #include "Audio/Engine/AudioEngine.h"
+#include "Audio/Spatial/MeasuredYawGraph.h"
 #include "Audio/Spatial/SpatialGraph.h"
+#include "Spatialization/SpatialImpulseImport.h"
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
 #include "Audio/Spatial/SpatialGraphArchive.h"
 #include "Spatialization/SpatialOutputRouting.h"
@@ -53,23 +59,23 @@ bool bindArchivedPhysicalXtc(spatial::SpatialGraphDesign& graph,
     if(graph.physicalXtcHash.isEmpty())
     {
         if(graph.physicalXtc||(graph.trackedField&&graph.trackedField->physicalXtc))
-        {error="Saved physical XTC has no coefficient identity.";return false;}
+        {error=juce::String::fromUTF8("저장된 스피커 XTC 필터의 확인 정보가 없습니다.");return false;}
         return true;
     }
     if(!active||active->monoProfile||!std::isfinite(active->trim)||active->trim<=0)
-    {error="Saved Renderer requires its matching physical XTC filters. Restore or prepare that XTC bank first.";return false;}
+    {error=juce::String::fromUTF8("저장된 공간 필터와 함께 만든 스피커 XTC 필터가 필요합니다. 그 XTC 필터를 먼저 복원하거나 준비하세요.");return false;}
     juce::MemoryOutputStream hash;
     for(const auto path:{FilterPath::speakerLeftFromLeft,FilterPath::speakerLeftFromRight,FilterPath::speakerRightFromLeft,FilterPath::speakerRightFromRight})
     {
         const auto& taps=active->taps[(size_t)path];
         if(taps.empty()||taps.size()>(size_t)spatial::MimoConvolver::maxTapsPerPath)
-        {error="The prepared physical XTC bank is incomplete.";return false;}
+        {error=juce::String::fromUTF8("준비된 스피커 XTC 필터가 일부만 있습니다. XTC를 다시 생성하세요.");return false;}
         for(float value:taps)
-        {if(!std::isfinite(value)||!std::isfinite(value*active->trim)){error="The prepared physical XTC bank contains invalid coefficients.";return false;}hash.writeFloat(value*active->trim);}
+        {if(!std::isfinite(value)||!std::isfinite(value*active->trim)){error=juce::String::fromUTF8("준비된 스피커 XTC 필터에 올바르지 않은 값이 있습니다. XTC를 다시 생성하세요.");return false;}hash.writeFloat(value*active->trim);}
     }
     if(juce::SHA256(hash.getData(),hash.getDataSize()).toHexString()!=graph.physicalXtcHash
         ||(graph.physicalXtc&&(graph.physicalXtc->taps!=active->taps||graph.physicalXtc->trim!=active->trim)))
-    {error="Saved Renderer and prepared physical XTC coefficients differ. The current Renderer remains active.";return false;}
+    {error=juce::String::fromUTF8("저장된 공간 필터와 준비된 스피커 XTC 필터가 서로 다릅니다. 현재 공간 필터를 유지합니다.");return false;}
     // Only unpublished worker state is rebound. The installed graph and its
     // worker-owned decoder remain immutable until the Project transaction.
     if(graph.trackedField)
@@ -91,7 +97,7 @@ class SpatialPluginWindow final : public juce::DocumentWindow, private juce::Aud
 {
 public:
     SpatialPluginWindow (std::shared_ptr<spatial::SpatialGraph> value, juce::AudioProcessorEditor* editor)
-        : DocumentWindow ("Upmix plugin", ui::bodyColour(), DocumentWindow::closeButton), graph (std::move (value))
+        : DocumentWindow (juce::String::fromUTF8("업믹스 플러그인"), ui::bodyColour(), DocumentWindow::closeButton), graph (std::move (value))
     {
         setUsingNativeTitleBar (true); setContentOwned (editor, true);
         setResizable (editor->isResizable(), false); centreWithSize (getWidth(), getHeight());
@@ -153,7 +159,8 @@ struct SpatialSession::Impl
         juce::PluginDescription pluginDescription;
         juce::String error, message;
         double designTimeMs = 0.0, graphPrepareTimeMs = 0.0, pluginPrepareTimeMs = 0.0;
-        bool fromArchive = false;
+        bool fromArchive = false, packageCandidate = false;
+        juce::String packageReceipt;
         bool enableSpatializer = true;
         bool sourceValidationFailed = false, reusedListeningDesign = false;
         bool observePlaybackOnly = false;
@@ -171,6 +178,7 @@ struct SpatialSession::Impl
             std::uint64_t generation=0;
             juce::String recipe,receipt,error;
             std::shared_ptr<const spatial::PreparedBrirSourceCache> source;
+            int headTurnSamples=0;
         };
         std::vector<SourceCompletion> sourceReady;
         struct AnalysisCompletion {std::uint64_t generation=0;std::shared_ptr<const spatial::SpatialPreparationAnalysis> data;};
@@ -197,22 +205,23 @@ struct SpatialSession::Impl
     std::function<void(bool,juce::String)> projectPreparation;
     std::shared_ptr<spatial::SpatialGraph> preparedProjectGraph;
     std::shared_ptr<WorkState> work = std::make_shared<WorkState>();
-    std::uint64_t listeningEpoch=0, measuredGraphGeneration=0;
+    std::uint64_t listeningEpoch=0, measuredGraphGeneration=0, packageGeneration=0;
     juce::ThreadPool pool { 1 }, analysisPool {1}, exportPool {1};
     std::shared_ptr<spatial::SpatialGraph> exportingGraph;
     std::optional<spatial::SpatialConfiguration> pendingAnalysis;
     std::shared_ptr<const spatial::SpatialPreparationAnalysis> analysisCache;
-    juce::String analysisStatus{"Import BRIR responses to view preparation analysis."}, analysisRequestKey;
+    juce::String analysisStatus{juce::String::fromUTF8("BRIR을 연결하면 준비 분석을 볼 수 있습니다.")}, analysisRequestKey;
     bool analysisInFlight=false;
     std::shared_ptr<const spatial::SpatialImpulsePreview> fieldImpulseCache;
     std::weak_ptr<spatial::SpatialGraph> fieldImpulseGraph,fieldImpulseRequestedGraph;
     juce::String fieldImpulseStatus;
     std::shared_ptr<const spatial::PreparedBrirSourceCache> preparedBrirSource;
-    juce::String preparedBrirRecipe,preparedBrirReceipt,brirSourceDetail;
+    juce::String preparedBrirRecipe,preparedBrirReceipt,brirSourceDetail,brirSourceDiagnostic;
     // FL/FR-only and full-field preparation have distinct source recipes.
     // The session keeps only a previous receipt. Cache entries account
     // for any immutable source retained to support exact IR export.
     juce::String previousRecipe,previousReceipt;
+    int headTurnSamples=0; // Length of the prepared takes before the memory limit applies.
     void forgetListeningSources()
     {
         previousRecipe.clear();previousReceipt.clear();
@@ -292,7 +301,7 @@ struct SpatialSession::Impl
                     [shared,token]{return stale(shared,token);}))
                     result->phase=Phase::outputPrepared;
             }
-            catch(...){result->error="Output matrix preparation failed; previous routing remains active.";}
+            catch(...){result->error=juce::String::fromUTF8("출력 필터를 준비하지 못했습니다. 이전 출력 연결을 유지합니다.");}
             shared->post(result);
         }),true);
         report(juce::String::fromUTF8("BUS1/BUS2 출력 행렬 준비 중 · ")+preparationPlaybackDetail());
@@ -307,7 +316,7 @@ struct SpatialSession::Impl
         {
             if(error.containsIgnoreCase("transition is still completing"))
             {autoRoutingApplyPending=true;autoApplyAfterMs=juce::Time::getMillisecondCounterHiRes()+150.0;}
-            reportPreparationFailure("Output matrix installation failed; prior routing retained: "+error);
+            reportPreparationFailure(spatial::spatialFailureText("출력 필터를 설치하지 못했습니다. 이전 출력 연결을 유지합니다.",error));
             return;
         }
         if(result->outputNotify)
@@ -327,7 +336,7 @@ struct SpatialSession::Impl
         const auto saved = store.loadSpatialConfiguration();
         if (saved.isVoid() || saved.isUndefined()) state.upmixMode = spatial::UpmixMode::bypass;
         if (! saved.isVoid() && ! saved.isUndefined() && ! spatial::deserialise (saved, state, error))
-            status.setText ("Saved spatial settings could not be restored: " + error, juce::dontSendNotification);
+            status.setText (spatial::spatialFailureText("저장된 공간 설정을 복원하지 못했습니다.",error), juce::dontSendNotification);
         acceptedStartupSource=!saved.isVoid()&&!saved.isUndefined()&&error.isEmpty()&&state.enabled;
         if(state.rendererMode==spatial::RendererMode::legacy)
         {
@@ -368,7 +377,7 @@ struct SpatialSession::Impl
         review.setComponentID("spatial.brirReview");
         review.onClick = [safe] { if(live(safe))safe->showBrirReview(); };
         legacy.onClick = [safe] { if (live (safe)) safe->useLegacy(); };
-        if (status.getText().isEmpty()) status.setText (startupPending ? "Waiting for output restoration before Renderer startup." : "Renderer is inactive. Choose and apply a listening mode.", juce::dontSendNotification);
+        if (status.getText().isEmpty()) status.setText (juce::String::fromUTF8(startupPending ? "출력 배정을 복원한 뒤 공간 처리를 시작합니다." : "공간 처리가 꺼져 있습니다. 청취 방식을 선택하고 적용하세요."), juce::dontSendNotification);
     }
     ~Impl()
     {
@@ -416,10 +425,10 @@ struct SpatialSession::Impl
         const SafeOwner safe(&owner);
         preparationRetryAvailable = retryAvailable;
         status.setText (text, juce::dontSendNotification); status.setTooltip (text);
+        auto completed=preparationFailure&&!busy?std::exchange(projectPreparation,{}):decltype(projectPreparation){};
         const auto callback = owner.onStatus;
         if (callback) callback (text);
-        if(preparationFailure&&live(safe,this)&&projectPreparation&&!busy)
-        {auto completed=std::move(projectPreparation);completed(false,std::move(text));}
+        if(completed&&live(safe,this))completed(false,std::move(text));
     }
     void reportPreparationFailure (juce::String text)
     {
@@ -452,7 +461,10 @@ struct SpatialSession::Impl
             pendingInstallation->observePlaybackOnly=true;
         if(!busy||work->generation.load()!=measuredGraphGeneration)return;
         ++work->generation;
-        busy=false;rendererDraftUnapplied=true;
+        busy=false;
+        // A cancelled package never reached the draft. Unless playback already
+        // took it, the installed settings are still the current ones.
+        if(packageGeneration!=measuredGraphGeneration||pendingInstallation)rendererDraftUnapplied=true;
     }
     std::shared_ptr<spatial::SpatialGraph> sourceIndependentRoom(const spatial::SpatialConfiguration& c,const RoutingState& routing,juce::String* detail=nullptr) const
     {
@@ -496,7 +508,7 @@ struct SpatialSession::Impl
         const auto token=work->sourceGeneration.fetch_add(1)+1;
         if(preparedBrirRecipe!=spatial::brirSourceRecipe(state))retainCurrentReceipt();
         brirSourcePreparing=true;brirSourceFailed=false;
-        preparedBrirSource.reset();preparedBrirReceipt.clear();
+        preparedBrirSource.reset();preparedBrirReceipt.clear();headTurnSamples=0;
         const auto snapshot=spatial::brirSourcePreparationRequest(state);
         const auto recipe=spatial::brirSourceRecipe(snapshot);
         preparedBrirRecipe=recipe;
@@ -521,17 +533,62 @@ struct SpatialSession::Impl
                         {
                             const auto after=spatial::brirSourceReceiptKey(snapshot,cancelled,result.error);
                             if(result.error.isEmpty()&&after==before)
-                            {result.source=design.preparedSource;result.receipt=after;}
-                            else if(result.error.isEmpty())result.error="Source responses changed during preparation; prepare again.";
+                            {
+                                result.source=design.preparedSource;result.receipt=after;
+                                if(!snapshot.measuredYawPoses.empty())result.headTurnSamples=headTurnTakeSamples(snapshot,result.source.get());
+                            }
+                            else if(result.error.isEmpty())result.error=juce::String::fromUTF8("준비하는 중에 응답 파일이 바뀌었습니다. 다시 준비하세요.");
                         }
                     }
                 }
             }
-            catch(const std::exception& e){result.error=e.what();}
-            catch(...){result.error="BRIR source preparation failed.";}
+            catch(const std::exception& e){result.error=juce::String::fromUTF8(e.what());}
+            catch(...){result.error=juce::String::fromUTF8("BRIR 준비 중 오류가 생겼습니다. 응답 파일을 확인하고 다시 준비하세요.");}
             const std::lock_guard<std::mutex> lock(shared->mutex);shared->sourceReady.push_back(std::move(result));
         }),true);
         if(owner.onConfigurationChanged)owner.onConfigurationChanged();
+    }
+    // Bass replacement and MIMO can make the prepared takes longer than their files.
+    static int headTurnTakeSamples(const spatial::SpatialConfiguration& c,const spatial::PreparedBrirSourceCache* source)
+    {
+        size_t samples=0;
+        if(source)for(const auto& response:source->source.responses)for(const auto& ear:response.ears)samples=std::max(samples,ear.size());
+        if(samples>0)return (int)samples;
+        spatial::ImpulseBatchResult files;files.measuredYawPoses=c.measuredYawPoses;
+        spatial::impulse_batch_detail::measureLength(files);
+        return (int)std::min<juce::int64>(files.brirSamples,c.brirPlaybackTaps);
+    }
+    static juce::String sourceGuidance(juce::String reason,const spatial::SpatialConfiguration& c)
+    {
+        const auto& preparation=c.brirPreparation;
+        const bool bassFile=preparation.bassEnabled&&preparation.bassTargetFile.isNotEmpty()&&reason.contains(preparation.bassTargetFile);
+        const auto& decayFile=c.headphoneEtcTargetCsv;
+        if(c.headphoneRoom.decayEnabled&&(reason.startsWith("Decay reference:")||(decayFile.isNotEmpty()&&reason.contains(decayFile))))
+            return juce::String::fromUTF8("감쇠 기준 WAV나 CSV를 확인하거나 다른 기준을 고르고 다시 준비하세요.");
+        const bool mimoFile=c.correctionMode==4&&c.sourceMimoFile.isNotEmpty()&&reason.contains(c.sourceMimoFile);
+        const bool omniFile=c.correctionMode!=0&&std::any_of(c.virtualBrirs.begin(),c.virtualBrirs.end(),[&](const auto& a)
+            {return a.omniFile.isNotEmpty()&&a.omniFile!=a.stereoFile&&reason.contains(a.omniFile);});
+        // The words of a file path are not part of the reason.
+        const auto forget=[&](const juce::String& path){if(path.isNotEmpty())reason=reason.replace(path,{});};
+        forget(preparation.bassTargetFile);forget(decayFile);
+        for(const auto& a:c.virtualBrirs){forget(a.stereoFile);forget(a.omniFile);}
+        // Only a manual trim can be too long. Automatic removal keeps its own guard.
+        if(reason.containsIgnoreCase("manual")&&reason.containsIgnoreCase("trim"))
+            return juce::String::fromUTF8("응답 앞부분 제거량을 줄이고 다시 준비하세요.");
+        if(reason.startsWith("Bass placement")||reason.startsWith("Bass ORIR placement"))
+            return juce::String::fromUTF8("저역 교체에 필요한 직접음을 찾지 못했습니다. ‘저역을 목표 공간 응답으로 교체’를 끄거나 직접음 앞에 여유가 있는 파일을 선택하세요.");
+        if(reason.startsWith("BRIR MIMO:")&&(reason.containsIgnoreCase("onset")||reason.contains("direct-sound")))
+            return juce::String::fromUTF8("직접음을 찾지 못했습니다. ‘양귀 저역 MIMO’를 끄거나 직접음 앞에 여유가 있는 파일을 선택하세요.");
+        if(reason.containsIgnoreCase("alignment")||reason.contains("noise_baseline"))
+            return juce::String::fromUTF8("직접음을 찾지 못했습니다. 대응 피크·귀 쌍 ITD 정렬을 끄거나 직접음 앞에 여유가 있는 파일을 선택하세요.");
+        if(mimoFile||(c.correctionMode!=0&&reason.contains("MIMO")))
+            return juce::String::fromUTF8("가상 소스 MIMO를 다시 만들거나 해제하고 다시 준비하세요.");
+        if(omniFile||(c.correctionMode!=0&&reason.contains("ORIR")))
+            return juce::String::fromUTF8("가상 소스 MIMO에 쓰는 ORIR 파일과 채널을 확인하고 다시 준비하세요.");
+        if(bassFile||(preparation.bassEnabled&&reason.containsIgnoreCase("target")&&!reason.contains("ETC")))
+            return juce::String::fromUTF8("저역 교체 목표 파일과 채널을 확인하고 다시 준비하세요.");
+        for(auto ch:reason)if(ch>=0xac00&&ch<=0xd7a3)return reason;
+        return juce::String::fromUTF8("48 kHz BRIR 파일과 귀 채널을 확인하고 다시 준비하세요.");
     }
     void tickSource()
     {
@@ -551,25 +608,28 @@ struct SpatialSession::Impl
             }
             preparedBrirSource=std::move(result.source);preparedBrirRecipe=result.recipe;
             preparedBrirReceipt=result.receipt;brirSourceFailed=preparedBrirReceipt.isEmpty();
+            headTurnSamples=result.headTurnSamples;
             if(!brirSourceFailed)
             {
                 if(previousRecipe==preparedBrirRecipe){previousRecipe.clear();previousReceipt.clear();}
                 ++preparedBrirRevision;
             }
             else forgetListeningSources();
-            brirSourceDetail=brirSourceFailed?juce::String::fromUTF8("BRIR 준비 실패 · ")+result.error
+            brirSourceDetail=brirSourceFailed?juce::String::fromUTF8("BRIR 준비 실패 · ")+sourceGuidance(result.error,state)
                 :juce::String::fromUTF8("BRIR 준비 완료 · ")+(state.brirPreparation.binauralMimo
-                    ?juce::String::fromUTF8("양귀 저역 MIMO 보정 완료 · 공간 구성에서 적용하세요.")
+                    ?(preparedBrirSource?spatial::binauralPreparationSummary(preparedBrirSource->source)
+                        :juce::String::fromUTF8("보정 결과를 확인할 수 없습니다. BRIR을 다시 준비하세요."))
                     :state.correctionMode==0
                     ?juce::String::fromUTF8("선택한 원본 준비 결과를 사용합니다. 소스 MIMO는 사용하지 않습니다.")
                     :juce::String::fromUTF8("원본 준비 → 소스 MIMO 결과를 공간 재구성에 한 번 사용합니다."));
+            brirSourceDiagnostic=brirSourceFailed?result.error:juce::String{};
             if(owner.onConfigurationChanged)owner.onConfigurationChanged();
             if(!live(safe,this))return;
         }
     }
     static juce::String analysisKey(const spatial::SpatialConfiguration& c)
     {
-        const auto& b=c.brirPreparation;const auto& t=c.filterLatency;const auto& h=c.headphoneRoom;const auto& e=c.headphoneEtc;
+        const auto b=spatial::effectiveBrirPreparation(c);const auto& t=c.filterLatency;const auto& h=c.headphoneRoom;const auto& e=c.headphoneEtc;
         juce::String key=juce::String((int)c.destination)+"|"+juce::String((int)c.listeningLayout)+"|"+juce::String(c.secondaryListeningLayout?(int)*c.secondaryListeningLayout:-1)+"|"+juce::String(c.brirPlaybackTaps);
         for(const auto v:{(double)t.mode,(double)t.targetPrefixPolicy,t.brirPrePeakMs,t.targetPrePeakMs,t.manualBrirTrimMs,t.manualTargetTrimMs,(double)h.mode,(double)h.designPreparation,h.designWindowMs,(double)h.decayEnabled,h.relativeRegularization,h.designDelayMs,(double)h.automaticDelay,(double)h.matchReferenceLevel,(double)h.physicalReferencePlayback,(double)b.bassEnabled,(double)b.alignDirectSound,(double)b.binauralMimo,b.crossoverLowHz,b.crossoverHighHz,(double)b.bassTargetChannel,e.strength,e.protectMs,e.transitionMs,e.maximumCutDb,(double)e.limitAttenuation})key+="|"+juce::String(v,17);
         key+="|"+juce::String(c.correctionMode)+"|"+juce::String(c.correctionUpperHz,17)+"|"+juce::String(c.fdwCycles,17)+"|"+juce::String((int)c.sourceMimoSharedReference)+"|"+c.sourceMimoFile+"|"+c.sourceMimoSha256+"|"+juce::String((int)c.learnedHrtfEnabled);
@@ -586,7 +646,7 @@ struct SpatialSession::Impl
         const auto key=analysisKey(snapshot)+juce::JSON::toString(spatial::serialisePerceptualField(snapshot.field));
         if(!force&&key==analysisRequestKey)return;
         analysisRequestKey=key;++work->analysisGeneration;pendingAnalysis=std::move(snapshot);
-        analysisStatus=analysisCache?"Refreshing preparation analysis; previous snapshot remains visible. Playback is unchanged.":"Preparing response and delay analysis. Playback is unchanged.";
+        analysisStatus=analysisCache?juce::String::fromUTF8("준비 분석을 새로 계산하는 중입니다. 이전 결과를 계속 표시하며 재생은 바꾸지 않습니다."):juce::String::fromUTF8("응답과 지연을 분석하는 중입니다. 재생은 바꾸지 않습니다.");
         if(owner.onAnalysisChanged)owner.onAnalysisChanged();
     }
     void requestFieldImpulsePreview(bool endpoint)
@@ -617,7 +677,7 @@ struct SpatialSession::Impl
                 {
                     const auto impulse=spatial::renderInstalledHeadphoneImpulse(design,ears,fl,cancel,true,true);
                     if(!impulse)result->error=impulse.error.contains("Mono correction")
-                        ?juce::String::fromUTF8("공통 성분 보정은 신호에 따라 달라져 단일 임펄스로 표시할 수 없습니다. 보정을 끄고 적용한 뒤 다시 확인하세요."):impulse.error;
+                        ?juce::String::fromUTF8("공통 성분 보정은 신호에 따라 달라져 단일 임펄스로 표시할 수 없습니다. 보정을 끄고 적용한 뒤 다시 확인하세요."):spatial::spatialErrorText(impulse.error,"현재 필터의 FL 응답을 계산하지 못했습니다.");
                     else
                     {
                 const bool tracked=design.trackedField!=nullptr||design.trackedStereo!=nullptr||design.measuredYaw!=nullptr;
@@ -635,7 +695,7 @@ struct SpatialSession::Impl
                 }
             }
             catch(const std::exception& e){result->error=juce::String::fromUTF8(e.what());}
-            catch(...){result->error="FL impulse preview failed.";}
+            catch(...){result->error=juce::String::fromUTF8("현재 필터의 FL 응답을 계산하지 못했습니다.");}
             const std::lock_guard<std::mutex> lock(shared->mutex);shared->impulseReady.push_back({token,graph,std::move(result)});
         });
     }
@@ -662,11 +722,15 @@ struct SpatialSession::Impl
             if(result.data&&*result.data)
             {
                 analysisCache=std::move(result.data);
-                analysisStatus=analysisCache->hasField?"Common field analysed before output adapters: dotted curves show Direct / Early / Late. Recording-prefix suggestions are available; physical XTC is separate.":analysisCache->hasLatencyComparison
-                    ?"Modelling delay: recommended "+juce::String(analysisCache->recommendedModellingMs,2)+" ms | selected "+juce::String(analysisCache->selectedModellingMs,2)+" ms.\nTotal filter reference: "+juce::String(analysisCache->recommendedTotalReferenceMs,2)+" / "+juce::String(analysisCache->selectedTotalReferenceMs,2)+" ms (recommended / selected)."
-                    :(analysisCache->report.contains("Latency/XTC comparison unavailable")?"Source responses analysed; XTC delay comparison failed. See the report below.":"Source responses analysed. Select an XTC simulation mode for a delay comparison.");
+                analysisStatus=analysisCache->hasField?juce::String::fromUTF8("공통 음장 · 왼쪽 실선, 오른쪽 파선")
+                    :analysisCache->hasLatencyComparison
+                    ?juce::String::fromUTF8("권장 / 선택 모델링 지연 ")+juce::String(analysisCache->recommendedModellingMs,2)+" / "+juce::String(analysisCache->selectedModellingMs,2)
+                        +juce::String::fromUTF8(" ms · 전체 기준 ")+juce::String(analysisCache->recommendedTotalReferenceMs,2)+" / "+juce::String(analysisCache->selectedTotalReferenceMs,2)+" ms"
+                    :analysisCache->report.contains("Latency/XTC comparison unavailable")
+                    ?juce::String::fromUTF8("XTC 지연 비교 실패 · 보고서를 확인하세요."):juce::String::fromUTF8("입력 응답 분석 완료");
+                analysisStatus+=juce::String::fromUTF8("\nBRIR 앞부분 포함 입력 기준 ")+juce::String(analysisCache->sourcePreparationDelayMs,2)+" ms";
             }
-            else analysisStatus=result.data?"Analysis failed; playback unchanged. "+result.data->error:"Analysis failed; playback unchanged.";
+            else analysisStatus=spatial::spatialFailureText("분석하지 못했습니다. 재생은 바꾸지 않았습니다.",result.data?result.data->error:juce::String());
             const auto callback=owner.onAnalysisChanged;if(callback)callback();
             if(!live(safe,this))return;
         }
@@ -690,13 +754,13 @@ struct SpatialSession::Impl
             {
                 juce::String error;
                 if(receipt.isNotEmpty()&&spatial::brirSourceReceiptKey(spatial::brirSourcePreparationRequest(snapshot),cancelled,error)!=receipt)
-                    result->error=juce::String::fromUTF8("준비 후 원본이 바뀌었습니다. BRIR 준비를 다시 실행하세요. ")+error;
+                    result->error=juce::String::fromUTF8("준비 후 원본이 바뀌었습니다. BRIR 준비를 다시 실행하세요. ")+spatial::spatialErrorText(error,"");
                 else if(!cancelled())*result=spatial::analyseSpatialPreparation(snapshot,cancelled);
-                else result->error="Superseded analysis.";
+                else result->error=juce::String::fromUTF8("설정이 다시 바뀌어 이 분석을 중단했습니다.");
                 if(*result&&receipt.isNotEmpty()&&spatial::brirSourceReceiptKey(spatial::brirSourcePreparationRequest(snapshot),cancelled,error)!=receipt)
-                {result->channels.clear();result->error=juce::String::fromUTF8("분석 중 BRIR 원본이 바뀌었습니다. BRIR 준비 후 다시 분석하세요. ")+error;}
+                {result->channels.clear();result->error=juce::String::fromUTF8("분석 중 BRIR 원본이 바뀌었습니다. BRIR 준비 후 다시 분석하세요. ")+spatial::spatialErrorText(error,"");}
             }
-            catch(const std::exception& e){result->error=e.what();}catch(...){result->error="Preparation analysis failed.";}
+            catch(const std::exception& e){result->error=juce::String::fromUTF8(e.what());}catch(...){result->error=juce::String::fromUTF8("분석 중 오류가 생겼습니다.");}
             const std::lock_guard<std::mutex> lock(shared->mutex);shared->analysisReady.push_back({token,std::move(result)});
         });
     }
@@ -708,7 +772,7 @@ struct SpatialSession::Impl
         if(state.rendererMode!=spatial::RendererMode::legacy)routingOnly=false;
         resumeSavedPreparation=false;
         if(!routingOnly)rendererDraftUnapplied=true;
-        auto interruptedProject=std::move(projectPreparation);preparedProjectGraph.reset();
+        auto interruptedProject=std::exchange(projectPreparation,{});preparedProjectGraph.reset();
         ++projectEditRevision;projectEditOrigin=origin;
         const auto same=[](const auto& a,const auto& b)
         {return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](const auto& x,const auto& y)
@@ -736,7 +800,7 @@ struct SpatialSession::Impl
             const auto callback = safe->onConfigurationChanged;
             if (callback) callback();
         }
-        if(interruptedProject)interruptedProject(false,"Project opening cancelled because spatial settings changed.");
+        if(interruptedProject)interruptedProject(false,juce::String::fromUTF8("공간 설정이 바뀌어 프로젝트 열기를 취소했습니다."));
     }
     bool captureEditorDraft(spatial::SpatialConfiguration& destination,juce::String& error)
     {
@@ -746,10 +810,10 @@ struct SpatialSession::Impl
         try
         {
             juce::MemoryBlock bytes;retained->getStateInformation(bytes);
-            if(bytes.getSize()>maximumPluginStateBytes){error="Plugin state exceeds 16 MiB.";return false;}
+            if(bytes.getSize()>maximumPluginStateBytes){error=juce::String::fromUTF8("플러그인 상태가 한도 16 MiB를 넘습니다.");return false;}
             destination.pluginStateBase64=bytes.toBase64Encoding();return true;
         }
-        catch(...){error="The draft plugin failed while saving its state.";return false;}
+        catch(...){error=juce::String::fromUTF8("편집 중인 플러그인의 상태를 저장하지 못했습니다.");return false;}
     }
     static bool capturePluginState (const std::shared_ptr<spatial::SpatialGraph>& graph,
                              spatial::SpatialConfiguration& destination, juce::String& error)
@@ -762,10 +826,10 @@ struct SpatialSession::Impl
             // The standard plugin control API is used on the message thread;
             // never hold the device callback lock while asking a plugin for state.
             host->instance()->getStateInformation (bytes);
-            if (bytes.getSize() > maximumPluginStateBytes) { error = "Plugin state exceeds 16 MiB."; return false; }
+            if (bytes.getSize() > maximumPluginStateBytes) { error = juce::String::fromUTF8("플러그인 상태가 한도 16 MiB를 넘습니다."); return false; }
             destination.pluginStateBase64 = bytes.toBase64Encoding(); return true;
         }
-        catch (...) { error = "The plugin failed while saving its state."; return false; }
+        catch (...) { error = juce::String::fromUTF8("플러그인의 상태를 저장하지 못했습니다."); return false; }
     }
     void persistStartup (bool captureLiveState)
     {
@@ -789,11 +853,11 @@ struct SpatialSession::Impl
     }
     bool routingSnapshot (RoutingState& routing, std::uint64_t& revision)
     {
-        if (! engine.isRoutingRestoreReady()) { reportPreparationFailure ("Wait for routing and output restoration before applying spatial filters."); return false; }
+        if (! engine.isRoutingRestoreReady()) { reportPreparationFailure (juce::String::fromUTF8("출력 배정을 복원하는 중입니다. 복원이 끝난 뒤 다시 적용하세요.")); return false; }
         if (std::abs (engine.getCurrentOutputSampleRate()-48000.0) > .01)
         { reportPreparationFailure (juce::String::fromUTF8("공간 렌더링에 필요한 48 kHz 출력 장치가 실행 중이지 않습니다.")); return false; }
         revision = engine.getRoutingRevision(); routing = engine.getRoutingState();
-        if (revision != engine.getRoutingRevision()) { reportPreparationFailure ("Routing changed while preparing the request. Apply again."); return false; }
+        if (revision != engine.getRoutingRevision()) { reportPreparationFailure (juce::String::fromUTF8("준비를 시작하는 중에 출력 배정이 바뀌었습니다. 다시 적용하세요.")); return false; }
         return true;
     }
     static bool scanPlugin (Result& result, bool preview = false)
@@ -811,29 +875,30 @@ struct SpatialSession::Impl
         juce::VST3PluginFormat format;
         juce::OwnedArray<juce::PluginDescription> types;
         format.findAllTypesForFile (types, config.pluginPath);
-        if (types.isEmpty()) { result.error = "No usable VST3 plugin was found at the selected path."; return false; }
+        if (types.isEmpty()) { result.error = juce::String::fromUTF8("선택한 위치에 사용할 수 있는 VST3 플러그인이 없습니다."); return false; }
         const juce::PluginDescription* selected = nullptr;
         for (const auto* type : types)
             if (type->createIdentifierString() == config.pluginIdentifier) selected = type;
         if (! selected && config.pluginIdentifier.isEmpty() && types.size() == 1) selected = types[0];
         if (! selected)
-        { result.error = "VST3 contains multiple types or the saved type is unavailable; choose a single-type plugin or restore its saved identifier."; return false; }
+        { result.error = juce::String::fromUTF8("VST3 파일에 플러그인이 여러 개 있거나 저장된 플러그인이 없습니다. 플러그인이 하나만 든 파일을 선택하세요."); return false; }
         result.pluginDescription = *selected;
         config.pluginIdentifier = selected->createIdentifierString(); return true;
        #else
-        result.error = "This build does not include VST3 hosting."; return false;
+        result.error = juce::String::fromUTF8("이 버전은 VST3 플러그인을 지원하지 않습니다."); return false;
        #endif
     }
     void start (std::optional<juce::File> archive, bool forceEnableSpatializer=false,
                 std::optional<spatial::SpatialConfiguration> projectOverride={},std::shared_ptr<void> sourceAssets={},
-                std::shared_ptr<const spatial::RmsFirBank> projectPhysicalXtc={})
+                std::shared_ptr<const spatial::RmsFirBank> projectPhysicalXtc={},
+                const spatial::SpatialConfiguration* package=nullptr)
     {
-        if(engine.getMeasurementSession().isMeasurementWorkflowBusy()){reportPreparationFailure("Finish measurement before changing spatial processing.");return;}
+        if(engine.getMeasurementSession().isMeasurementWorkflowBusy()){reportPreparationFailure(juce::String::fromUTF8("측정을 끝낸 뒤 공간 처리를 바꾸세요."));return;}
         RoutingState routing; std::uint64_t revision = 0;
         if (! routingSnapshot (routing, revision)) return;
         const auto originalGeneration = work->generation.load();
         const juce::Component::SafePointer<SpatialSession> lifetime (&owner);
-        auto snapshot = state;
+        auto snapshot = package?*package:(!archive&&projectOverride?*projectOverride:state);
         spatial::clearRetiredNativeInputProcessing(snapshot);
         if(forceEnableSpatializer || (archive&&!projectOverride))snapshot.enabled=true;
         if(!snapshot.enabled)snapshot.upmixInstalled=true;
@@ -843,7 +908,7 @@ struct SpatialSession::Impl
         // EQ-only update can reuse it even when a restored archive omits the
         // offline source cache or the original files are unavailable.
         juce::String roomReuseDetail;
-        const auto independentRoom=!archive&&!projectOverride&&!previewStateUnapplied&&!editor
+        const auto independentRoom=!package&&!archive&&!projectOverride&&!previewStateUnapplied&&!editor
             ?sourceIndependentRoom(snapshot,routing,&roomReuseDetail):std::shared_ptr<spatial::SpatialGraph>{};
         if(independentRoom)
         {
@@ -852,14 +917,14 @@ struct SpatialSession::Impl
         }
         const bool needsPreparedSource=!archive&&spatial::requiresMeasuredBrirPreparation(snapshot)&&!independentRoom;
         const auto sourceToken=work->sourceGeneration.load();
-        const auto selectedSource=needsPreparedSource?sourceFor(snapshot):SourceSelection{};
-        if(needsPreparedSource&&selectedSource.receipt.isEmpty())
+        const auto selectedSource=needsPreparedSource&&!package?sourceFor(snapshot):SourceSelection{};
+        if(!package&&needsPreparedSource&&selectedSource.receipt.isEmpty())
         {
             if(startupPending&&acceptedStartupSource&&!brirSourceFailed)
             {if(!brirSourcePreparing)prepareSource();return;}
             startupPending=autoApplyPending=autoRoutingApplyPending=false;
             reportPreparationFailure(juce::String::fromUTF8("현재 원본·설정의 BRIR 준비가 필요합니다. BRIR 준비에서 원본 사용 또는 처리 설정을 확인하고 준비하세요.")
-                +(roomReuseDetail.isNotEmpty()?"\nAccepted room reuse: "+roomReuseDetail:juce::String{}));
+                +(roomReuseDetail.isNotEmpty()?juce::String::fromUTF8("\n현재 필터를 다시 쓰지 못한 이유 (원문): ")+roomReuseDetail:juce::String{}));
             return;
         }
         if (! archive)
@@ -888,7 +953,7 @@ struct SpatialSession::Impl
             spatial::SpatialConfiguration validated; juce::String error;
             if (! spatial::deserialise (spatial::serialise (snapshot), validated, error)) { reportPreparationFailure (error); return; }
         }
-        if(!archive && !projectOverride && !previewStateUnapplied && !editor)
+        if(!package && !archive && !projectOverride && !previewStateUnapplied && !editor)
         {
             const auto installed=engine.getSpatialGraph();
             if(installed)
@@ -912,7 +977,7 @@ struct SpatialSession::Impl
                         rendererDraftUnapplied=false;
                         startupPending=false;busy=false;autoApplyPending=false;autoRoutingApplyPending=false;
                         outputRoutingPreparing=false;
-                        defer();report("Reused installed filters and running history; bypass transition starts immediately (50 ms fade). Upmix bypass retains input-stage latency.");
+                        defer();report(juce::String::fromUTF8("설치된 필터를 그대로 사용해 50 ms에 걸쳐 전환합니다. 업믹스를 우회해도 입력 단계의 지연은 유지합니다."));
                         if(live(lifetime,this)&&current(token)){const auto callback=owner.onConfigurationChanged;if(callback)callback();}
                         return;
                     }
@@ -935,12 +1000,13 @@ struct SpatialSession::Impl
         startupPending = false; busy = true;
         preparationStartedMs=juce::Time::getMillisecondCounterHiRes();work->preparationPhase=1;
         const auto token = work->generation.fetch_add (1)+1;
-        measuredGraphGeneration=measuredPlayback?token:0;
+        packageGeneration=package?token:0;
+        measuredGraphGeneration=measuredPlayback||package?token:0;
         outputRoutingPreparing=false; // A newer complete graph supersedes a route-only candidate.
-        report (archive ? "Loading exact spatial filters..." : "Generating spatial filters; existing playback remains active...");
+        report (juce::String::fromUTF8(archive ? "저장된 공간 필터를 불러오는 중입니다." : "공간 필터를 만드는 중입니다. 기존 재생을 유지합니다."));
         if (! live (lifetime, this) || ! current (token)) return;
         const auto shared = work;
-        const auto cachedRoom = archive ? std::shared_ptr<spatial::SpatialGraph>{} : engine.getSpatialGraph();
+        const auto cachedRoom = (archive||package) ? std::shared_ptr<spatial::SpatialGraph>{} : engine.getSpatialGraph();
         const auto cachedPlayback=engine.getAcceptedSpatialState();
         const bool continuousEqActive=cachedRoom&&cachedPlayback.graph==cachedRoom&&cachedPlayback.spatialEnabled;
         // A Project owns its future C. A missing saved bank must not borrow
@@ -948,27 +1014,35 @@ struct SpatialSession::Impl
         const auto physicalXtc=projectOverride?std::move(projectPhysicalXtc):engine.getRendererXtcCoefficients();
         const auto& sourceCache=selectedSource.cache;
         const auto& sourceReceipt=selectedSource.receipt;
-        const bool allowCache=!archive&&!projectOverride&&!independentRoom&&!editor&&!previewStateUnapplied
+        const bool allowCache=!package&&!archive&&!projectOverride&&!independentRoom&&!editor&&!previewStateUnapplied
             &&!projectLoading&&!projectPreparation&&engine.getSpatialFault()==0&&(!cachedRoom||!cachedRoom->hasFault());
         const auto epoch=listeningEpoch;
-        pool.addJob (new SessionJob ([shared, cachedRoom, independentRoom, sourceCache, sourceReceipt, allowCache, epoch, continuousEqActive, physicalXtc, snapshot = std::move (snapshot), routing = std::move (routing), revision, token, archive,projectOverride,sourceAssets=std::move(sourceAssets)]
+        pool.addJob (new SessionJob ([shared, packageCandidate=package!=nullptr, cachedRoom, independentRoom, sourceCache, sourceReceipt, allowCache, epoch, continuousEqActive, physicalXtc, snapshot = std::move (snapshot), routing = std::move (routing), revision, token, archive,projectOverride,sourceAssets=std::move(sourceAssets)]
         {
             if (stale (shared, token)) return;
             auto result = std::make_shared<Result>(); result->generation = token; result->routingRevision = revision; result->fromArchive = archive.has_value();
             result->sourceAssets=sourceAssets;
+            result->packageCandidate=packageCandidate;
             result->enableSpatializer=snapshot.enabled;
             const auto designStartMs = juce::Time::getMillisecondCounterHiRes();
             try
             {
                 if(independentRoom&&(cachedRoom!=independentRoom||cachedRoom->hasFault()
                     ||cachedRoom->design().physicalXtc!=physicalXtc||!spatial::canReuseSpatialRoom(cachedRoom->design(),snapshot,routing)))
-                {result->error="Accepted room changed before the EQ update. Prepare the current BRIR source before rebuilding.";shared->post(result);return;}
-                if(sourceReceipt.isNotEmpty())
+                {result->error=juce::String::fromUTF8("EQ를 바꾸기 전에 공간 필터가 바뀌었습니다. 현재 설정으로 BRIR을 먼저 준비하세요.");shared->post(result);return;}
+                if(packageCandidate)
+                {
+                    result->packageReceipt=spatial::brirSourceReceiptKey(spatial::brirSourcePreparationRequest(snapshot),
+                        [shared,token]{return stale(shared,token);},result->error);
+                    if(result->packageReceipt.isEmpty()||result->error.isNotEmpty())
+                    {shared->post(result);return;}
+                }
+                else if(sourceReceipt.isNotEmpty())
                 {
                     juce::String error;
                     const auto key=spatial::brirSourceReceiptKey(spatial::brirSourcePreparationRequest(snapshot),[shared,token]{return stale(shared,token);},error);
                     if(error.isNotEmpty()||key.isEmpty()||key!=sourceReceipt)
-                    {result->sourceValidationFailed=true;result->error=juce::String::fromUTF8("BRIR 원본이 준비 후 바뀌었거나 확인에 실패했습니다. BRIR 준비를 다시 실행하세요. ")+error;shared->post(result);return;}
+                    {result->sourceValidationFailed=true;result->error=juce::String::fromUTF8("BRIR 원본이 준비 후 바뀌었거나 확인에 실패했습니다. BRIR 준비를 다시 실행하세요. ")+spatial::spatialErrorText(error,"");shared->post(result);return;}
                 }
                 spatial::ListeningDesignCache::Key key;
                 bool freshDesign=false;
@@ -977,9 +1051,9 @@ struct SpatialSession::Impl
                     if (! spatial::loadSpatialGraph (*archive, result->design, result->error)) { shared->post (result); return; }
                     const auto& archived=result->design.configuration;
                     if(!result->design.sceneGraph||archived.rendererMode==spatial::RendererMode::legacy||!archived.roleManagedOutputs||!archived.fixedRmsGain)
-                    {result->error="This Project uses a retired processing policy. Create a current Renderer project and import its measurement files.";shared->post(result);return;}
+                    {result->error=juce::String::fromUTF8("더는 지원하지 않는 처리 방식의 프로젝트입니다. 새 프로젝트를 만들고 측정 파일을 가져오세요.");shared->post(result);return;}
                     if(archived.headphoneRoom.mode==2)
-                    { result->error="Obsolete multichannel room simulation. Rebuild using the current Renderer."; shared->post(result); return; }
+                    { result->error=juce::String::fromUTF8("더는 지원하지 않는 다채널 가상 룸입니다. 현재 방식으로 필터를 다시 만드세요."); shared->post(result); return; }
                     if(projectOverride)
                     {
                         auto restored=archiveRestoreRecipe(result->design,*projectOverride);
@@ -987,7 +1061,7 @@ struct SpatialSession::Impl
                            ||(result->design.monoProfile&&!monoBudgetMatchesProjection(
                                archived.headphoneRoom.generator.monoLatencyBudgetMs,
                                restored.headphoneRoom.generator.monoLatencyBudgetMs)))
-                        {result->error="Exact field archive and Project recipe differ. Regenerate the field before saving.";shared->post(result);return;}
+                        {result->error=juce::String::fromUTF8("저장된 음장 필터와 프로젝트 설정이 서로 다릅니다. 필터를 다시 만든 뒤 저장하세요.");shared->post(result);return;}
                         // V11 has already validated the exact primitive against its
                         // prepared identity. Project JSON retains its portable
                         // projection, which may cross an integer-sample boundary.
@@ -1012,14 +1086,14 @@ struct SpatialSession::Impl
                         }
                         result->design = spatial::designSpatialGraph(raw, routing, [shared, token] { return stale(shared, token); });
                         result->fromArchive = false;
-                        if (! result->design) result->design.error = "Legacy preset requires its original BRIR files for raw playback: " + result->design.error;
+                        if (! result->design) result->design.error = spatial::spatialFailureText("이전 프리셋을 재생하려면 원본 BRIR 파일이 필요합니다.",result->design.error);
                     }
                     // Old raw archives store two hardware-bound ear paths.
                     // Preserve their exact FIR/gain/EQ and move only the binding
                     // into the explicit final matrix; original WAVs are not read.
                     auto& d=result->design;
                     if(d&&!d.configuration.explicitOutputRouting&&!spatial::migrateRawOutputRouting(d))
-                    {result->error="This legacy preset has a non-stereo output graph. Apply its BRIR settings to use explicit output routing.";shared->post(result);return;}
+                    {result->error=juce::String::fromUTF8("스테레오 출력이 아닌 이전 프리셋입니다. BRIR 설정을 적용해 출력 배정을 사용하세요.");shared->post(result);return;}
                 }
                 else if (cachedRoom && (sourceReceipt.isEmpty()||(sourceCache&&cachedRoom->design().preparedSource==sourceCache))
                     &&cachedRoom->design().physicalXtc==physicalXtc && spatial::canReuseSpatialRoom (cachedRoom->design(), snapshot, routing))
@@ -1048,12 +1122,12 @@ struct SpatialSession::Impl
                 if (stale (shared, token)) return;
                 if(sourceCache&&result->design&&result->design.preparedSource!=sourceCache)
                 {result->sourceValidationFailed=true;result->error=juce::String::fromUTF8("공간 구성과 BRIR 준비의 원본 선택이 다릅니다. BRIR 준비를 다시 확인하세요.");shared->post(result);return;}
-                if(sourceReceipt.isNotEmpty()&&result->design)
+                if((packageCandidate||sourceReceipt.isNotEmpty())&&result->design)
                 {
                     juce::String error;
                     const auto after=spatial::brirSourceReceiptKey(spatial::brirSourcePreparationRequest(snapshot),[shared,token]{return stale(shared,token);},error);
-                    if(error.isNotEmpty()||after!=sourceReceipt)
-                    {result->sourceValidationFailed=true;result->error=juce::String::fromUTF8("공간 구성 중 BRIR 원본이 바뀌었습니다. BRIR 준비를 다시 실행하세요. ")+error;shared->post(result);return;}
+                    if(error.isNotEmpty()||after!=(packageCandidate?result->packageReceipt:sourceReceipt))
+                    {result->sourceValidationFailed=true;result->error=juce::String::fromUTF8("공간 구성 중 BRIR 원본이 바뀌었습니다. BRIR 준비를 다시 실행하세요. ")+spatial::spatialErrorText(error,"");shared->post(result);return;}
                 }
                 if (! result->design) { result->error = result->design.error; shared->post (result); return; }
                 shared->preparationPhase=2;
@@ -1074,8 +1148,8 @@ struct SpatialSession::Impl
                 if(!key.settings.isEmpty()&&!result->eqSourceGraph&&!spatial::usesUpmixPlugin(result->design.configuration))
                     prepareRuntime(shared,result,{});
             }
-            catch (const std::exception& e) { result->error = "Spatial generation failed: " + juce::String (e.what()); }
-            catch (...) { result->error = "Spatial generation or plugin scanning failed."; }
+            catch (const std::exception& e) { result->error = juce::String::fromUTF8 (e.what()); }
+            catch (...) { result->error = juce::String::fromUTF8("공간 필터를 만들거나 플러그인을 검사하는 중 오류가 생겼습니다."); }
             shared->post (result);
         }), true);
     }
@@ -1100,7 +1174,7 @@ struct SpatialSession::Impl
             }
             result->graphPrepareTimeMs=juce::Time::getMillisecondCounterHiRes()-prepareStartMs;
         }
-        catch (...) { result->phase=Phase::failed;result->error="Preparing spatial playback failed."; }
+        catch (...) { result->phase=Phase::failed;result->error=juce::String::fromUTF8("공간 재생을 준비하는 중 오류가 생겼습니다."); }
     }
     void prepareGraph (std::shared_ptr<Result> result, std::unique_ptr<spatial::MimoPluginHost> plugin)
     {
@@ -1119,7 +1193,7 @@ struct SpatialSession::Impl
     }
     void scanPreview()
     {
-        if(state.pluginPath.isEmpty()){report("Choose a VST3 plugin first.");return;}
+        if(state.pluginPath.isEmpty()){report(juce::String::fromUTF8("VST3 플러그인을 먼저 선택하세요."));return;}
         const SafeOwner safe(&owner);const auto originalGeneration=work->generation.load();auto snapshot=state;
         const auto installed=engine.getSpatialGraph();
         if(!previewStateUnapplied && installed && installed->design().configuration.pluginPath==snapshot.pluginPath
@@ -1139,7 +1213,7 @@ struct SpatialSession::Impl
             if(stale(shared,token))return;
             auto result=std::make_shared<Result>();result->generation=token;result->design.configuration=snapshot;
             try{if(scanPlugin(*result,true))result->phase=Phase::previewScanned;}
-            catch(...){result->error="VST3 editor scan failed.";}
+            catch(...){result->error=juce::String::fromUTF8("VST3 플러그인을 검사하는 중 오류가 생겼습니다.");}
             shared->post(result);
         }),true);
     }
@@ -1152,12 +1226,12 @@ struct SpatialSession::Impl
             [safe,formats,result](std::unique_ptr<juce::AudioPluginInstance> instance,const juce::String& loadError)
         {
             auto* self=live(safe);if(!self||!self->current(result->generation))return;
-            if(!instance){self->report("VST3 editor load failed: "+loadError);return;}
+            if(!instance){self->report(spatial::spatialFailureText("VST3 플러그인을 불러오지 못했습니다.",loadError));return;}
             auto config=result->design.configuration;
             juce::MemoryBlock bytes;
             if(config.pluginStateBase64.length()>(int)(maximumPluginStateBytes*2)
                 ||(config.pluginStateBase64.isNotEmpty()&&!bytes.fromBase64Encoding(config.pluginStateBase64))||bytes.getSize()>maximumPluginStateBytes)
-            {self->report("Invalid saved VST3 editor state.");return;}
+            {self->report(juce::String::fromUTF8("저장된 VST3 상태가 올바르지 않습니다."));return;}
             const int nativeInputs=instance->getTotalNumInputChannels(),nativeOutputs=instance->getTotalNumOutputChannels();
             auto host=std::make_shared<spatial::MimoPluginHost>();
             std::shared_ptr<juce::AudioPluginInstance> retained;
@@ -1169,20 +1243,20 @@ struct SpatialSession::Impl
                 if(!live(safe,self)||!self->current(result->generation))return;
                 if(!prepared)
                 {
-                    self->report("VST3 editor bus setup failed: "+error+" Native counts are "+juce::String(nativeInputs)+" in / "+juce::String(nativeOutputs)+" out. Adjust Requested buses and reopen.");return;
+                    self->report(juce::String::fromUTF8("플러그인이 선택한 입출력 채널 수를 사용할 수 없습니다. 플러그인의 기본 채널 수는 입력 ")+juce::String(nativeInputs)+juce::String::fromUTF8(", 출력 ")+juce::String(nativeOutputs)+juce::String::fromUTF8("입니다. 채널 수를 바꾸고 다시 여세요.")+"\n"+spatial::spatialErrorText(error,"플러그인이 채널 설정을 받아들이지 않았습니다."));return;
                 }
                 // Aliasing ownership keeps prepared host storage alive until after the editor is destroyed.
                 retained=std::shared_ptr<juce::AudioPluginInstance>(host,host->instance());
                 view.reset(retained->createEditorIfNeeded());
                 if(!view)view=std::make_unique<juce::GenericAudioProcessorEditor>(*retained);
             }
-            catch(...){if(live(safe,self))self->report("The VST3 editor failed to open.");return;}
+            catch(...){if(live(safe,self))self->report(juce::String::fromUTF8("VST3 플러그인 창을 열지 못했습니다."));return;}
             if(!live(safe,self)||!self->current(result->generation))return;
             self->editor.reset();
             if(!live(safe,self)||!self->current(result->generation))return;
             auto window=std::make_unique<SpatialPluginWindow>(nullptr,view.release());
             window->setDraftPlugin (retained);window->draftConfiguration=config;
-            window->setName("Upmix plugin settings - close to install changes");
+            window->setName(juce::String::fromUTF8("업믹스 플러그인 설정 · 닫으면 변경을 적용합니다"));
             if(!live(safe,self)||!self->current(result->generation))return;
             self->state.pluginPath=config.pluginPath;self->state.pluginIdentifier=config.pluginIdentifier;
             self->editor=std::move(window);self->previewStateUnapplied=true;self->defer();
@@ -1192,11 +1266,11 @@ struct SpatialSession::Impl
             const juce::Component::SafePointer<SpatialPluginWindow> shown(self->editor.get());
             shown->setVisible(true);if(!live(safe,self)||shown==nullptr)return;shown->toFront(true);
             if(!live(safe,self))return;
-            self->report("VST3 draft editor open (prepared "+juce::String(retained->getTotalNumInputChannels())+" inputs / "
-                +juce::String(retained->getTotalNumOutputChannels())+" outputs). Closing captures its settings and prepares the routed graph automatically.");
+            self->report(juce::String::fromUTF8("VST3 설정 창을 열었습니다 (입력 ")+juce::String(retained->getTotalNumInputChannels())+juce::String::fromUTF8(" / 출력 ")
+                +juce::String(retained->getTotalNumOutputChannels())+juce::String::fromUTF8("). 창을 닫으면 설정을 저장하고 필터를 자동으로 준비합니다."));
         });
        #else
-        report("This build does not include VST3 hosting.");
+        report(juce::String::fromUTF8("이 버전은 VST3 플러그인을 지원하지 않습니다."));
        #endif
     }
     void instantiate (std::shared_ptr<Result> result)
@@ -1213,13 +1287,13 @@ struct SpatialSession::Impl
             [safe, formats, result] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& creationError)
             {
                 if (! live (safe) || ! safe->impl->current (result->generation)) return;
-                if (! instance) { safe->impl->busy = false; safe->impl->reportPreparationFailure ("VST3 load failed: " + creationError); return; }
+                if (! instance) { safe->impl->busy = false; safe->impl->reportPreparationFailure (spatial::spatialFailureText("VST3 플러그인을 불러오지 못했습니다.",creationError)); return; }
                 const auto& config = result->design.configuration;
                 juce::MemoryBlock bytes;
                 if (config.pluginStateBase64.length() > (int) (maximumPluginStateBytes*2)
                     || (config.pluginStateBase64.isNotEmpty() && ! bytes.fromBase64Encoding (config.pluginStateBase64))
                     || bytes.getSize() > maximumPluginStateBytes)
-                { safe->impl->busy = false; safe->impl->reportPreparationFailure ("Saved VST3 state is invalid or exceeds 16 MiB."); return; }
+                { safe->impl->busy = false; safe->impl->reportPreparationFailure (juce::String::fromUTF8("저장된 VST3 상태가 올바르지 않거나 한도 16 MiB를 넘습니다.")); return; }
                 auto host = std::make_unique<spatial::MimoPluginHost>();
                 juce::String error;
                 bool prepared = false;
@@ -1229,22 +1303,27 @@ struct SpatialSession::Impl
                     prepared = host->prepare (std::move (instance), config.pluginInputChannels, config.pluginOutputChannels,
                                                preparationBlockSize, bytes, error);
                 }
-                catch (...) { error = "VST3 failed while restoring state or configuring its buses."; }
+                catch (...) { error = juce::String::fromUTF8("플러그인 상태나 채널 수를 설정하는 중 오류가 생겼습니다."); }
                 result->pluginPrepareTimeMs = juce::Time::getMillisecondCounterHiRes() - pluginStartMs;
                 // A plugin may run a nested message loop during its own setup.
                 if (! live (safe) || ! safe->impl->current (result->generation)) return;
-                if (! prepared) { safe->impl->busy = false; safe->impl->reportPreparationFailure ("VST3 preparation failed: " + error); return; }
+                if (! prepared) { safe->impl->busy = false; safe->impl->reportPreparationFailure (spatial::spatialFailureText("VST3 플러그인을 준비하지 못했습니다.",error)); return; }
                 safe->impl->prepareGraph (result, std::move (host));
             });
        #else
-        busy = false; reportPreparationFailure ("This build does not include VST3 hosting.");
+        busy = false; reportPreparationFailure (juce::String::fromUTF8("이 버전은 VST3 플러그인을 지원하지 않습니다."));
        #endif
     }
     void install (const std::shared_ptr<Result>& result)
     {
         if (! current (result->generation)) return;
         if(result->graph->design().physicalXtc&&result->graph->design().physicalXtc!=engine.getRendererXtcCoefficients())
-        {busy=false;changed();return;}
+        {
+            busy=false;
+            if(result->packageCandidate)reportPreparationFailure(juce::String::fromUTF8("스피커 XTC가 변경되었습니다. 프리셋을 다시 선택해 적용하세요."));
+            else changed();
+            return;
+        }
         const SafeOwner safe (&owner);
         const auto& next = result->graph->design().configuration;
         const bool keepDraftEditor = editor && editor->draftPlugin
@@ -1259,7 +1338,7 @@ struct SpatialSession::Impl
         if (std::abs (engine.getCurrentOutputSampleRate()-48000.0) > .01
             || engine.getRoutingRevision() != result->routingRevision
             || ! result->graph->matchesOutputs (engine.getRoutingState().outputChannels))
-        { busy = false; reportPreparationFailure ("Hardware outputs differ from this spatial result. The previous graph is retained; regenerate for the current outputs."); return; }
+        { busy = false; reportPreparationFailure (juce::String::fromUTF8("준비하는 중에 오디오 장치나 출력 배정이 바뀌었습니다. 이전 필터를 유지합니다. 현재 출력으로 다시 적용하세요.")); return; }
         juce::String error;
         const auto shared = work;
         const auto token = result->generation;
@@ -1269,12 +1348,12 @@ struct SpatialSession::Impl
         if (! installed)
         {
             busy = false;
-            if (error.containsIgnoreCase ("transition is still completing"))
+            if (!result->packageCandidate && error.containsIgnoreCase ("transition is still completing"))
             {
                 autoApplyPending = true;
                 autoApplyAfterMs = juce::Time::getMillisecondCounterHiRes() + 150.0;
             }
-            reportPreparationFailure ("Spatial installation failed; prior filters retained: " + error);
+            reportPreparationFailure (spatial::spatialFailureText("공간 필터를 설치하지 못했습니다. 이전 필터를 유지합니다.",error));
             return;
         }
         // Accepted submission can queue a mode publication. Do not commit the
@@ -1282,7 +1361,7 @@ struct SpatialSession::Impl
         if(engine.getAcceptedSpatialState().graph!=result->graph)
         {
             pendingInstallation=result;work->preparationPhase=4;
-            report("Filters prepared; waiting for playback installation and warmup...");
+            report(juce::String::fromUTF8("필터를 준비했습니다. 재생에 적용하기를 기다리는 중입니다."));
             return;
         }
         finishInstallation(result);
@@ -1293,6 +1372,13 @@ struct SpatialSession::Impl
         routingPublicationGraph=result->graph;graphOwnsRoutingPublication=true;
         outputRoutingRestored=true;
     }
+    static juce::String playedLength(const spatial::SpatialGraphDesign& design)
+    {
+        if(design.measuredYaw)
+            for(const auto& line:juce::StringArray::fromLines(design.report))
+                if(line.startsWith(juce::String::fromUTF8("재생 길이 ")))return juce::String::fromUTF8(" · ")+line.upToFirstOccurrenceOf(juce::String::fromUTF8(" · "),false,false);
+        return {};
+    }
     void finishInstallation(const std::shared_ptr<Result>& result)
     {
         if(!current(result->generation))return;
@@ -1301,6 +1387,18 @@ struct SpatialSession::Impl
         recordAcceptedRouting(result);
         const auto authoring=state.sourceMimoRecipe;
         state = result->graph->design().configuration;
+        if(result->packageCandidate)
+        {
+            ++work->sourceGeneration;++work->analysisGeneration;
+            pendingAnalysis.reset();analysisCache.reset();analysisRequestKey.clear();
+            forgetListeningSources();
+            preparedBrirSource=result->graph->design().preparedSource;
+            preparedBrirRecipe=spatial::brirSourceRecipe(state);
+            preparedBrirReceipt=result->packageReceipt;
+            brirSourcePreparing=brirSourceFailed=false;
+            brirSourceDetail=juce::String::fromUTF8("렌더러 프리셋의 응답을 확인하고 적용했습니다.");
+            ++preparedBrirRevision;++projectEditRevision;projectEditOrigin="Renderer package";
+        }
         state.sourceMimoRecipe=authoring; // newer authoring edits survive an older audible job
         state.upmixInstalled=true;
         state.enabled=result->enableSpatializer;
@@ -1313,14 +1411,16 @@ struct SpatialSession::Impl
         const auto callback = owner.onConfigurationChanged;
         if (callback) callback();
         if (! live (safe, this) || ! current (result->generation)) return;
-        report ("Installed: Upmix " + juce::String(spatial::isUpmixBypassed(state) ? "BYPASSED" : spatial::usesUpmixPlugin(state) ? "VST3 + two matrices" : "routing matrix")
-                + " | Renderer " + (state.enabled ? "ACTIVE" : "BYPASSED")
-                + " | latency " + juce::String (1000.0*result->graph->latencySamples()/48000.0, 2) + " ms\n"
+        report (juce::String::fromUTF8("공간 필터를 설치했습니다. 업믹스: ")
+                + juce::String::fromUTF8(spatial::isUpmixBypassed(state) ? "우회" : spatial::usesUpmixPlugin(state) ? "VST3와 입출력 연결" : "입력 연결만 사용")
+                + juce::String::fromUTF8(state.enabled ? " · 공간 처리: 사용" : " · 공간 처리: 우회")
+                + juce::String::fromUTF8(" · 지연 ") + juce::String (1000.0*result->graph->displayedLatencySamples()/48000.0, 2) + " ms"
+                + playedLength(result->graph->design()) + "\n"
                 + (result->reusedListeningDesign?juce::String::fromUTF8("청취 필터 설계 재사용 · "):juce::String())
-                + "Preparation: design " + juce::String (result->designTimeMs, 1)
+                + juce::String::fromUTF8("준비 시간: 설계 ") + juce::String (result->designTimeMs, 1)
                 + " ms, VST3 " + juce::String (result->pluginPrepareTimeMs, 1)
-                + " ms, graph " + juce::String (result->graphPrepareTimeMs, 1) + " ms\n"
-                + (result->fromArchive ? "Exact FIR restored. Measurement paths are needed only for future regeneration.\n" : juce::String())
+                + juce::String::fromUTF8(" ms, 필터 ") + juce::String (result->graphPrepareTimeMs, 1) + " ms\n"
+                + (result->fromArchive ? juce::String::fromUTF8("저장된 필터를 그대로 복원했습니다. 측정 파일은 필터를 다시 만들 때만 필요합니다.\n") : juce::String())
                 + result->graph->design().report);
     }
     void tick()
@@ -1369,7 +1469,7 @@ struct SpatialSession::Impl
                 ||candidate->graph->hasFault()||engine.getSpatialFault()!=0))
             {
                 pendingInstallation.reset();busy=false;
-                reportPreparationFailure("Spatial installation failed: prepared filters were not accepted by playback. Prior filters retained; retry preparation for the current outputs.");
+                reportPreparationFailure(juce::String::fromUTF8("준비한 공간 필터를 재생에 적용하지 못했습니다. 이전 필터를 유지합니다. 현재 출력으로 다시 적용하세요."));
                 if(!live(safe,this))return;
             }
         }
@@ -1396,19 +1496,23 @@ struct SpatialSession::Impl
                 if(projectPreparation)
                 {
                     busy=false;preparedProjectGraph=result->graph;
-                    auto completed=std::move(projectPreparation);completed(true,{});
+                    auto completed=std::exchange(projectPreparation,{});completed(true,{});
                 }
                 else install (result);
             }
             else if (result->phase == Phase::outputPrepared) installOutputMatrices (result);
             else if (result->phase == Phase::saved) report (result->message);
-            else if (result->phase == Phase::analysed){busy=false;report(result->design.report);}
+            else if (result->phase == Phase::analysed){busy=false;report(spatial::spatialReportText(result->design.report));}
             else { busy = false; outputRoutingPreparing=false;
-                if(result->sourceValidationFailed){forgetListeningSources();preparedBrirSource.reset();preparedBrirReceipt.clear();brirSourceFailed=true;brirSourceDetail=result->error;}
-                const auto error=result->error.isNotEmpty()?result->error:"Spatial generation cancelled; prior filters retained.";
-                if(!projectPreparation&&error.containsIgnoreCase("transition is still completing"))
+                if(!result->packageCandidate&&result->sourceValidationFailed){forgetListeningSources();preparedBrirSource.reset();preparedBrirReceipt.clear();brirSourceFailed=true;brirSourceDetail=result->error;brirSourceDiagnostic.clear();}
+                const auto error=result->error.isNotEmpty()?result->error:juce::String::fromUTF8("공간 필터 만들기를 취소했습니다. 이전 필터를 유지합니다.");
+                if(!result->packageCandidate&&!projectPreparation&&error.containsIgnoreCase("transition is still completing"))
                 {autoApplyPending=true;autoApplyAfterMs=juce::Time::getMillisecondCounterHiRes()+150.0;}
-                reportPreparationFailure(error);if(projectPreparation){auto completed=std::move(projectPreparation);completed(false,error);}
+                if(result->packageCandidate)
+                {
+                    reportPreparationFailure(juce::String::fromUTF8("프리셋 준비 실패 · 응답 파일과 출력 배정을 확인하고 프리셋을 다시 선택하세요. 기존 재생을 유지합니다.")+"\n"+spatial::spatialErrorText(error));
+                }
+                else reportPreparationFailure(spatial::spatialErrorText(error));
             }
             if (! live (safe, this)) return;
         }
@@ -1500,7 +1604,7 @@ struct SpatialSession::Impl
             if(accepted.matrices)appliedOutputRouting=accepted.matrices->configuration();
             else appliedOutputRouting=startupOutputRouting;
             defer();
-            reportPreparationFailure("The new output matrix failed during playback; the previous route was restored.");
+            reportPreparationFailure(juce::String::fromUTF8("새 출력 필터가 재생 중에 멈춰 이전 출력 연결로 되돌렸습니다."));
             if(!live(safe,this))return;
         }
         lastOutputMatrixFault=matrixFault;
@@ -1619,6 +1723,12 @@ SpatialSession::BrirSourcePreparationStatus SpatialSession::getBrirSourcePrepara
     result.ready=impl->sourceCurrent(impl->state);result.preparing=impl->brirSourcePreparing;result.failed=impl->brirSourceFailed;
     result.detail=result.preparing||result.ready||result.failed?impl->brirSourceDetail
         :juce::String::fromUTF8("현재 원본·설정의 BRIR 준비가 필요합니다. 처리 없이 원본을 사용할 때도 준비를 확인하세요.");
+    if(result.ready&&impl->headTurnSamples>0&&spatial::usesMeasuredYaw(impl->state))
+        // Early reflections, late reverb and XTC play longer; the installed status measures the playback.
+        result.detail+=juce::String::fromUTF8(" · ")+spatial::headTurnLength(impl->state,impl->headTurnSamples).text()
+            .replace(juce::String::fromUTF8("재생 길이 "),juce::String::fromUTF8("응답 길이 "));
+    if(result.failed&&impl->brirSourceDiagnostic.isNotEmpty()&&impl->brirSourceDiagnostic!=result.detail)
+        result.detail+="\n"+spatial::spatialErrorText(impl->brirSourceDiagnostic,"BRIR 준비 계산이 중단되었습니다.");
     return result;
 }
 void SpatialSession::prepareBrirSource(bool useUnchangedOriginal)
@@ -1646,7 +1756,7 @@ void SpatialSession::editedBrirSource()
     impl->unpreparedSourceDraft=true;
     impl->forgetListeningSources();
     ++impl->work->sourceGeneration;impl->brirSourcePreparing=false;impl->brirSourceFailed=false;
-    impl->preparedBrirSource.reset();impl->preparedBrirRecipe.clear();impl->preparedBrirReceipt.clear();
+    impl->preparedBrirSource.reset();impl->preparedBrirRecipe.clear();impl->preparedBrirReceipt.clear();impl->headTurnSamples=0;
     impl->analysisCache.reset();impl->analysisRequestKey.clear();++impl->work->analysisGeneration;impl->pendingAnalysis.reset();
     editedDraft();
     if(!Impl::live(safe))return;
@@ -1709,6 +1819,14 @@ void SpatialSession::edited(const char* origin) { if (impl) impl->changed(false,
 void SpatialSession::editRendererControls(const spatial::SpatialConfiguration& next)
 {
     if(!impl||impl->projectLoading)return;
+    if(spatial::RendererPackageRequest::covers(next))
+    {
+        if(impl->busy||impl->brirSourcePreparing||impl->pendingInstallation||impl->editor)
+        {impl->reportPreparationFailure(juce::String::fromUTF8("진행 중인 준비나 편집이 끝난 뒤 프리셋을 다시 선택해 적용하세요."));return;}
+        impl->autoApplyPending=impl->autoRoutingApplyPending=false;
+        impl->start({},false,{},{},{},&next);
+        return;
+    }
     const auto accepted=impl->engine.getAcceptedSpatialState();
     // Quiet widget restoration may deliver a deferred control notification.
     // It is not a new edit when these exact settings are already installed.
@@ -1735,7 +1853,7 @@ void SpatialSession::editedDraft()
     ++impl->projectEditRevision;++impl->work->generation;
     impl->rendererDraftUnapplied=true;
     impl->busy=false;impl->startupPending=false;impl->autoApplyPending=false;impl->autoRoutingApplyPending=false;
-    impl->defer();impl->report("Response draft changed. Generate & apply before saving exact playback.");
+    impl->defer();impl->report(juce::String::fromUTF8("응답 초안이 바뀌었습니다. 지금 재생과 똑같이 저장하려면 먼저 생성해 적용하세요."));
 }
 void SpatialSession::editedOutputRouting() { if (impl) impl->changed (true); }
 void SpatialSession::apply() { if (impl) impl->start ({}); }
@@ -1803,7 +1921,7 @@ void SpatialSession::useLegacy()
     const auto originalGeneration = self->work->generation.load();
     const bool disabled = self->engine.disableSpatialGraph();
     if (! Impl::live (safe, self) || ! self->current (originalGeneration)) return;
-    if (! disabled) { self->report ("Finish measurement before changing spatial processing."); return; }
+    if (! disabled) { self->report (juce::String::fromUTF8("측정을 끝낸 뒤 공간 처리를 바꾸세요.")); return; }
     self->startupPending = false;
     const auto token = self->work->generation.fetch_add (1)+1;
     self->busy = false; self->state.enabled = false;
@@ -1814,7 +1932,7 @@ void SpatialSession::useLegacy()
     const auto changed = safe->onConfigurationChanged;
     if (changed) changed();
     if (! Impl::live (safe, self) || ! self->current (token)) return;
-    self->report ("Renderer BYPASSED. Installed input mapping remains active; the project output path bypasses physical XTC. Response assignments are retained.");
+    self->report (juce::String::fromUTF8("공간 처리를 우회합니다. 입력 배치는 계속 적용하고 스피커 XTC도 우회합니다. 연결한 응답은 그대로입니다."));
     if (! Impl::live (safe, self) || ! self->current (token)) return;
     const auto legacyRequested = safe->onLegacyRequested;
     if (legacyRequested) legacyRequested();
@@ -1867,7 +1985,7 @@ void SpatialSession::openPluginEditor()
         editor.reset (host->instance()->createEditorIfNeeded());
         if (! editor) editor = std::make_unique<juce::GenericAudioProcessorEditor> (*host->instance());
     }
-    catch (...) { if (Impl::live (safe, self)) self->report ("The VST3 editor failed to open."); return; }
+    catch (...) { if (Impl::live (safe, self)) self->report (juce::String::fromUTF8("VST3 플러그인 창을 열지 못했습니다.")); return; }
     if (! Impl::live (safe, self) || ! self->current (token) || self->engine.getSpatialGraph() != graph) return;
     auto candidate = std::make_unique<SpatialPluginWindow> (graph, editor.release());
     if (! Impl::live (safe, self) || ! self->current (token) || self->engine.getSpatialGraph() != graph) return;
@@ -2039,8 +2157,8 @@ bool SpatialSession::captureProject(spatial::SpatialConfiguration& config,
         if(impl->startupPending)
             error="Wait for the initial project routing to finish preparing.";
         else
-            error="Renderer preparation failed: "+impl->status.getText()
-                +" Set up the output layout and apply a valid Renderer before saving, or open a saved Project.";
+            error=juce::String::fromUTF8("공간 필터를 준비하지 못해 저장할 수 없습니다. ")+impl->status.getText().upToFirstOccurrenceOf("\n",false,false)
+                +juce::String::fromUTF8(" 출력 배정을 확인하고 공간 처리를 적용한 뒤 저장하거나, 저장된 프로젝트를 여세요.");
         return false;
     }
     if(impl->engine.isSpatialModeTransitionActive() || accepted.graph!=impl->engine.getSpatialGraph())
@@ -2057,7 +2175,7 @@ bool SpatialSession::captureProject(spatial::SpatialConfiguration& config,
         if(juce::JSON::toString(spatial::serialise(requested))!=juce::JSON::toString(spatial::serialise(impl->state))
            ||(accepted.graph->design().monoProfile&&requested.headphoneRoom.generator.monoLatencyBudgetMs
                 !=impl->state.headphoneRoom.generator.monoLatencyBudgetMs))
-        {error="Renderer settings differ from the installed filters. Finish the pending change or resolve the preparation/installation error in Spatial Renderer, then save the Project.";return false;}
+        {error=juce::String::fromUTF8("공간 설정이 재생 중인 필터와 다릅니다. 변경을 적용하거나 공간 구성의 오류를 해결한 뒤 프로젝트를 저장하세요.");return false;}
         if(!Impl::capturePluginState(accepted.graph,config,error))return false;
         exact=std::make_shared<spatial::SpatialGraphDesign>(accepted.graph->design());
         exact->configuration=config;
@@ -2101,7 +2219,7 @@ bool SpatialSession::captureProjectDocument(spatial::SpatialConfiguration& playb
         &&authoring.headphoneRoom.generator.monoLatencyBudgetMs
             !=monoBudgetJsonProjection(authoring.headphoneRoom.generator.monoLatencyBudgetMs))
     {
-        error="The pending Mono latency value cannot be saved exactly. Apply the Renderer or choose a latency preset before saving the Project.";
+        error=juce::String::fromUTF8("적용하지 않은 모노 보정 지연 값을 정확히 저장할 수 없습니다. 공간 처리를 적용하거나 지연 프리셋을 선택한 뒤 저장하세요.");
         return false;
     }
     if(needsDraft)draft=std::move(authoring);
@@ -2119,9 +2237,9 @@ void SpatialSession::restoreProjectDraft(const spatial::SpatialConfiguration& dr
     const Impl::SafeOwner safe(this);
     if(onConfigurationChanged)onConfigurationChanged();
     if(!Impl::live(safe))return;
-    impl->report(resumePreparation
-        ?"Saved unfinished Renderer preparation is resuming; last saved filters remain active until replacement."
-        :"Saved Renderer draft restored; last saved filters remain active. Apply the draft when ready.");
+    impl->report(juce::String::fromUTF8(resumePreparation
+        ?"저장할 때 끝나지 않은 필터 준비를 이어서 합니다. 준비가 끝날 때까지 마지막으로 저장한 필터를 사용합니다."
+        :"적용하지 않은 공간 설정을 복원했습니다. 마지막으로 저장한 필터로 재생하며, 적용하면 바뀝니다."));
 }
 void SpatialSession::prepareProjectGraph(const juce::File& file,const spatial::SpatialConfiguration& config,
                                          std::function<void(bool,juce::String)> completed,std::shared_ptr<void> sourceAssets,
@@ -2130,15 +2248,16 @@ void SpatialSession::prepareProjectGraph(const juce::File& file,const spatial::S
     if(!impl)return;
     impl->autoApplyPending=false;impl->autoRoutingApplyPending=false;impl->startupPending=false;
     impl->preparedProjectGraph.reset();impl->projectPreparation=std::move(completed);
+    const Impl::SafeOwner safe(this);
     if(file==juce::File())
     {
         // Fresh projects have no exact graph; prepare their bypassed routing
         // using the same worker without publishing a draft to the running UI.
-        const auto prior=impl->state;impl->state=config;impl->start({},false,config,std::move(sourceAssets),std::move(projectPhysicalXtc));impl->state=prior;
+        impl->start({},false,config,std::move(sourceAssets),std::move(projectPhysicalXtc));
     }
     else impl->start(file,false,config,std::move(sourceAssets),std::move(projectPhysicalXtc));
-    if(!impl->busy&&impl->projectPreparation)
-    {auto callback=std::move(impl->projectPreparation);callback(false,"Spatial graph preparation could not start.");}
+    if(Impl::live(safe)&&!impl->busy&&impl->projectPreparation)
+    {auto callback=std::exchange(impl->projectPreparation,{});callback(false,juce::String::fromUTF8("공간 필터 준비를 시작하지 못했습니다."));}
 }
 std::shared_ptr<spatial::SpatialGraph> SpatialSession::takePreparedProjectGraph()
 {return impl?std::exchange(impl->preparedProjectGraph,{}):nullptr;}
@@ -2148,23 +2267,24 @@ void SpatialSession::cancelProjectPreparation()
     // which that operation was waiting to capture.
     if(!impl||(!impl->projectPreparation&&!impl->preparedProjectGraph))return;
     ++impl->work->generation;impl->busy=false;impl->preparedProjectGraph.reset();
-    auto completed=std::move(impl->projectPreparation);if(completed)completed(false,"Project opening cancelled.");
+    auto completed=std::exchange(impl->projectPreparation,{});if(completed)completed(false,juce::String::fromUTF8("프로젝트 열기를 취소했습니다."));
 }
 bool SpatialSession::installProjectGraph(std::shared_ptr<spatial::SpatialGraph> graph,
                                          const spatial::SpatialConfiguration& config,juce::String& error,
                                          const spatial::SpatialConfiguration* rollbackRouting)
 {
-    if(!impl||(!graph&&impl->engine.getSpatialGraph())){error="Project has no prepared spatial graph.";return false;}
+    if(!impl||(!graph&&impl->engine.getSpatialGraph())){error=juce::String::fromUTF8("프로젝트에 준비된 공간 필터가 없습니다.");return false;}
     if(graph&&graph->design().physicalXtc&&graph->design().physicalXtc!=impl->engine.getRendererXtcCoefficients())
-    {error="Project physical XTC changed before Renderer installation.";return false;}
+    {error=juce::String::fromUTF8("공간 필터를 설치하기 전에 스피커 XTC 필터가 바뀌었습니다.");return false;}
     const auto revision=impl->engine.getRoutingRevision();
-    if(impl->engine.getSpatialGraph()!=graph&&!impl->engine.installSpatialGraph(graph,revision,error))return false;
+    if(impl->engine.getSpatialGraph()!=graph&&!impl->engine.installSpatialGraph(graph,revision,error))
+    {error=spatial::spatialErrorText(error);return false;}
     // A Project owns its plugin state. An editor attached to the previous
     // runtime/draft must not survive and send old parameter state into it.
     const Impl::SafeOwner safe(this);auto* self=impl.get();const auto token=self->work->generation.load();
     if(self->editor&&(self->editor->graph!=graph||self->editor->draftPlugin))self->editor.reset();
     if(!Impl::live(safe,self)||!self->current(token))
-    {error="Project changed while closing the previous plugin editor.";return false;}
+    {error=juce::String::fromUTF8("이전 플러그인 창을 닫는 중에 프로젝트가 바뀌었습니다.");return false;}
     impl->previewStateUnapplied=false;impl->pluginCaptureAfterMs=0;
     impl->resumeSavedPreparation=false;
     auto restored=graph?archiveRestoreRecipe(graph->design(),config):config;
@@ -2195,9 +2315,9 @@ bool SpatialSession::installProjectGraph(std::shared_ptr<spatial::SpatialGraph> 
     if(!config.enabled)impl->engine.disableSpatialGraph();
     // Loading the archive finished before installation. Do not keep that old
     // worker message on Playback after the exact graph has been restored.
-    impl->report(config.enabled?"Saved Renderer installed.":"Saved Renderer is off.",false);
+    impl->report(juce::String::fromUTF8(config.enabled?"저장된 공간 필터를 설치했습니다.":"저장된 공간 처리는 꺼져 있습니다."),false);
     if(!Impl::live(safe,self)||!self->current(token))
-    {error="Project changed while updating Renderer status.";return false;}
+    {error=juce::String::fromUTF8("공간 처리 상태를 바꾸는 중에 프로젝트가 바뀌었습니다.");return false;}
     if(onConfigurationChanged)onConfigurationChanged();return true;
 }
 void SpatialSession::timerCallback() { if (impl) impl->tick(); }

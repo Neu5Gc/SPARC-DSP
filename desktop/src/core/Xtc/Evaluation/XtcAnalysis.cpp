@@ -1,5 +1,6 @@
 #include "XtcAnalysis.h"
 
+#include "Spatialization/FftPlanCache.h"
 #include "Xtc/Evaluation/AnalysisDisplayPolicy.h"
 #include "Xtc/Evaluation/CrossDirectMetric.h"
 
@@ -218,7 +219,7 @@ double selectSpeakerMetric (const SpeakerMetrics& metrics, AnalysisCanonicalMode
 }
 
 std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal,
-                                                juce::dsp::FFT& fft,
+                                                const juce::dsp::FFT& fft,
                                                 int fftSize)
 {
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
@@ -238,7 +239,8 @@ std::vector<xtc::ComplexMatrix2x2> extractFilterMatricesFromImpulseResponses (co
     if (filters.fftSize <= 0)
         return matrices;
 
-    juce::dsp::FFT fft ((int) std::log2 ((double) filters.fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 ((double) filters.fftSize));
+    const auto& fft = fftPlan.fft();
     const auto leftFromLeft = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerLeftFromLeft], fft, filters.fftSize);
     const auto leftFromRight = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerLeftFromRight], fft, filters.fftSize);
     const auto rightFromLeft = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerRightFromLeft], fft, filters.fftSize);
@@ -463,6 +465,33 @@ juce::String formatCrossDirectBandMean (const CrossDirectBandMean& mean)
 
 } // namespace
 
+void XtcAnalysis::shareResponseRange (AnalysisPlotData& original, AnalysisPlotData& estimate)
+{
+    auto low = std::numeric_limits<double>::infinity();
+    auto high = -low;
+    const auto scan = [&] (double lowerHz, double upperHz)
+    {
+        for (const auto* plot : { &original, &estimate })
+            for (const auto& series : plot->series)
+                for (size_t i = 0; i < std::min (series.frequenciesHz.size(), series.valuesDb.size()); ++i)
+                {
+                    const auto hz = series.frequenciesHz[i], db = series.valuesDb[i];
+                    if (hz >= lowerHz && hz <= upperHz && std::isfinite (db))
+                    {
+                        low = std::min (low, db);
+                        high = std::max (high, db);
+                    }
+                }
+    };
+    scan (100.0, 10000.0);
+    if (low > high) scan (minimumPlotFrequencyHz, 20000.0);
+    if (low > high) return;
+    low = std::max (low, high - 100.0);
+    const auto padding = std::max (6.0, high - low) / 6.0;
+    original.suggestedRangeDb = estimate.suggestedRangeDb = { low - padding, high + padding };
+    original.lockSuggestedRangeDb = estimate.lockSuggestedRangeDb = true;
+}
+
 AnalysisResult XtcAnalysis::analyse (const BrirData&,
                                      const adaptive::Design& design,
                                      const DesignedFilterSet* staticFiltersOverride,
@@ -570,13 +599,7 @@ AnalysisResult XtcAnalysis::analyse (const BrirData&,
     const auto estimateLrDb = matrixEntryMagnitudeDb (referencePerformanceMatrices, 1);
     const auto estimateRlDb = matrixEntryMagnitudeDb (referencePerformanceMatrices, 2);
     const auto estimateRrDb = matrixEntryMagnitudeDb (referencePerformanceMatrices, 3);
-    const auto originalLlDisplayDb = smoothSeries (frequenciesHz, originalLlDb, smoothingMode);
-    const auto originalLrDisplayDb = smoothSeries (frequenciesHz, originalLrDb, smoothingMode);
-    const auto originalRlDisplayDb = smoothSeries (frequenciesHz, originalRlDb, smoothingMode);
-    const auto originalRrDisplayDb = smoothSeries (frequenciesHz, originalRrDb, smoothingMode);
-    const auto originalResponseRange = computeSuggestedRange (frequenciesHz,
-                                                              { originalLlDisplayDb, originalLrDisplayDb, originalRlDisplayDb, originalRrDisplayDb },
-                                                              { -80.0, 20.0 });
+    const juce::Range<double> originalResponseRange { -80.0, 20.0 };
     const auto referenceSiLDisplayDb = smoothSeries (referenceInPhaseFrequenciesHz, referenceAnalysisInPhase.speakerLeftDb, smoothingMode);
     const auto referenceSiRDisplayDb = smoothSeries (referenceInPhaseFrequenciesHz, referenceAnalysisInPhase.speakerRightDb, smoothingMode);
     const auto referenceSoLDisplayDb = smoothSeries (referenceOutOfPhaseFrequenciesHz, referenceAnalysisOutOfPhase.speakerLeftDb, smoothingMode);
@@ -649,6 +672,8 @@ AnalysisResult XtcAnalysis::analyse (const BrirData&,
                                        makeSeries ("R_RR", analysis_display::rightPrimaryColour(), referenceFrequenciesHz, estimateRrDb, smoothingMode, true, AnalysisOutputSide::right),
                                        makeSeries ("R_RL", analysis_display::rightSecondaryColour(), referenceFrequenciesHz, estimateLrDb, smoothingMode, true, AnalysisOutputSide::left)
                                }));
+
+    shareResponseRange (plots[0], plots[1]);
 
     const auto ipsilateralError = computeIpsilateralShapeError (
         referenceFrequenciesHz, publicStaticAnalysisSystemMatrices, referencePerformanceMatrices);
@@ -765,13 +790,13 @@ AnalysisResult XtcAnalysis::analyse (const BrirData&,
     if (isFdrp && hasGammaScan)
     {
         maximumColorationSeries.push_back (makeSeries (inverseLabel,
-            juce::Colour (0xff8d99ae), staticFilters->publicStaticGammaScanFrequenciesHz,
+            juce::Colour (0xff7b879c), staticFilters->publicStaticGammaScanFrequenciesHz,
             toDbValues (staticFilters->publicStaticGammaScanPerfectNorms), AnalysisSmoothingMode::off, true));
     }
     else if (isFdrp && perfectSpectralNormDb.size() == staticFilters->frequenciesHz.size())
     {
         maximumColorationSeries.push_back (makeSeries (inverseLabel,
-                                                       juce::Colour (0xff8d99ae),
+                                                       juce::Colour (0xff7b879c),
                                                        staticFilters->frequenciesHz,
                                                        perfectSpectralNormDb,
                                                        smoothingMode,

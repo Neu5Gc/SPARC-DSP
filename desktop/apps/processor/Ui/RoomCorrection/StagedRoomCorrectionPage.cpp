@@ -109,19 +109,6 @@ MagnitudePreviewSeries magnitudeSeries (const std::vector<double>& frequencies,
     }
     return result;
 }
-std::complex<double> sampleResponse (const RoomCorrectionSystemResponse& response, double frequency)
-{
-    const auto count = std::min (response.frequenciesHz.size(), response.correctedComplex.size());
-    if (count == 0) return {};
-    const auto end = response.frequenciesHz.begin() + (ptrdiff_t) count;
-    const auto at = std::lower_bound (response.frequenciesHz.begin(), end, frequency);
-    if (at == response.frequenciesHz.begin()) return response.correctedComplex.front();
-    if (at == end) return response.correctedComplex[count - 1];
-    const auto i = (size_t) (at - response.frequenciesHz.begin());
-    const auto span = response.frequenciesHz[i] - response.frequenciesHz[i - 1];
-    const auto fraction = span > 0 ? (frequency - response.frequenciesHz[i - 1]) / span : 0;
-    return response.correctedComplex[i - 1] * (1 - fraction) + response.correctedComplex[i] * fraction;
-}
 juce::String outputSeriesId (int output, bool predicted)
 {
     return "stage-output-" + juce::String (output) + (predicted ? "-predicted" : "-measured");
@@ -179,9 +166,10 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     logarithmicRange (low, 10, 20000); logarithmicRange (high, 20, 21600);
     logarithmicRange (frequency, 20, 1000);
     low.setTextValueSuffix (" Hz"); high.setTextValueSuffix (" Hz"); frequency.setTextValueSuffix (" Hz");
+    boost.setTooltip (juce::String::fromUTF8 ("PEQ와 FIR의 합산 증폭을 확인합니다. 초과 시 경고하며 출력 게인은 바꾸지 않습니다."));
     boost.setRange (0, 12, 0.1); boost.setTextValueSuffix (" dB");
     delay.setRange (5, 250, 1); delay.setTextValueSuffix (" ms");
-    target.setRange (-120, 30, 0.1); target.setTextValueSuffix (" dB");
+    target.setRange (-120, 30, 0.0); target.setTextValueSuffix (" dB");
     addAndMakeVisible (order); order.setComponentID ("stageCrossoverOrder");
     for (const auto value : { 2, 4, 6, 8 }) order.addItem ("LR" + juce::String (value), value);
     order.onChange = [this] { if (! syncing) commit(); };
@@ -226,7 +214,13 @@ StagedRoomCorrectionComponent::~StagedRoomCorrectionComponent()
 void StagedRoomCorrectionComponent::activatePage() { triggerAsyncUpdate(); }
 void StagedRoomCorrectionComponent::visibilityChanged() { if (isShowing()) activatePage(); }
 void StagedRoomCorrectionComponent::changeListenerCallback (juce::ChangeBroadcaster*) { triggerAsyncUpdate(); }
-void StagedRoomCorrectionComponent::handleAsyncUpdate() { if (isShowing()) refresh(); }
+void StagedRoomCorrectionComponent::handleAsyncUpdate()
+{
+    if (! isShowing()) return;
+    // The end of a renderer transition does not broadcast, so look again when the page is shown.
+    session->observe();
+    refresh();
+}
 
 int StagedRoomCorrectionComponent::getPreferredContentHeight (int width) const noexcept
 {
@@ -242,7 +236,7 @@ void StagedRoomCorrectionComponent::paint (juce::Graphics& g)
         ? juce::String::fromUTF8("설정한 출력 게인으로 SUB 출력을 정렬한 다음 크로스오버로 계속하세요.")
         : stage == RoomCorrectionStage::crossover
         ? juce::String::fromUTF8("L/R 벡터 평균과 통합 LFE 응답을 비교합니다. 먼저 음향 크로스오버를 생성하세요.")
-        : juce::String::fromUTF8("각 크로스오버 응답에서 시작합니다. 고역은 분리한 직접음 응답으로 공통 필터를 설계하며, 최종 예측에는 실내 반사가 포함됩니다.");
+        : juce::String::fromUTF8("공통 고역은 직접음으로 설계합니다. 버스별 최종 예측은 실내 반사를 포함하며 앞단 공간 처리와 리미터는 제외합니다.");
     xtc::ui::drawFittedText (g, description, 30, 62, getWidth() - 60, 36, juce::Justification::centredLeft, 2);
 }
 void StagedRoomCorrectionComponent::resized()
@@ -250,8 +244,12 @@ void StagedRoomCorrectionComponent::resized()
     const bool canonical=ui::usesCanonicalNavigation(*this);next.setVisible(!canonical);
     const auto base=statusLabel.getProperties().getWithDefault("sparc.stageStatus",juce::String{}).toString();
     const bool needsSubs=next.getButtonText().contains("SUB");
-    const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("SUB 통합"):juce::String::fromUTF8("출력 보정 설계");
-    statusLabel.setText(base+(canonical?juce::String::fromUTF8("\n다음 작업은 기능 목록의 ")+destination+juce::String::fromUTF8("에서 계속하세요."):juce::String{}),juce::dontSendNotification);
+    const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("SUB 통합"):juce::String::fromUTF8("룸 보정 설계");
+    const bool guide=canonical && next.isEnabled() && (stage!=RoomCorrectionStage::correction
+        || (!session->crossoverRecipeReady && !session->isCurrent(RoomCorrectionStage::crossover)));
+    const auto text=base+(guide?juce::String::fromUTF8("\n다음 단계 · ")+destination:juce::String{});
+    statusLabel.setText(text,juce::dontSendNotification);
+    statusLabel.setTooltip(text);
     const auto width = std::max (0, getWidth() - 48);
     const auto hardwareHeight = hardware.getPreferredContentHeight (width);
     hardware.setBounds (24, 110, width, hardwareHeight);
@@ -292,6 +290,9 @@ void StagedRoomCorrectionComponent::commit()
     const auto lo = std::min (low.getValue(), high.getValue() - 1.0);
     const auto hi = std::max (high.getValue(), lo + 1.0);
     const auto orderValue = order.getSelectedId();
+    const bool integrationChanged = stage != RoomCorrectionStage::correction
+        && (settings.correctionLowHz != lo || settings.correctionHighHz != hi
+            || session->settings.alignment.searchRangeMs != delay.getValue());
     const auto commonChanged = settings.correctionLowHz != lo || settings.correctionHighHz != hi
         || settings.maximumBoostDb != boost.getValue() || targetDb != target.getValue();
     const auto crossoverChanged = stage != RoomCorrectionStage::correction
@@ -306,7 +307,7 @@ void StagedRoomCorrectionComponent::commit()
         settings.crossoverFrequencyHz = frequency.getValue(); settings.linkwitzRileyOrder = orderValue;
     }
     plot.requestPreserveViewForNextDataChange();
-    session->settingsChanged (stage);
+    session->settingsChanged (integrationChanged ? RoomCorrectionStage::subIntegration : stage);
 }
 void StagedRoomCorrectionComponent::refresh()
 {
@@ -325,6 +326,10 @@ void StagedRoomCorrectionComponent::refresh()
     const auto full = stage == RoomCorrectionStage::correction;
     for (auto* component : std::array<juce::Component*, 6> { &delayLabel, &delay, &crossoverLabel, &frequency, &orderLabel, &order })
         component->setVisible (! full);
+    if(stage==RoomCorrectionStage::crossover){
+        frequency.setEnabled(session->subCount()>0);
+        order.setEnabled(session->subCount()>0);
+    }
     if(stage==RoomCorrectionStage::subIntegration){
         for(auto* control:std::array<juce::Component*,8>{&boostLabel,&boost,&targetLabel,&target,&crossoverLabel,&frequency,&orderLabel,&order})control->setVisible(false);
         lowLabel.setText(juce::String::fromUTF8("통합 대역 (Hz)"),juce::dontSendNotification);
@@ -341,15 +346,15 @@ void StagedRoomCorrectionComponent::refresh()
     role(apply,installationNext?ui::ButtonRole::primary:ui::ButtonRole::secondary);
     role(useDelay,ui::ButtonRole::secondary);
     const auto needsSubs = session->subCount() > 1 && ! session->isCurrent (RoomCorrectionStage::subIntegration) && ! session->subRecipeReady;
-    generate.setEnabled (! session->busy && (stage != RoomCorrectionStage::subIntegration || session->subCount() > 1)
+    generate.setEnabled (! session->busy && !session->applying() && (stage != RoomCorrectionStage::subIntegration || session->subCount() > 1)
         && (stage != RoomCorrectionStage::crossover || ! needsSubs)
         && (! full || session->isCurrent (RoomCorrectionStage::crossover) || session->crossoverRecipeReady));
-    apply.setVisible (full); apply.setEnabled (! session->busy && current);
+    apply.setVisible (full); apply.setEnabled (! session->busy && !session->applying() && session->isPredictionCurrent());
     exportPrediction.setVisible (full);
     const auto correctionResult = session->result (RoomCorrectionStage::correction);
     exportPrediction.setEnabled (! session->busy && current && correctionResult
         && correctionResult->prediction && correctionResult->prediction->valid && session->isPredictionCurrent());
-    exportPrediction.setTooltip (juce::String::fromUTF8("실내 반사를 포함한 전체 최종 예측 임펄스 응답을 내보냅니다. 레벨 정규화는 하지 않습니다."));
+    exportPrediction.setTooltip (juce::String::fromUTF8("버스별 출력 예측입니다. 앞단 공간 처리와 리미터는 제외하며, IR 창과 레벨 정규화를 적용하지 않습니다."));
     useDelay.setEnabled (! session->busy && current);
     cancel.setVisible (session->busy);
     next.setButtonText (stage == RoomCorrectionStage::subIntegration ? (session->subCount() <= 1 ? juce::String::fromUTF8("크로스오버로 건너뛰기") : juce::String::fromUTF8("크로스오버로 계속"))
@@ -362,7 +367,24 @@ void StagedRoomCorrectionComponent::refresh()
             ? juce::String::fromUTF8("보정 기준 응답을 보려면 먼저 크로스오버를 생성하세요. 원본 측정값은 측정과 크로스오버 화면에 유지됩니다.")
             : juce::String::fromUTF8("공통 설정을 조정한 다음 필터를 생성해 모든 예측 응답을 비교하세요."),
                          juce::dontSendNotification);
-    statusLabel.getProperties().set("sparc.stageStatus",statusLabel.getText());
+    const auto feeds=resolveRoomCorrectionFeeds(session->engine.getRoutingState(),room_ui::playbackFeeds(session->engine));
+    auto review=room_ui::review(*session->workspace,true);
+    auto message=statusLabel.getText();
+    for(const auto& line:juce::StringArray::fromLines(review))
+        if(line.isNotEmpty() && message.contains(line))review=review.replace(line+"\n",{});
+    if(feeds.error.isNotEmpty())message=feeds.error;
+    const auto live=session->engine.getRoutingState(),planned=session->plannedRouting();
+    for(size_t i=0;i<live.outputChannels.size();++i)
+        if(planned.outputChannels[i].dsp.gainDb!=live.outputChannels[i].dsp.gainDb)
+            review+=juce::String::fromUTF8("이전 보정이 낮춘 출력 ")+juce::String((int)i+1)+juce::String::fromUTF8(" 게인을 ")
+                +juce::String(planned.outputChannels[i].dsp.gainDb,2)+juce::String::fromUTF8(" dB로 계산합니다. 보정을 적용하면 이 값으로 올립니다.\n");
+    if(current) {
+        double peak=-120;
+        for(const auto& o:session->result(stage)->outputs)peak=std::max(peak,o.maximumCombinedBoostDb);
+        if(stage!=RoomCorrectionStage::subIntegration)
+            review+=juce::String::fromUTF8("PEQ + FIR 최대 ")+juce::String(peak,2)+" dB\n";
+    }
+    statusLabel.getProperties().set("sparc.stageStatus",review+message);
     hardware.refreshFromRouting(); refreshPlot();
     shownRevision = session->displayRevision; resized();
 }
@@ -370,7 +392,7 @@ void StagedRoomCorrectionComponent::refresh()
 std::vector<MeasurementPlotSeries> StagedRoomCorrectionComponent::buildPlotSeries (double& sampleRate) const
 {
     const auto snapshot = session->workspace->snapshot();
-    const auto routing = session->engine.getRoutingState();
+    const auto routing = session->plannedRouting();
     const auto generated = session->result (stage);
     const auto& settings = stage == RoomCorrectionStage::correction ? session->settings.correction : session->settings.crossover;
     const auto targetDb = stage == RoomCorrectionStage::correction ? session->settings.fullRangeTarget.targetLevelDb : session->settings.targetLevelDb;
@@ -424,13 +446,9 @@ std::vector<MeasurementPlotSeries> StagedRoomCorrectionComponent::buildPlotSerie
     }
     if (generated && generated->valid)
     {
-        bool gainChanged = false;
         for (const auto& output : generated->outputs)
         {
             const auto gain = juce::isPositiveAndBelow (output.outputIndex, (int) gains.size()) ? gains[(size_t) output.outputIndex] : output.userGainDb;
-            gainChanged = gainChanged || gain != output.userGainDb
-                || (juce::isPositiveAndBelow(output.outputIndex,(int)routing.outputChannels.size()) && routing.outputChannels[(size_t)output.outputIndex].dsp.delayMs != output.mixDelayMs);
-
             if (stage == RoomCorrectionStage::subIntegration && output.measurement.outputRole != OutputRole::lfe) continue;
             add (outputSeriesId (output.outputIndex, true), output.speakerPosition + (stage == RoomCorrectionStage::correction ? juce::String::fromUTF8(" 최종 전체 응답") : juce::String::fromUTF8(" 예측값")),
                  juce::Colour (colours[(size_t) std::max (0, output.outputIndex) % colours.size()]).brighter (0.2f),
@@ -451,36 +469,16 @@ std::vector<MeasurementPlotSeries> StagedRoomCorrectionComponent::buildPlotSerie
                 for(size_t i=0;i<values.frequenciesHz.size();++i)
                     values.rawValuesDb[i]+=snapshot.microphoneCalibration.effectiveFrequencyCorrectionDbAt(values.frequenciesHz[i]);
                 add ("stage-channel-" + juce::String (channel.programBusIndex) + "-final",
-                     channel.label + juce::String::fromUTF8(" (전체 예측)"),
+                     juce::String::fromUTF8 ("버스 ") + juce::String (channel.programBusIndex + 1) + juce::String::fromUTF8(" (출력 합산 예측)"),
                      juce::Colour (colours[(size_t) std::max (0, channel.programBusIndex) % colours.size()]).brighter (0.4f), std::move(values));
             }
             if (prediction.sampleRate > 0) sampleRate = prediction.sampleRate;
         }
         if (stage != RoomCorrectionStage::correction)
         {
-            auto lfe = generated->integratedLfe, main = generated->mainAverage, sum = generated->combined;
-            if (gainChanged)
-            {
-                const auto count = generated->frequenciesHz.size();
-                lfe.assign (count, {}); main.assign (count, {}); sum.assign (count, {});
-                for (const auto& output : generated->outputs)
-                {
-                    const auto gain = juce::isPositiveAndBelow (output.outputIndex, (int) gains.size()) ? gains[(size_t) output.outputIndex] : output.userGainDb;
-                    const auto scale = std::pow (10.0, (gain - output.userGainDb) / 20.0);
-                    const auto mask = outputSourceInputMask (output.predicted.source);
-                    const auto lfeWeight = 0.5 * ((mask & 1U ? 1 : 0) + (mask & 2U ? 1 : 0));
-                    for (size_t i = 0; i < count; ++i)
-                    {
-                        const auto extraDelay = juce::isPositiveAndBelow(output.outputIndex,(int)routing.outputChannels.size())
-                            ? routing.outputChannels[(size_t)output.outputIndex].dsp.delayMs-output.mixDelayMs : 0.0;
-                        const auto value = sampleResponse (output.predicted, generated->frequenciesHz[i]) * scale
-                            * std::polar(1.0,-juce::MathConstants<double>::twoPi*generated->frequenciesHz[i]*extraDelay*.001);
-                        if (output.measurement.outputRole == OutputRole::lfe) lfe[i] += value * lfeWeight;
-                        else if (output.speakerPosition == "FL" || output.speakerPosition == "FR") main[i] += 0.5 * value;
-                    }
-                }
-                for (size_t i = 0; i < count; ++i) sum[i] = main[i] + lfe[i];
-            }
+            const auto& lfe=generated->integratedLfe;
+            const auto& main=generated->mainAverage;
+            const auto& sum=generated->combined;
             if (session->subCount() > 0)
                 add ("stage-integrated-lfe", juce::String::fromUTF8("통합 LFE"), juce::Colour (0xff9872c0), magnitudeSeries (generated->frequenciesHz, lfe));
             if (stage != RoomCorrectionStage::subIntegration)
@@ -564,7 +562,7 @@ void StagedRoomCorrectionComponent::previewTargets()
         { "stage-level", juce::String::fromUTF8("레벨"), 1000, targetDb, juce::Colour (0xff53994f), true }
     };
     if (stage == RoomCorrectionStage::subIntegration) handles.pop_back();
-    if (stage == RoomCorrectionStage::crossover)
+    if (stage == RoomCorrectionStage::crossover && plotHasSubs)
     {
         handles.push_back ({ "stage-frequency", juce::String::fromUTF8("크로스오버"), fc, std::nullopt, juce::Colour (0xff419baa) });
         const auto hz = fc * 2;

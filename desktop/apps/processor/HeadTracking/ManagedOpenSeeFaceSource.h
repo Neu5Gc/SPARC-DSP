@@ -15,6 +15,7 @@ struct ManagedOpenSeeFaceSourceConfig
     int framesPerSecond = 30;
     int maximumThreads = 2;
     int model = 3;
+    // How long start() watches a new helper for an early failure or a first pose.
     int readinessTimeoutMs = 10000;
 };
 
@@ -37,7 +38,7 @@ struct ManagedOpenSeeFaceSourceSnapshot
 class ManagedOpenSeeFaceSource final
 {
 public:
-    ManagedOpenSeeFaceSource() = default;
+    explicit ManagedOpenSeeFaceSource (std::unique_ptr<ManagedOpenSeeFaceProcess> = nullptr);
     ~ManagedOpenSeeFaceSource();
 
     static OpenSeeFaceCameraListResult listCameras (
@@ -49,7 +50,8 @@ public:
         const juce::File& executableOverride = {},
         const juce::File& modelDirectoryOverride = {});
 
-    /** Blocking control-worker operation. Success means a fresh pose has arrived. */
+    /** Blocking control-worker operation. Success means that the helper runs and the
+        receiver listens. A face may appear later; snapshot() has no pose until then. */
     bool start (const ManagedOpenSeeFaceSourceConfig&, juce::String& error);
     void stop() noexcept;
     [[nodiscard]] ManagedOpenSeeFaceSourceSnapshot snapshot() const;
@@ -60,7 +62,7 @@ private:
     bool requested = false;
     juce::String lastError;
     OpenSeeFaceUdpReceiver receiver;
-    ManagedOpenSeeFaceProcess process;
+    std::unique_ptr<ManagedOpenSeeFaceProcess> process;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ManagedOpenSeeFaceSource)
 };

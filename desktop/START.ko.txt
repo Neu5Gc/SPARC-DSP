@@ -2,7 +2,7 @@ SPARC DSP · Windows x64 사전 출시판
 
 설치기를 실행하거나 ZIP 압축을 전부 풀고 SPARC DSP.exe를 실행하세요. 같은 폴더의 SOFA 파일은 기본 공간 음향 자료입니다.
 실행 시 런타임 DLL이 없다는 메시지가 나오면 Microsoft Visual C++ x64 재배포 패키지를 확인하세요.
-https://aka.ms/vs/17/release/vc_redist.x64.exe
+https://aka.ms/vc14/vc_redist.x64.exe
 
 처음 소리 듣기
 1. 음량을 낮추고 ‘장치 설정 → 장치·환경 설정’에서 실제로 들을 헤드폰이나 스피커를 출력으로 선택하세요.

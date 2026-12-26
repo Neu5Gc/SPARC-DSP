@@ -1,5 +1,7 @@
 #include "Compare.h"
+#include <algorithm>
 #include <charconv>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
 
@@ -28,6 +30,10 @@ int main(int argc, char** argv) try
         return 2;
     }
     const std::string_view mode = argv[3];
+    // Say so now, not after a long render. The writer still refuses to replace a file.
+    const std::filesystem::path target(argv[2]);
+    wave::check(!std::filesystem::exists(target), "Output exists. Choose a new file name");
+    wave::check(!target.has_parent_path() || std::filesystem::is_directory(target.parent_path()), "Output folder does not exist");
     if (mode == "compare")
     {
         wave::check(argc == 4, "Comparison uses fixed defaults");
@@ -55,17 +61,18 @@ int main(int argc, char** argv) try
     {
         const std::string_view key = argv[i];
         if (key == "--preview") { audition = true; continue; }
+        constexpr std::string_view known[] { "--scene", "--xtc", "--headphones", "--room", "--centre", "--surround" };
+        wave::check(std::find(std::begin(known), std::end(known), key) != std::end(known), "Unknown option");
         wave::check(++i < argc, "Missing option value");
         if (key == "--scene") load(f.sceneBrir, argv[i]);
         else if (key == "--xtc") load(f.xtc, argv[i]);
         else if (key == "--headphones") load(f.playbackBrir, argv[i]);
         else if (key == "--room") s.room = number(argv[i]);
-        else if (key == "--centre" || key == "--surround")
+        else
         {
             wave::check(s.image == Image::surround, "Centre and surround require upmix");
             (key == "--centre" ? s.centre : s.surround) = number(argv[i]);
         }
-        else throw std::invalid_argument("Unknown option");
     }
     wave::check(!audition || f.playbackBrir.empty(), "Choose preview or measured playback BRIR");
     if (audition || !f.playbackBrir.empty()) s.output = Output::headphones;

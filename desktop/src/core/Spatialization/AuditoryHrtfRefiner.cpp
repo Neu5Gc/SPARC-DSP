@@ -1,4 +1,5 @@
 #include "AuditoryHrtfRefiner.h"
+#include "FftPlanCache.h"
 #include <cmath>
 #include <limits>
 
@@ -45,7 +46,7 @@ AuditoryHrtfRefiner::Build AuditoryHrtfRefiner::create(
         for (int k = 0; k < bins; ++k)
         { const double d = (48000.*k/n-centre)/bandwidth; r->kernel[(size_t)b*bins+k] = (float)(std::pow(1+d*d,-4)/denominator); }
     }
-    juce::dsp::FFT fft((int)std::log2(n)); std::vector<Z> time(n), spectrum(n);
+    const FftPlanCache::Lease fftPlan((int)std::log2(n));const auto& fft=fftPlan.fft(); std::vector<Z> time(n), spectrum(n);
     for (size_t j = 0; j < r->bank->nodes.size(); ++j)
     {
         if (cancel && cancel()) { out.error = "Auditory refinement superseded."; return out; }
@@ -102,7 +103,7 @@ AuditoryHrtfRefiner::Result AuditoryHrtfRefiner::query(double az,double el) cons
     for (int j = 0; j < 4; ++j) denominator += weight(bank->nodes[(size_t)ids[(size_t)j]]);
     out.anchorConfidence = 1-anchorSum/denominator;
     auto candidate = baseline;
-    juce::dsp::FFT fft((int)std::log2(n));
+    const FftPlanCache::Lease fftPlan((int)std::log2(n));const auto& fft=fftPlan.fft();
     std::vector<Z> time(n), spectrum(n), transform(n);
     std::array<double,bands> correction{};
     for (int ear = 0; ear < 2; ++ear)

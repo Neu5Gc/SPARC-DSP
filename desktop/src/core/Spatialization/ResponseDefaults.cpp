@@ -58,7 +58,7 @@ bool loadBassResponseTarget(const juce::String& source,int channel,std::vector<f
    :"User bass target: loaded complete "+juce::String((int)target.size())+" samples independently of BRIR import length.\n";
  return true;
 }
-bool resolveEtcResponseTarget(const juce::String& source,acoustic::EtcSettings& settings,
+static bool loadEtcResponseTarget(const juce::String& source,acoustic::EtcSettings& settings,
  juce::String& report,juce::String& error,const std::function<bool()>& cancelled)
 {
  report.clear();error.clear();
@@ -101,11 +101,19 @@ bool resolveEtcResponseTarget(const juce::String& source,acoustic::EtcSettings& 
    :"User measured reference WAV; its anechoic provenance is user-supplied.\n")+juce::String(measured.report)+"\n";
  settings=std::move(next);return true;
 }
+// The loaders do not name the file. The caller must know that it is not a BRIR.
+bool resolveEtcResponseTarget(const juce::String& source,acoustic::EtcSettings& settings,
+ juce::String& report,juce::String& error,const std::function<bool()>& cancelled)
+{
+ if(loadEtcResponseTarget(source,settings,report,error,cancelled))return true;
+ if(!(cancelled&&cancelled()))error="Decay reference: "+error;
+ return false;
+}
 void appendDecayOrderReport(const acoustic::EtcSettings& settings,bool bassEnabled,juce::String& report)
 {
  report+=bassEnabled
-   ?"Processing order: source EQ -> bass replacement -> frequency-dependent decay -> XTC. Replaced bass is included in decay within the target validity band; no crossover-based exemption.\n"
-   :"Processing order: source EQ -> frequency-dependent decay -> XTC.\n";
+   ?"Processing order: bass replacement -> frequency-dependent decay -> XTC. Replaced bass is included in decay within the target validity band; no crossover-based exemption.\n"
+   :"Processing order: frequency-dependent decay -> XTC.\n";
  if(settings.targetMinimumHz>0||settings.targetMaximumHz>0)
   report+="Measured target validity "+juce::String(settings.targetMinimumHz,1)+".."
     +juce::String(settings.targetMaximumHz,1)+" Hz, with 1/6-octave band-edge ramps. No measured decay goal is inferred outside this range.\n";

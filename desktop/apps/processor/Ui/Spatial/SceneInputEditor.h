@@ -12,12 +12,13 @@ public:
     SceneInputEditor(SceneSettings initial,int capacity,bool sideFirst,std::function<void(const SceneSettings&)> changed)
         :settings(std::move(initial)),inputs(capacity),apply(std::move(changed)),canvas(*this)
     {
-        if(settings.sources.empty())settings.sources=pcmScene(inputs,sideFirst);
+        defaultSources=pcmScene(inputs,sideFirst);
+        implicit=settings.sources.empty();if(implicit)settings.sources=defaultSources;
         setComponentID("scene.editor");
         title.setText(juce::String::fromUTF8("입력 장면 · 소스를 선택하고 배치하세요"),juce::dontSendNotification);
         title.setFont(juce::FontOptions(18,juce::Font::bold));
         hint.setText(juce::String::fromUTF8("위에서 본 방향 · 앞쪽이 위 · +방위각은 왼쪽. 드래그는 방위각만 바꿉니다. 고도는 숫자로 입력하세요."),juce::dontSendNotification);
-        for(auto* c:std::initializer_list<juce::Component*>{&title,&hint,&canvas,&inspectorView,&status,&save,&add,&remove})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<juce::Component*>{&title,&hint,&canvas,&inspectorView,&status,&save,&add,&remove,&resetLayout})addAndMakeVisible(c);
         inspectorView.setViewedComponent(&inspector,false);inspectorView.setScrollBarsShown(true,false);
         for(auto* c:std::initializer_list<juce::Component*>{&source,&identity,&input,&kind,&redirect})inspector.addAndMakeVisible(c);
         const char* sectionIds[]{"position","source","bass"};
@@ -54,11 +55,14 @@ public:
         redirect.onClick=[this]{if(syncing)return;settings.redirectBass=redirect.getToggleState();edited();};
         source.onChange=[this]{if(syncing)return;cancelDrag();selected=source.getSelectedId()-1;syncInspector();canvas.repaint();};
         input.onChange=kind.onChange=[this]{editSelected();};
-        add.onClick=[this]{if(!editable||settings.sources.size()>=32)return;cancelDrag();SceneSource s;s.id="Source-"+juce::Uuid().toString().substring(0,8);s.kind=SceneSourceKind::object;settings.sources.push_back(s);selected=(int)settings.sources.size()-1;refreshSources();edited();};
-        remove.onClick=[this]{if(!editable||settings.sources.size()<=1||!hasSelection())return;cancelDrag();settings.sources.erase(settings.sources.begin()+selected);selected=std::min(selected,(int)settings.sources.size()-1);refreshSources();edited();};
+        add.onClick=[this]{if(!editable||settings.sources.size()>=32)return;cancelDrag();implicit=false;SceneSource s;s.id="Source-"+juce::Uuid().toString().substring(0,8);s.kind=SceneSourceKind::object;settings.sources.push_back(s);selected=(int)settings.sources.size()-1;refreshSources();edited();};
+        remove.onClick=[this]{if(!editable||settings.sources.size()<=1||!hasSelection())return;cancelDrag();implicit=false;settings.sources.erase(settings.sources.begin()+selected);selected=std::min(selected,(int)settings.sources.size()-1);refreshSources();edited();};
         save.setComponentID("scene.apply");status.setComponentID("scene.status");add.setComponentID("scene.add");remove.setComponentID("scene.remove");
+        resetLayout.setComponentID("scene.reset");
+        resetLayout.setTooltip(juce::String::fromUTF8("입력 수에 맞는 기본 배치로 되돌립니다. 직접 만든 소스와 위치는 사라지며 저역 설정은 유지됩니다."));
+        resetLayout.onClick=[this]{if(!editable)return;cancelDrag();implicit=true;settings.sources=defaultSources;selected=0;refreshSources();edited();};
         save.onClick=[this]{submit();};
-        for(auto* button:{&save,&add,&remove})ui::styleSecondaryButton(*button);
+        for(auto* button:{&save,&add,&remove,&resetLayout})ui::styleSecondaryButton(*button);
         selectInspectorSection(0);refreshSources();setSize(1000,650);ui::applyThemeRecursively(*this);
     }
     void setImmediateApply(bool value){immediate=value;save.setVisible(!value&&editable);resized();}
@@ -81,11 +85,20 @@ public:
         title.setText(editable?juce::String::fromUTF8("입력 소스 배치"):juce::String::fromUTF8("입력 장면 · 읽기 전용"),juce::dontSendNotification);
         hint.setText(editable?juce::String::fromUTF8("드래그로 방위각을 바꾸세요. 고도는 위치에서 입력합니다."):juce::String::fromUTF8("채널과 객체의 위치는 입력 신호에서 결정됩니다. 수신 여부는 실시간 입력에서 확인하세요."),juce::dontSendNotification);
         inspectorView.setVisible(editable);add.setVisible(editable);remove.setVisible(editable);save.setVisible(editable&&!immediate);
-        if(editable&&settings.sources.empty())settings.sources=pcmScene(inputs,sideFirst);
+        defaultSources=pcmScene(inputs,sideFirst);implicit=settings.sources.empty();
+        resetLayout.setVisible(editable);
+        if(editable&&implicit)settings.sources=defaultSources;
         if(!editable)settings.sources.clear();
         input.clear(juce::dontSendNotification);for(int i=0;i<inputs;++i)input.addItem("PCM "+juce::String(i+1),i+1);
         selected=std::clamp(selected,0,std::max(0,(int)settings.sources.size()-1));refreshSources();
         status.setText(editable?juce::String():juce::String::fromUTF8("이 입력의 채널·객체 위치는 디코더/메타데이터가 소유합니다. 실제 수신 신호는 현재 입력 모니터에서 확인하세요. 여기서 임의 위치를 만들지 않습니다."),juce::dontSendNotification);
+    }
+    void setPositionHint(bool stereo,bool bound)
+    {
+        if(!editable)return;
+        hint.setText(juce::String::fromUTF8(stereo?"스테레오는 FL·FR만 사용하며 위치와 퍼짐은 적용하지 않습니다.":
+            bound?"출력에 직접 연결된 BED는 위치와 퍼짐이 적용되지 않습니다. 이동하려면 Object를 선택하세요.":
+            "왼쪽은 +방위각입니다. 드래그로 방위각을 바꾸고 고도는 숫자로 입력하세요."),juce::dontSendNotification);
     }
     const SceneSettings& draft() const noexcept{return settings;}
     bool isSceneEditable() const noexcept{return editable;}
@@ -99,7 +112,9 @@ public:
         auto a=getLocalBounds().reduced(compact?10:16);title.setBounds(a.removeFromTop(stacked?48:compact?24:30));hint.setBounds(a.removeFromTop(stacked?48:compact?26:45));
         auto footer=a.removeFromBottom(compact?30:36);const bool narrowFooter=footer.getWidth()<410;
         if(!immediate)save.setBounds(footer.removeFromRight(narrowFooter?footer.getWidth()/3:140));
-        add.setBounds(footer.removeFromLeft(narrowFooter?footer.getWidth()/2:125));remove.setBounds(footer.removeFromLeft(narrowFooter?footer.getWidth():145));
+        add.setBounds(footer.removeFromLeft(std::min(125,footer.getWidth()/3)));
+        remove.setBounds(footer.removeFromLeft(std::min(145,footer.getWidth()/2)));
+        resetLayout.setBounds(footer.removeFromLeft(std::min(130,footer.getWidth())));
         status.setBounds(a.removeFromBottom(compact?24:62));a.removeFromBottom(compact?4:8);
         if(stacked)
         {
@@ -187,7 +202,7 @@ private:
     }
     void editSelected()
     {
-        if(syncing||!editable||!hasSelection())return;cancelDrag();auto& s=settings.sources[(size_t)selected];
+        if(syncing||!editable||!hasSelection())return;cancelDrag();implicit=false;auto& s=settings.sources[(size_t)selected];
         s.input=input.getSelectedId()-1;s.kind=(SceneSourceKind)(kind.getSelectedId()-1);
         s.pose={values[0].getValue(),values[1].getValue(),values[2].getValue()};s.gain=(float)values[3].getValue();s.spread=(float)values[4].getValue();
         // A manually authored role cannot retain an AVR BED-only direct binding.
@@ -200,7 +215,8 @@ private:
         if(!editable||!isEnabled())return false;juce::String why;
         if(!validateScene(settings,inputs,why)){status.setText(why,juce::dontSendNotification);return false;}
         const juce::Component::SafePointer<SceneInputEditor> safe(this);
-        if(apply)apply(settings);
+        auto next=settings;if(implicit)next.sources.clear();
+        if(apply)apply(next);
         if(!safe)return true;
         status.setText(juce::String::fromUTF8("장면 변경을 자동 준비 대기열에 넣었습니다. 기존 재생은 준비가 끝날 때까지 유지됩니다. 렌더러 상태를 확인하세요."),juce::dontSendNotification);return true;
     }
@@ -222,7 +238,7 @@ private:
         void mouseDown(const juce::MouseEvent& event) override
         {
             if(!owner.editable||!isEnabled())return;if(isShowing())grabKeyboardFocus();int hit=-1;float best=22;
-            for(size_t i=0;i<nodes.size();++i){const auto d=nodes[i].getDistanceFrom(event.position);if(d<best){best=d;hit=(int)i;}}
+            for(size_t i=0;i<nodes.size();++i){const auto d=nodes[i].getDistanceFrom(event.position);if(d<best||(hit>=0&&d==best&&(int)i==owner.selected)){best=d;hit=(int)i;}}
             if(hit<0)return;owner.cancelDrag();owner.selected=hit;owner.source.setSelectedId(hit+1,juce::dontSendNotification);owner.syncInspector();repaint();
             // LFE is non-directional. Selecting it exposes its real numeric
             // metadata, but dragging never pretends to spatialize its bass.
@@ -237,7 +253,7 @@ private:
             owner.dragMoved=true;owner.settings.sources[(size_t)owner.selected].pose.azimuth=std::atan2(-d.x,-d.y)*180./juce::MathConstants<double>::pi;
             owner.syncInspector();refreshGeometry();repaint();
         }
-        void mouseUp(const juce::MouseEvent&) override{if(owner.dragging){owner.dragging=false;if(owner.dragMoved)owner.edited();}}
+        void mouseUp(const juce::MouseEvent&) override{if(owner.dragging){owner.dragging=false;if(owner.dragMoved){owner.implicit=false;owner.edited();}}}
         bool keyPressed(const juce::KeyPress& key) override{return owner.keyPressed(key);}
         void paint(juce::Graphics& g) override
         {
@@ -256,6 +272,9 @@ private:
         }
         SceneInputEditor& owner;juce::Point<float> centre;float radius=1;std::vector<juce::Point<float>> nodes;
     };
+    std::vector<SceneSource> defaultSources;
+    bool implicit=true;
+    juce::TextButton resetLayout{juce::String::fromUTF8("기본 배치")};
     SceneSettings settings;int inputs;std::function<void(const SceneSettings&)> apply;Canvas canvas;
     bool compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
     juce::Component inspector;juce::Viewport inspectorView;juce::ComboBox source,input,kind;std::array<juce::TextButton,3> sections;

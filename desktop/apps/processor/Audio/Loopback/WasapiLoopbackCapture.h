@@ -39,6 +39,7 @@ struct LoopbackCaptureDiagnostics
     std::uint64_t resyncCount = 0;
     bool priming = false;
     bool idle = false;
+    bool selfProcessExcluded = false;
     std::array<float, 2> latestPeakAbs { 0.0f, 0.0f };
 };
 
@@ -67,6 +68,7 @@ public:
     void readInto (juce::AudioBuffer<float>& destination, int numSamples, bool measurementInProgress = false) noexcept;
     int getCapturedChannelCount() const noexcept;
     int getLastKnownCapturedChannelCount() const noexcept;
+    std::uint32_t getFormatGeneration() const noexcept { return formatGeneration.load (std::memory_order_acquire); }
     LoopbackCaptureDiagnostics getDiagnostics() const;
     double bufferFillMs() const noexcept {return latestBufferFillMs.load(std::memory_order_acquire);}
     double targetLatencyMs() const noexcept
@@ -83,14 +85,15 @@ public:
 
 private:
     friend struct WasapiLoopbackCaptureTestAccess;
-    // Inert except in the friend-owned no-device lifecycle regression. Keep
-    // real JUCE thread start/join semantics while replacing driver work.
+    friend struct CoreEngineTestAccess;
+    // Inert outside the no-device lifecycle and ring interleaving tests.
     struct WorkerTestHooks
     {
         void (*run) (WasapiLoopbackCapture&, void*) = nullptr;
         void (*joining) (void*) = nullptr;
         void* context = nullptr;
         bool failStart = false;
+        void (*beforeReadValidation) (WasapiLoopbackCapture&, void*) = nullptr;
     };
     WorkerTestHooks* workerTestHooks = nullptr;
     void run() override;
@@ -104,7 +107,13 @@ private:
     void recordCaptureDiscontinuity() noexcept;
     void writeFrame (const std::array<float, maximumCapturedChannels>& samples,
                      int channelCount) noexcept;
-    float readInterpolatedSample (int channel, double position) const noexcept;
+    void pushExternalAudioBlock (const float* const* channelData,
+                                 int numChannels,
+                                 int numFrames,
+                                 bool interleaved,
+                                 const float* interleavedData,
+                                 const int* strides = nullptr) noexcept;
+    float readInterpolatedSample (int channel, double position) noexcept;
     void setLastError (const juce::String& error);
     juce::String getLastError() const;
 
@@ -139,7 +148,11 @@ private:
     juce::String currentDeviceName;
     juce::String lastErrorMessage;
     std::atomic<bool> requested { false };
-    std::atomic<bool> running { false };
+    // Odd while live. Publish availability and a new generation together so
+    // a stop/restart at the same channel count still invalidates a restore.
+    std::atomic<std::uint32_t> formatGeneration { 0 };
+    bool captureRunning() const noexcept { return (getFormatGeneration() & 1u) != 0u; }
+    void setCaptureRunning (bool) noexcept;
     std::atomic<double> runningSampleRate { 0.0 };
     std::atomic<int> sourceChannelCount { 0 };
     std::atomic<int> lastKnownSourceChannelCount { 0 };
@@ -149,8 +162,11 @@ private:
     std::atomic<std::uint64_t> resyncCounter { 0 };
     std::atomic<bool> priming { false };
     std::atomic<bool> idle { false };
+    std::atomic<bool> selfProcessExcluded { false };
     std::atomic<float> latestPeakLeft { 0.0f };
     std::atomic<float> latestPeakRight { 0.0f };
+    float externalPeakLeft = 0.0f;
+    float externalPeakRight = 0.0f;
     std::atomic<double> latestBufferFillMs { 0.0 };
     std::atomic<double> latestPlaybackTargetLatencyMs { 0.0 };
     std::atomic<double> latestReadRatio { 1.0 };

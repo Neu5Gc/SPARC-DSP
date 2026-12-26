@@ -14,6 +14,7 @@
 #include "Common/MeasurementWorkflowHeader.h"
 #include "Common/EarMeasurementSetup.h"
 #include "Common/MeasurementExportJob.h"
+#include "Common/MeasurementInputMemory.h"
 #include "MeasurementDevicePanel.h"
 #include "Measurements/MeasurementResultSet.h"
 #include "Measurements/RoomCorrectionWorkspace.h"
@@ -23,6 +24,7 @@
 #include "AsioAttributionComponent.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -123,9 +125,12 @@ private:
 class MeasurementComponent : public juce::Component,
                              private juce::Timer,
                              private juce::ChangeListener,
+                             private juce::AudioIODeviceType::Listener,
                              private juce::AsyncUpdater
 {
 public:
+    /** Set by the processor window. False means a sweep would pass through XTC. */
+    std::function<bool()> xtcBypassSettled;
     using DevicePanelFactory = std::function<std::unique_ptr<MeasurementDevicePanel>()>;
     enum class PageMode
     {
@@ -152,7 +157,10 @@ public:
     bool handleShortcutKeyPress (const juce::KeyPress&);
     void activatePage();
     bool canExportMeasurementResult (measurement_ui::MeasurementExportFormat format) const;
-    void exportMeasurementResult (measurement_ui::MeasurementExportFormat format);
+    // Told once on the message thread how an export ended. A closed save dialog
+    // gives an empty message and no folder.
+    using ExportReport = std::function<void (bool succeeded, juce::String message, juce::File folder)>;
+    void exportMeasurementResult (measurement_ui::MeasurementExportFormat format, ExportReport report = {});
 
 private:
     friend class HeadTrackedBundleExportJob;
@@ -204,6 +212,48 @@ private:
         BrirMeasurementProcessor::MeasurementPassResult pass;
     };
 
+    // captureInputChannels is part of each pass. Keep its device and effective
+    // correction too, so a later calibration or one-sided retake cannot rebind it.
+    struct PassMicrophone
+    {
+        juce::String device;
+        MicCalibrationCompensation correction;
+    };
+    using PassMicrophones = std::array<PassMicrophone, 2>;
+    juce::String binauralInputDevice();
+    bool matchesCorrection (const juce::String& device, const BrirMeasurementProcessor::MeasurementPassResult&) const;
+    PassMicrophone capturedMicrophone (const BrirMeasurementProcessor::MeasurementPassResult&) const;
+    void updateMatchingPassCorrections();
+
+    // Both speakers on one time base with their own microphone corrections applied once.
+    struct CorrectedPair
+    {
+        std::array<BrirMeasurementProcessor::MeasurementPassResult, 2> passes;
+        BrirMeasurementProcessor::MeasurementProcessingResult result;
+        BrirSanityReport sanity;
+        bool usable() const noexcept { return result.ready && sanity.severity != BrirSanitySeverity::failure; }
+        juce::String handoffIssue() const
+        { return measurementHandoffIssue (sanity, passes[0].warnings, passes[1].warnings); }
+    };
+    struct AppliedCorrection
+    {
+        std::array<float, 2> gain { 1.0f, 1.0f };
+        std::array<int, 2> shift { 0, 0 };
+        juce::String device;
+        std::array<int, 2> channels { -1, -1 };
+        bool operator== (const AppliedCorrection&) const = default;
+    };
+
+    CorrectedPair buildCorrectedPair (const BrirMeasurementProcessor::MeasurementPassResult& left,
+                                      const BrirMeasurementProcessor::MeasurementPassResult& right,
+                                      const BrirMeasurementProcessor::ProcessingOptions&, const PassMicrophones&);
+    BrirSanityReport analyseMeasuredPair (const BrirMeasurementProcessor::MeasurementProcessingResult&) const;
+    AppliedCorrection currentCorrection() const;
+    void useMicCalibration (std::shared_ptr<MicCalibrationData>, MicCalibrationCompensation);
+    void setMicCalibrationToggle (bool on);
+    void retryHeadTrackedPosition (const juce::String& reason);
+    void updatePlayedLevel();
+    int playedLevelHeight (int workspaceWidth) const;
     void beginLevelCheck();
     void beginMeasureSequence();
     void beginMicCalibrationCapture();
@@ -216,7 +266,8 @@ private:
     void handleMeasurementAnalysisFinished (MeasurementPassAnalysisResult,
                                             CaptureWorkflow,
                                             int callbackGeneration);
-    void rebuildProcessedMeasurement (bool rebuildLeft = true, bool rebuildRight = true);
+    void rebuildProcessedMeasurement();
+    void publishProcessedMeasurement();
     void rebuildBinauralResultSet();
     void updateHeadTrackedCapture();
     void updateHeadTrackedCaptureGuide();
@@ -226,15 +277,16 @@ private:
     bool validateHeadTrackedAnchorPose (int anchorIndex, const juce::String& checkpoint, juce::String& error) const;
     void beginHeadTrackedPositionCapture();
     void finishHeadTrackedPositionCapture();
-    std::shared_ptr<BrirData> buildRawBrirForHeadTrackedAnchor();
     void exportHeadTrackedBrirBundle();
     void exportSelectedMeasurementSet();
+    void finishExport (bool succeeded, const juce::String& message, const juce::File& folder = {});
+    ExportReport exportReport;
     bool startSelectedMeasurementExport (std::shared_ptr<const measurements::MeasurementResultSet>,
                                          const juce::File&);
     void openImpulseWindowSettings();
     void showPathSelectionMenu (bool exportSelection, juce::Component& target);
     void updateResultSelectionControls();
-    void applyLoadedMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass);
+    void applyMicCalibrationToPass (BrirMeasurementProcessor::MeasurementPassResult& pass, const MicCalibrationCompensation&);
     void updateSummary();
     void updateMicCalibrationStatus();
     void refreshPreviewInformationText();
@@ -277,6 +329,7 @@ private:
     std::array<int, 2> selectedBinauralInputChannels() const;
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
+    void audioDeviceListChanged() override;
     void handleAsyncUpdate() override;
     void refreshActivatedPage();
 
@@ -296,15 +349,21 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser;
     BrirMeasurementProcessor::MeasurementPassResult leftPass;
     BrirMeasurementProcessor::MeasurementPassResult rightPass;
+    PassMicrophones passMicrophones;
+    std::atomic<juce::uint64> inputDeviceListGeneration { 0 };
+    juce::String measurementWorkflowInputDevice;
     measurements::BinauralPassTransaction stagedMeasurementPasses;
     BrirMeasurementProcessor::MeasurementPassResult micCalibrationPass;
     BrirMeasurementProcessor::PreparedSweep activePreparedSweep;
     measurements::AcousticTimingSequence activeIndependentTimingSequence;
     BrirMeasurementProcessor::MeasurementProcessingResult assembledResult;
     MicCalibrationCompensation loadedMicCalibrationCompensation;
-    std::array<int, 2> lastBinauralInputs { -1, -1 };
-    juce::String lastBinauralInputDeviceIdentity;
+    // The ear inputs the loaded correction belongs to.
+    std::array<int, 2> correctionInputs { -1, -1 };
+    juce::String correctionInputDevice;
     bool microphoneCorrectionNeedsReload = false;
+    std::optional<bool> heldCorrectionState;
+    juce::String reportedMissingInputs;
     BrirSanityReport latestSanityReport;
     measurements::MeasurementResultSet resultSet;
     std::uint64_t resultSelectionRevision = 0;
@@ -324,7 +383,13 @@ private:
     std::array<BrirMeasurementProcessor::MeasurementPassResult, 2> centerPasses;
     std::vector<head_tracking::PoseSample> headTrackingPoseStabilitySamples;
     double headTrackedLeftRawLateralDelta = 0.0;
+    std::vector<juce::String> headTrackedAnchorIssues;
+    int headTrackedSnapshotCount = 0;
+    double headTrackedRetryAt = 0.0;
+    bool sweepPassedXtc = false;
     std::shared_ptr<HeadTrackedBrirBundle> completedHeadTrackedBundle;
+    AppliedCorrection completedBundleCorrection;
+    juce::String completedBundleIssue;
     CaptureWorkflow activeWorkflow = CaptureWorkflow::none;
     int measurementCallbackGeneration = 0;
     bool measurementAnalysisInFlight = false;
@@ -351,6 +416,7 @@ private:
     juce::Label calibrationLabel;
     juce::Label micCalibrationStatusLabel;
     juce::Label levelBandLabel;
+    juce::Label playedLevelLabel;
     juce::Label measurementSourceLabel;
     juce::Label headTrackingMeasurementLabel;
     juce::Label headTrackingGuidanceLabel;

@@ -26,7 +26,10 @@ struct BinauralLowBandMimoSettings {
     int directCap = 768;
 };
 
+enum class BinauralMimoOutcome { excluded, nothingToFit, identity, corrected, lateEnergyFallback };
+
 struct BinauralMimoFit {
+    BinauralMimoOutcome outcome = BinauralMimoOutcome::excluded;
     SolverMode solverUsed = SolverMode::Auto;
     int cgIterations = 0, rows = 0, columns = 0;
     double regularizationLambda = 0, relativeResidual = 0;
@@ -42,6 +45,7 @@ struct BinauralLowBandMimoResult {
     // Applied correction only [drive][primary], excluding the identity path.
     std::vector<std::vector<std::vector<double>>> deltaFilters;
     std::vector<BinauralMimoFit> fits;
+    BinauralMimoOutcome outcome = BinauralMimoOutcome::nothingToFit;
     int addedDelaySamples = 0, stride = 0, driveFftSize = 0, cgIterations = 0;
     double appliedAlpha = 1, analyticAlphaBound = 1;
     double maxCoherentRowDriveDb = 0, maxEqualPhaseRowDriveDb = 0, maxRssRowDriveDb = 0;

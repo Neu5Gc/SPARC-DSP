@@ -1,6 +1,7 @@
 #include "XtcDesignContext.h"
 
 #include "JuceIncludes.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 
@@ -10,7 +11,7 @@ namespace
 {
 constexpr double referenceMeasurementPeakLinear = 0.5;
 
-std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal, juce::dsp::FFT& fft, int fftSize)
+std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal, const juce::dsp::FFT& fft, int fftSize)
 {
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);
@@ -154,7 +155,8 @@ std::shared_ptr<XtcDesignContext> XtcDesignContext::createFromBrir (const xtc::B
         ? (referenceMeasurementPeakLinear / measurementPeakAbs)
         : 1.0;
 
-    juce::dsp::FFT fft ((int) std::log2 (context->fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 (context->fftSize));
+    const auto& fft = fftPlan.fft();
     const auto llSpectrum = fftRealSignal (brir.getChannel (xtc::ResponseChannel::leftSpeakerToLeftEar), fft, context->fftSize);
     const auto lrSpectrum = fftRealSignal (brir.getChannel (xtc::ResponseChannel::leftSpeakerToRightEar), fft, context->fftSize);
     const auto rlSpectrum = fftRealSignal (brir.getChannel (xtc::ResponseChannel::rightSpeakerToLeftEar), fft, context->fftSize);
