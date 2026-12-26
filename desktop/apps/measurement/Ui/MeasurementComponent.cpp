@@ -507,7 +507,26 @@ private:
     int generation = 0;
 };
 
-class MeasurementComponent::MeasurementInputSelectorComponent final : public juce::Component
+namespace measurement_ui
+{
+namespace
+{
+struct MicrophoneListener
+{
+    virtual void microphoneChanged (MeasurementAudioEngine&) = 0;
+};
+
+juce::ListenerList<MicrophoneListener> microphoneListeners;
+}
+
+void notifyMicrophoneChanged (MeasurementAudioEngine& session)
+{
+    microphoneListeners.call ([&session] (MicrophoneListener& listener) { listener.microphoneChanged (session); });
+}
+}
+
+class MeasurementComponent::MeasurementInputSelectorComponent final : public juce::Component,
+                                                                     private measurement_ui::MicrophoneListener
 {
 public:
     MeasurementInputSelectorComponent (MeasurementAudioEngine& engineToUse,
@@ -529,7 +548,7 @@ public:
         statusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
         addAndMakeVisible (microphoneSelector);
         microphoneSelector.isBlocked = [this] { return interactionBlocked(); };
-        microphoneSelector.onChanged = [this] { selectedMicrophones.clear(); earsSwapped = false; refresh(); if (onChanged) onChanged(); };
+        microphoneSelector.onChanged = [this] { measurement_ui::notifyMicrophoneChanged (engine); };
         leftInputLabel.setText (juce::String::fromUTF8 ("왼쪽 귀 (L)"), juce::dontSendNotification);
         rightInputLabel.setText (juce::String::fromUTF8 ("오른쪽 귀 (R)"), juce::dontSendNotification);
         for (auto* label : { &leftInputLabel, &rightInputLabel })
@@ -562,6 +581,21 @@ public:
             if (onChanged != nullptr) onChanged();
         };
         refresh (true);
+        measurement_ui::microphoneListeners.add (this);
+    }
+
+    ~MeasurementInputSelectorComponent() override
+    {
+        measurement_ui::microphoneListeners.remove (this);
+    }
+
+    void microphoneChanged (MeasurementAudioEngine& session) override
+    {
+        if (&session != &engine) return;
+        selectedMicrophones.clear();
+        earsSwapped = false;
+        refresh();
+        if (onChanged) onChanged();
     }
 
     bool refresh (bool scanDevices = false)
@@ -1444,9 +1478,6 @@ void MeasurementComponent::setDeviceConfigurationLocked (bool locked)
 
 void MeasurementComponent::paint (juce::Graphics& g)
 {
-    if (audioSelector != nullptr)
-        ui::applyThemeRecursively (*audioSelector);
-
     g.fillAll (ui::bodyColour());
     ui::paintCard (g, diagnosticsCard);
     if (isOmnidirectionalMode())
@@ -1840,7 +1871,7 @@ void MeasurementComponent::handleBinauralInputSelectionChanged()
     const bool remapped = pair != lastBinauralInputs || identity != lastBinauralInputDeviceIdentity;
     lastBinauralInputs = pair;
     lastBinauralInputDeviceIdentity = identity;
-    if (! isOmnidirectionalMode() && ! isMeasurementWorkActive())
+    if (isShowing() && ! isOmnidirectionalMode() && ! isMeasurementWorkActive())
         audioEngine.setLiveMonitorInputChannels (pair);
     if (remapped && loadedMicCalibration != nullptr)
     {

@@ -341,6 +341,12 @@ public:
         layoutChannelToggles();
     }
 
+    void setAuxTitle (int index, int sourceOffset)
+    {
+        titleLabel.setText (juce::String::fromUTF8 ("추가 출력 장치 ") + juce::String (index + 1)
+                            + " - SPARC out " + juce::String (sourceOffset + 1) + "+", juce::dontSendNotification);
+    }
+
     void refreshFromDevice (bool scanDevices = false)
     {
         if (ux_lab::isReviewMode())
@@ -352,7 +358,7 @@ public:
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
 
         refreshDeviceTypeCombo (scanDevices);
-        refreshOutputDeviceCombo (scanDevices);
+        refreshOutputDeviceCombo();
         refreshChannelToggles();
         updateStatusText();
     }
@@ -392,7 +398,7 @@ private:
         typeCombo.setSelectedId (selectedId, juce::dontSendNotification);
     }
 
-    void refreshOutputDeviceCombo (bool scanDevices)
+    void refreshOutputDeviceCombo()
     {
         juce::StringArray nextNames;
         auto selectedId = 1;
@@ -404,9 +410,6 @@ private:
 
         if (auto* type = manager.getCurrentDeviceTypeObject())
         {
-            if (scanDevices)
-                type->scanForDevices();
-
             nextNames = type->getDeviceNames (false);
 
             for (int index = 0; index < nextNames.size(); ++index)
@@ -699,6 +702,11 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
       layoutMode (mode)
 {
     measurementMic.isBlocked = [this] { return isDeviceEditingBlocked(); };
+    measurementMic.onChanged = [this]
+    {
+        measurement_ui::notifyMicrophoneChanged (audioEngine.getMeasurementSession());
+        requestPresentationRefresh();
+    };
     inputSettingsCard.setComponentID ("preferences-input-card");
     addAndMakeVisible (inputSettingsCard);
     inputSettingsTitle.setText (juce::String::fromUTF8 ("재생 입력 · 측정 입력"), juce::dontSendNotification);
@@ -1148,7 +1156,7 @@ juce::String AudioDevicePanelComponent::getDebugReport() const
         << " / " << juce::String (realtime.programBusPeakDb, 1) << " / " << juce::String (realtime.postXtcPeakDb, 1)
         << " / " << juce::String (realtime.renderedOutputPeakDb, 1);
     for (int index = 0; index < audioEngine.getAuxOutputDeviceCount(); ++index)
-        report << "\n" << buildAuxOutputStatusText (index);
+        report << "\n" << buildAuxOutputStatusText (index, audioEngine.getAuxOutputDeviceDiagnostics (index));
     return report;
 }
 
@@ -1201,7 +1209,7 @@ void AudioDevicePanelComponent::timerCallback()
     setMeasurementCaptureActive (audioEngine.getMeasurementSession().isMeasurementWorkflowBusy());
     refreshInputSourceControls();
     for (int index = 0; index < (int) auxOutputStatusLabels.size(); ++index)
-        auxOutputStatusLabels[(size_t) index]->setText (buildAuxOutputStatusText (index), juce::dontSendNotification);
+        refreshAuxOutputPresentation (index);
 }
 
 void AudioDevicePanelComponent::refreshInputSourceControls()
@@ -1321,7 +1329,7 @@ void AudioDevicePanelComponent::refreshAuxOutputControls()
         if (juce::isPositiveAndBelow (index, (int) auxOutputStatusLabels.size()))
         {
             auxOutputStatusLabels[(size_t) index]->setVisible (true);
-            auxOutputStatusLabels[(size_t) index]->setText (buildAuxOutputStatusText (index), juce::dontSendNotification);
+            refreshAuxOutputPresentation (index);
         }
     }
 
@@ -1552,10 +1560,15 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
          + juce::String::fromUTF8(" | 재동기화 ") + juce::String ((juce::int64) diagnostics.resyncCount);
 }
 
-juce::String AudioDevicePanelComponent::buildAuxOutputStatusText (int index) const
+void AudioDevicePanelComponent::refreshAuxOutputPresentation (int index)
 {
     const auto diagnostics = audioEngine.getAuxOutputDeviceDiagnostics (index);
+    auxOutputSelectors[(size_t) index]->setAuxTitle (index, diagnostics.sourceChannelOffset);
+    auxOutputStatusLabels[(size_t) index]->setText (buildAuxOutputStatusText (index, diagnostics), juce::dontSendNotification);
+}
 
+juce::String AudioDevicePanelComponent::buildAuxOutputStatusText (int index, const AuxOutputDeviceDiagnostics& diagnostics) const
+{
     if (! diagnostics.enabled)
         return juce::String::fromUTF8("추가 출력 ") + juce::String (index + 1) + juce::String::fromUTF8(": 사용하지 않음");
 
@@ -1683,15 +1696,9 @@ void AudioDevicePanelComponent::rebuildAuxOutputSelectors()
     auxOutputSelectors.clear();
     auxOutputStatusLabels.clear();
 
-    auto sourceStart = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr
-        ? audioEngine.getDeviceManager().getCurrentAudioDevice()->getActiveOutputChannels().countNumberOfSetBits() + 1
-        : 1;
-
     for (int index = 0; index < audioEngine.getAuxOutputDeviceCount(); ++index)
     {
-        const auto title = juce::String::fromUTF8("추가 출력 장치 ") + juce::String (index + 1)
-                         + " - SPARC out " + juce::String (sourceStart) + "+";
-        auto selector = std::make_unique<OutputDeviceSelectorComponent> (title,
+        auto selector = std::make_unique<OutputDeviceSelectorComponent> (juce::String(),
                                                                          audioEngine.getAuxOutputDeviceManager (index),
                                                                          [this]
                                                                          {
@@ -1710,12 +1717,10 @@ void AudioDevicePanelComponent::rebuildAuxOutputSelectors()
         auto status = std::make_unique<juce::Label>();
         status->setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
         status->setFont (juce::FontOptions (16.0f));
-        status->setText (buildAuxOutputStatusText (index), juce::dontSendNotification);
         addAndMakeVisible (*status);
         auxOutputStatusLabels.push_back (std::move (status));
 
-        const auto diagnostics = audioEngine.getAuxOutputDeviceDiagnostics (index);
-        sourceStart += juce::jmax (diagnostics.sourceChannels, diagnostics.deviceChannels);
+        refreshAuxOutputPresentation (index);
     }
 }
 } // namespace xtc

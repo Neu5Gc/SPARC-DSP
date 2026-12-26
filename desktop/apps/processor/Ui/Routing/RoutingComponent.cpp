@@ -1964,11 +1964,7 @@ void RoutingComponent::applyLinkedChannelCopies (ChannelLayer layer, int hostCha
         if (layer == ChannelLayer::inputSource)
             routingState.inputChannels[(size_t) member].convolution = routingState.inputChannels[(size_t) hostChannel].convolution;
         else if (layer == ChannelLayer::hardwareOutput)
-        {
-            routingState.outputChannels[(size_t) member].source = routingState.outputChannels[(size_t) hostChannel].source;
-            routingState.outputChannels[(size_t) member].role = routingState.outputChannels[(size_t) hostChannel].role;
             routingState.outputChannels[(size_t) member].convolution = routingState.outputChannels[(size_t) hostChannel].convolution;
-        }
     }
 
     refreshLinkState();

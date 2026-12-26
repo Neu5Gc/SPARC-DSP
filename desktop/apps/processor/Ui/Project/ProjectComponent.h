@@ -55,7 +55,6 @@ public:
     ProjectToolbarComponent();
     ~ProjectToolbarComponent() override;
     void bind(ProjectComponent&);
-    bool handleShortcutKeyPress(const juce::KeyPress&);
     std::function<void()> onShowProject;
     void resized() override;
     void paint(juce::Graphics&) override;

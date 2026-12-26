@@ -257,6 +257,22 @@ struct SpatialSession::Impl
     bool graphOwnsRoutingPublication=false;
     spatial::SpatialConfiguration startupOutputRouting;
     bool outputRoutingDraftChanged=false;
+    // Native playback uses a routing-only snapshot. Never feed that projection
+    // back into the editor when a mode switch finishes.
+    static void retainInputSettings(const spatial::SpatialConfiguration& draft, spatial::SpatialConfiguration& next)
+    {
+        if(next.rendererMode==spatial::RendererMode::legacy)return;
+        next.upmixMode=draft.upmixMode;
+        next.upmixBypassed=draft.upmixBypassed;
+        next.pluginPath=draft.pluginPath;
+        next.pluginIdentifier=draft.pluginIdentifier;
+        next.pluginStateBase64=draft.pluginStateBase64;
+        next.pluginInputRoutingExplicit=draft.pluginInputRoutingExplicit;
+        next.pluginInputRoutes=draft.pluginInputRoutes;
+        next.pluginInputChannels=draft.pluginInputChannels;
+        next.pluginOutputChannels=draft.pluginOutputChannels;
+        next.matrix=draft.matrix;
+    }
     static void copyOutputRouting(const spatial::SpatialConfiguration& source,spatial::SpatialConfiguration& destination)
     {
         destination.explicitOutputRouting=source.explicitOutputRouting;
@@ -339,7 +355,6 @@ struct SpatialSession::Impl
             if(state.matrix.empty())state.matrix={{0,"FL",1},{1,"FR",1}};
             for(auto& cell:state.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}
         }
-        spatial::clearRetiredNativeInputProcessing(state);
         startupPending = state.enabled || state.upmixInstalled;
         startupOutputRouting=state;
         state.rawBrirPlayback = true;
@@ -908,7 +923,10 @@ struct SpatialSession::Impl
                     if(engine.reuseSpatialGraph(installed,revision,snapshot.enabled,snapshot.upmixBypassed,reuseError))
                     {
                         const auto token=work->generation.fetch_add(1)+1;
-                        const auto authoring=state.sourceMimoRecipe;state=snapshot;state.sourceMimoRecipe=authoring;state.upmixInstalled=true;
+                        retainInputSettings(state,snapshot);
+                        snapshot.sourceMimoRecipe=state.sourceMimoRecipe;
+                        state=std::move(snapshot);
+                        state.upmixInstalled=true;
                         rendererDraftUnapplied=false;
                         startupPending=false;busy=false;autoApplyPending=false;autoRoutingApplyPending=false;
                         outputRoutingPreparing=false;
@@ -1299,9 +1317,10 @@ struct SpatialSession::Impl
         if(resumeSavedPreparation){++projectEditRevision;resumeSavedPreparation=false;}
         const SafeOwner safe(&owner);
         recordAcceptedRouting(result);
-        const auto authoring=state.sourceMimoRecipe;
-        state = result->graph->design().configuration;
-        state.sourceMimoRecipe=authoring; // newer authoring edits survive an older audible job
+        auto next=result->graph->design().configuration;
+        if(!result->fromArchive)retainInputSettings(state,next);
+        next.sourceMimoRecipe=state.sourceMimoRecipe;
+        state=std::move(next);
         state.upmixInstalled=true;
         state.enabled=result->enableSpatializer;
         if(!state.enabled)engine.disableSpatialGraph();
@@ -1313,7 +1332,7 @@ struct SpatialSession::Impl
         const auto callback = owner.onConfigurationChanged;
         if (callback) callback();
         if (! live (safe, this) || ! current (result->generation)) return;
-        report ("Installed: Upmix " + juce::String(spatial::isUpmixBypassed(state) ? "BYPASSED" : spatial::usesUpmixPlugin(state) ? "VST3 + two matrices" : "routing matrix")
+        report ("Installed: Upmix " + juce::String(spatial::isUpmixBypassed(result->graph->design().configuration) ? "BYPASSED" : spatial::usesUpmixPlugin(state) ? "VST3 + two matrices" : "routing matrix")
                 + " | Renderer " + (state.enabled ? "ACTIVE" : "BYPASSED")
                 + " | latency " + juce::String (1000.0*result->graph->latencySamples()/48000.0, 2) + " ms\n"
                 + (result->reusedListeningDesign?juce::String::fromUTF8("청취 필터 설계 재사용 · "):juce::String())
@@ -1699,6 +1718,7 @@ spatial::SpatialConfiguration SpatialSession::configurationForStartup (
     result.upmixInstalled=graphInstalled;
     if (graphInstalled)
     {
+        Impl::retainInputSettings(draft,result);
         if (!unappliedPluginState && draft.pluginPath == result.pluginPath && draft.pluginIdentifier == result.pluginIdentifier)
             result.pluginStateBase64 = draft.pluginStateBase64;
     }
@@ -2054,6 +2074,7 @@ bool SpatialSession::captureProject(spatial::SpatialConfiguration& config,
         config=accepted.graph->playbackConfiguration();config.enabled=impl->state.enabled;config.sourceMimoRecipe=impl->state.sourceMimoRecipe;
         if(accepted.matrices)Impl::copyOutputRouting(accepted.matrices->configuration(),config);
         auto requested=config;requested.pluginStateBase64=impl->state.pluginStateBase64;
+        Impl::retainInputSettings(impl->state,requested);
         if(juce::JSON::toString(spatial::serialise(requested))!=juce::JSON::toString(spatial::serialise(impl->state))
            ||(accepted.graph->design().monoProfile&&requested.headphoneRoom.generator.monoLatencyBudgetMs
                 !=impl->state.headphoneRoom.generator.monoLatencyBudgetMs))

@@ -26,8 +26,9 @@ class ListeningControls final:public juce::Component
 {
 public:
     static constexpr int height=180;
-    int getPreferredHeight() const noexcept
-    {return 128+(format.isVisible()?32:0)+(tracking.isVisible()?32:0);}
+    int getPreferredHeight(int width) const noexcept
+    {return 128+(format.isVisible()?32:0)+(tracking.isVisible()?32:0)+(width<=stackedWidth?37:0);}
+    int getPreferredHeight() const noexcept {return getPreferredHeight(getWidth());}
     std::function<void()> onPreferredHeightChanged;
     std::function<ListeningSelection()> read;
     std::function<void(bool,bool)> editPresentation;
@@ -90,10 +91,18 @@ public:
         const bool earDownmix=earDownmixAvailable&&!s.stereo;
         if(downmix.isEnabled())downmix.setToggleState(earDownmix,juce::dontSendNotification);else downmix.getToggleStateValue()=earDownmix;
         downmix.setEnabled(s.editable&&earDownmixAvailable);
-        presentation.clear(juce::dontSendNotification);
-        if(!s.headphones)presentation.addItem(juce::String::fromUTF8("일반 스피커 · BED·객체 / 룸 보정"),1);
-        presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · XTC 없음"):juce::String::fromUTF8("공간 처리 · 스피커 / XTC 없음"),2);
-        presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · 가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"),3);
+        if(presentation.getNumItems()==0||presentationHeadphones!=s.headphones)
+        {
+            presentationHeadphones=s.headphones;
+            presentation.clear(juce::dontSendNotification);
+            if(!s.headphones)presentation.addItem(juce::String::fromUTF8("일반 스피커 · BED·객체 / 룸 보정"),1);
+            presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · XTC 없음"):juce::String::fromUTF8("공간 처리 · 스피커 / XTC 없음"),2);
+            presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · 가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"),3);
+        }
+        const bool showTracking=s.headphones&&s.stereoXtc&&!s.spatialBypassed;
+        const bool measured=s.measuredYawCount>0;
+        const bool layoutChanged=format.isVisible()!=s.virtualAvrInput||tracking.isVisible()!=showTracking
+            ||trackingDistance.isVisible()!=(showTracking&&!measured)||xtc.isVisible();
         for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound})c->setVisible(s.virtualAvrInput);
         presentation.setTextWhenNothingSelected(juce::String::fromUTF8("재생 방식을 선택하세요"));
         presentation.setSelectedId(s.headphones&&s.bedDirect&&!s.spatialBypassed?0:!s.headphones&&(s.bedDirect||s.spatialBypassed)?1:s.xtc||s.stereoXtc?3:2,juce::dontSendNotification);
@@ -103,8 +112,6 @@ public:
             :s.stereo?juce::String::fromUTF8("이름이 FL/FR인 입력만 사용합니다. 다른 채널과 객체는 두 귀 신호에 합치지 않습니다.")
             :juce::String::fromUTF8("기존 가상 음장으로 채널과 객체를 두 귀 신호에 합칩니다.");
         presentation.setTooltip(presentation.getText()+"\n"+routeDescription);
-        const bool showTracking=s.headphones&&s.stereoXtc&&!s.spatialBypassed;
-        const bool measured=s.measuredYawCount>0;
         tracking.setVisible(showTracking);trackingDistance.setVisible(showTracking&&!measured);
         tracking.setButtonText(!measured?juce::String::fromUTF8("스테레오 XTC 추적: 현재 BRIR + XTC"):
             s.stereoXtcTracking?juce::String::fromUTF8("실측 각도를 쓰려면 모델 추적 끄기"):
@@ -126,13 +133,20 @@ public:
         const auto text=s.headphones&&s.bedDirect?juce::String::fromUTF8("저장된 헤드폰 + 일반 스피커 설정은 유효하지 않습니다. 헤드폰 재생 방식을 선택하세요.")
             :localError.isNotEmpty()?localError:s.virtualAvrInput&&s.windowsBusy?juce::String::fromUTF8("SPARC Windows 형식 확인·적용 중..."):s.windowsStatus;
         status.setText(text,juce::dontSendNotification);status.setTooltip(text);
-        resized();
+        if(layoutChanged)resized();
         const auto preferred=getPreferredHeight();
         if(lastPreferredHeight!=preferred){lastPreferredHeight=preferred;if(onPreferredHeightChanged)onPreferredHeightChanged();}
     }
     void resized() override
     {
-        auto area=getLocalBounds();auto row=area.removeFromTop(32);downmix.setBounds(row.removeFromLeft(210));presentation.setBounds(row);area.removeFromTop(5);
+        auto area=getLocalBounds();auto row=area.removeFromTop(32);
+        if(getWidth()<=stackedWidth)
+        {
+            presentation.setBounds(row);area.removeFromTop(5);
+            downmix.setBounds(area.removeFromTop(32));
+        }
+        else {downmix.setBounds(row.removeFromLeft(210));presentation.setBounds(row);}
+        area.removeFromTop(5);
         if(format.isVisible())
         {
             row=area.removeFromTop(32);label.setBounds(row.removeFromLeft(110));
@@ -150,6 +164,8 @@ private:
     juce::Label label,levelLabel,status;juce::ComboBox format;juce::TextButton refreshButton,windowsSound;
     juce::ToggleButton xtc,downmix;juce::ComboBox presentation;juce::Slider level;juce::String localError;
     juce::ToggleButton tracking;juce::ComboBox trackingDistance;
+    static constexpr int stackedWidth=480;
+    bool presentationHeadphones=false;
     int lastPreferredHeight=-1;
 };
 }

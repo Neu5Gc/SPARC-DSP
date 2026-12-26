@@ -10,6 +10,7 @@
 
 namespace xtc
 {
+namespace measurement_ui { void notifyMicrophoneChanged (MeasurementAudioEngine&); }
 class OutputDeviceSelectorComponent;
 class PhysicalInputChannelsComponent;
 
@@ -74,7 +75,8 @@ private:
     void saveInputSourceState() const;
     void saveAuxOutputState() const;
     juce::String buildLoopbackStatusText() const;
-    juce::String buildAuxOutputStatusText (int index) const;
+    void refreshAuxOutputPresentation (int index);
+    juce::String buildAuxOutputStatusText (int index, const AuxOutputDeviceDiagnostics&) const;
     void refreshOutputSelectors();
     void rebuildAuxOutputSelectors();
     bool isDeviceEditingBlocked() const noexcept;

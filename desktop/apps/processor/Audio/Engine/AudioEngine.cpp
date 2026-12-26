@@ -3038,16 +3038,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         ? juce::jmax (1, compiledRoutingPlan.activeInputCount)
         : juce::jmin (WasapiLoopbackCapture::maximumCapturedChannels, juce::jmax (1, numInputChannels));
     const auto sourceChannels = juce::jmax (programBusWidth, compiledRoutingPlan.activeInputCount);
-    const auto primaryOutputChannels = juce::jmax (0, numOutputChannels);
-    const auto auxOutputChannels = getAuxOutputChannelCount();
-    const auto aggregateOutputChannels = juce::jmax (primaryOutputChannels + auxOutputChannels,
-                                                      (int) compiledRoutingPlan.outputChannels.size());
+    const auto logicalOutputs = (int) compiledRoutingPlan.outputChannels.size();
     if (! hasPreparedCapacity (inputBuffer, inputChannels, numSamples)
         || ! hasPreparedCapacity (programBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (fadingProgramBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (postXtcBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (staticTransitionOldPostXtcBuffer, programBusWidth, numSamples)
-        || ! hasPreparedCapacity (renderedOutputBuffer, juce::jmax (1, aggregateOutputChannels), numSamples))
+        || logicalOutputs <= 0 || (size_t) logicalOutputs >= outputViewsByWidth.size()
+        || ! hasPreparedCapacity (renderedOutputBuffer, logicalOutputs, numSamples))
     {
         inputPeaks.clear();
         for (int channel = 0; channel < numOutputChannels; ++channel)
@@ -3062,7 +3060,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     auto& programBusBlock = programBusBlockView;
     auto& fadingProgramBusBlock = fadingProgramBusBlockView;
     auto& postXtcBlock = postXtcBlockView;
-    auto& renderedOutputBlock = renderedOutputBlockView;
+    auto& views = outputViewsByWidth[(size_t) logicalOutputs];
+    auto& renderedOutputBlock = views.rendered;
+    auto& correctedExcitationView = views.excitation;
+    auto& rawReferenceView = views.reference;
     inputBlock.setDataToReferTo (inputBuffer.getArrayOfWritePointers(), inputChannels, numSamples);
     programBusBlock.setDataToReferTo (programBusBuffer.getArrayOfWritePointers(), sourceChannels, numSamples);
     fadingProgramBusBlock.setDataToReferTo (
@@ -3075,7 +3076,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         programBusWidth,
         numSamples);
     renderedOutputBlock.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                          renderedOutputBuffer.getNumChannels(),
+                                          logicalOutputs,
                                           numSamples);
     inputBlock.clear();
     programBusBlock.clear();
@@ -3477,7 +3478,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                  postXtcBlock,
                                  1.0f,
                                  renderedOutputBlock.getArrayOfWritePointers(),
-                                 renderedOutputBlock.getNumChannels(),
+                                 logicalOutputs,
                                  numSamples,
                                  false,
                                  correctedVerification ? &correctedExcitationView : nullptr,
@@ -3750,8 +3751,17 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
     const auto retiredOutputMatrices=outputMatrixRuntime.resetForDevice();
     correctedExcitationBuffer.setSize(outputBufferChannels, maximumBlockSize);
     rawReferenceBuffer.setSize(outputBufferChannels, maximumBlockSize);
-    correctedExcitationView.setDataToReferTo(correctedExcitationBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
-    rawReferenceView.setDataToReferTo(rawReferenceBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
+    // JUCE can allocate a channel pointer array when a narrowed view grows
+    // again. Prepare each reconnect width here, then only vary sample length.
+    outputViewsByWidth.clear();
+    outputViewsByWidth.resize ((size_t) outputBufferChannels + 1);
+    for (int width = 1; width <= outputBufferChannels; ++width)
+    {
+        auto& views = outputViewsByWidth[(size_t) width];
+        views.rendered.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+        views.excitation.setDataToReferTo (correctedExcitationBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+        views.reference.setDataToReferTo (rawReferenceBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+    }
     inputBlockView.setDataToReferTo (inputBuffer.getArrayOfWritePointers(),
                                      inputBuffer.getNumChannels(),
                                      maximumBlockSize);
@@ -3769,9 +3779,6 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
         staticTransitionOldPostXtcBuffer.getArrayOfWritePointers(),
         staticTransitionOldPostXtcBuffer.getNumChannels(),
         maximumBlockSize);
-    renderedOutputBlockView.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                              renderedOutputBuffer.getNumChannels(),
-                                              maximumBlockSize);
     // Audio is stopped on this lifecycle path, so a superseded transition can
     // be destroyed and the active front end can be re-prepared in place.
     fadingFrontEndRuntime.reset();

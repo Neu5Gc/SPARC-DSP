@@ -312,6 +312,7 @@ public:
     void setPlaybackOutputGains(const std::array<float,32>& gains) noexcept
     {for(size_t i=0;i<gains.size();++i)playbackOutputGains[i].store(std::isfinite(gains[i])?std::clamp(gains[i],0.f,1.f):0.f,std::memory_order_release);}
     void setSystemPresetMuted(bool mute) noexcept { systemPresetMuteRequested.store(mute); }
+    bool isAudioDeviceRunning() const noexcept { return audioDeviceRunning.load (std::memory_order_acquire); }
     bool isSystemPresetMuteSettled() const noexcept { return systemPresetMuteRequested.load() && (systemPresetGain.load() <= 0.000001f || !audioDeviceRunning.load()); }
     bool isSystemPresetTransactionActive() const noexcept { return systemPresetMuteRequested.load(); }
     std::uint64_t getProcessedOutputSamples() const noexcept { return processedOutputSamples.load(); }
@@ -547,13 +548,16 @@ private:
     juce::AudioBuffer<float> staticTransitionOldPostXtcBuffer;
     juce::AudioBuffer<float> renderedOutputBuffer;
     juce::AudioBuffer<float> correctedExcitationBuffer, rawReferenceBuffer;
-    juce::AudioBuffer<float> correctedExcitationView, rawReferenceView;
+    struct OutputBlockViews
+    {
+        juce::AudioBuffer<float> rendered, excitation, reference;
+    };
+    std::vector<OutputBlockViews> outputViewsByWidth;
     juce::AudioBuffer<float> inputBlockView;
     juce::AudioBuffer<float> programBusBlockView;
     juce::AudioBuffer<float> fadingProgramBusBlockView;
     juce::AudioBuffer<float> postXtcBlockView;
     juce::AudioBuffer<float> staticTransitionOldPostXtcBlockView;
-    juce::AudioBuffer<float> renderedOutputBlockView;
     RoutingState routingState;
     juce::String physicalResponseIdentity="physical-response-v1-neutral";
     CompiledRoutingPlan compiledRoutingPlan;

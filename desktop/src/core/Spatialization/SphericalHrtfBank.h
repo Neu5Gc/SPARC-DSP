@@ -64,7 +64,6 @@ public:
     // Missing v5 archive metadata means the original linear-delay behaviour.
     static Build read(juce::InputStream&,Interpolation=Interpolation::legacyLinear);
 private:
-    friend class AuditoryHrtfRefiner;
     Interpolation policy=Interpolation::phaseAligned;
     // Immutable, positive-frequency bodies with each node's ear delay removed.
     // Built off-thread and included in the existing runtime memory budget.

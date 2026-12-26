@@ -144,6 +144,17 @@ bool excitationSetContainsOnlyFiniteSamples (const std::array<std::vector<float>
         && sampleBufferContainsOnlyFiniteSamples (excitationSignals[1]);
 }
 
+bool validateProcessorRoute (MeasurementSignalRoute route, bool integrated, juce::String& error)
+{
+    if (integrated && route == MeasurementSignalRoute::deviceOutput)
+        error = "Integrated capture uses the processor hardware-output route.";
+    else if (! integrated && route == MeasurementSignalRoute::processorCorrectedOutput)
+        error = "Corrected verification requires the integrated processor.";
+    else
+        return true;
+    return false;
+}
+
 bool outputChannelIsAvailable (const juce::AudioIODevice& device,
                                MeasurementSignalRoute route,
                                int outputChannel,
@@ -706,6 +717,8 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
                                                          std::array<int, 2> inputChannels,
                                                          const void* workflowOwner)
 {
+    if (! validateProcessorRoute (target.route, isProcessorIntegrated(), error))
+        return false;
     if((target.purpose!=MeasurementExcitationPurpose::roomResponse&&target.purpose!=MeasurementExcitationPurpose::deviceResponse)
         ||(target.purpose==MeasurementExcitationPurpose::deviceResponse&&target.route!=MeasurementSignalRoute::processorOutput
             &&target.route!=MeasurementSignalRoute::deviceOutput))
@@ -788,6 +801,8 @@ bool MeasurementAudioEngine::startMeasurementLevelCheck (const std::array<std::v
     newState.active = true;
     newState.actionType = MeasurementActionType::levelCheck;
     newState.signalRoute = target.route;
+    if (target.route == MeasurementSignalRoute::processorCorrectedOutput)
+        newState.rawReferenceMask.assign (latestInputBlockCapacityForDevice (*device), 0);
     newState.purpose = target.purpose;
     newState.outputChannel = target.outputChannels[0];
     newState.levelCheckOutputChannels = target.outputChannels;
@@ -921,21 +936,13 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
     if (! normaliseMeasurementCaptureTimeline (plan, error))
         return false;
 
-    if (isProcessorIntegrated() && plan.route == MeasurementSignalRoute::deviceOutput)
-    {
-        error = "Integrated capture uses the processor hardware-output route.";
+    if (! validateProcessorRoute (plan.route, isProcessorIntegrated(), error))
         return false;
-    }
 
     auto inputChannelCount = 0;
     if (! validateMeasurementInputs (plan.inputChannels, inputChannelCount, error))
         return false;
 
-    if (plan.route == MeasurementSignalRoute::processorCorrectedOutput && ! isProcessorIntegrated())
-    {
-        error = "Corrected verification requires the integrated processor.";
-        return false;
-    }
     for (const auto& segment : plan.segments)
     {
         for (const auto channel : segment.outputChannels)
@@ -1030,6 +1037,7 @@ bool MeasurementAudioEngine::startSegmentedMeasurementCapture (MeasurementCaptur
 
 bool MeasurementAudioEngine::cancelMeasurementCapture (const void* workflowOwner)
 {
+    MeasurementState retired; // Destroy owned storage after the callback lock.
     const juce::ScopedLock lock (getDeviceManager().getAudioCallbackLock());
     if (! workflowLeaseAllows (
             measurementWorkflowOwner.load (std::memory_order_acquire), workflowOwner))
@@ -1041,7 +1049,7 @@ bool MeasurementAudioEngine::cancelMeasurementCapture (const void* workflowOwner
         diagnosticCaptureSamples.store (measurementState.writePosition, std::memory_order_release);
         diagnosticPlaybackSamples.store (measurementState.playbackPosition, std::memory_order_release);
     }
-    measurementState = {};
+    std::swap (retired, measurementState);
     measurementActive.store (false, std::memory_order_release);
     measurementSessionBusy.store (false, std::memory_order_release);
     activeActionType.store ((int) MeasurementActionType::none, std::memory_order_release);
@@ -1415,9 +1423,7 @@ void MeasurementAudioEngine::finishMeasurementFromAudioThread (CompletionReason 
 
 void MeasurementAudioEngine::dispatchPendingMeasurementCompletion()
 {
-    MeasurementCompletionCallback callback;
-    MeasurementCaptureResult result;
-
+    MeasurementState finished;
     {
         // Completion owns vectors and callbacks, so transfer them on the message
         // thread while callbacks are paused instead of moving/destructing them in
@@ -1426,27 +1432,26 @@ void MeasurementAudioEngine::dispatchPendingMeasurementCompletion()
         if (! measurementState.completionPending)
             return;
 
-        result.sampleRate = measurementState.sampleRate;
-        result.outputChannel = measurementState.outputChannel;
-        result.inputChannels = measurementState.inputChannels;
-        result.measurementMicrophoneId = measurementState.measurementMicrophoneId;
-        result.independentMicrophoneClock = result.measurementMicrophoneId.isNotEmpty();
-        result.measurementMicrophoneName = measurementState.measurementMicrophoneName;
-        result.inputChannelCount = measurementState.inputChannelCount;
-        fillResultDiagnosticsFromState (result, measurementState);
-
-        if (measurementState.completionReason == CompletionReason::completed)
-            result.recordedInputs = std::move (measurementState.recordedInputs);
-        else
-            result.error = completionErrorForReason (measurementState.completionReason);
-
-        callback = std::move (measurementState.callback);
-        deactivateStatePreservingAudioThreadBuffers (measurementState);
+        std::swap (finished, measurementState);
         measurementSessionBusy.store (false, std::memory_order_release);
     }
 
-    if (callback)
-        callback (std::move (result));
+    MeasurementCaptureResult result;
+    result.sampleRate = finished.sampleRate;
+    result.outputChannel = finished.outputChannel;
+    result.inputChannels = finished.inputChannels;
+    result.measurementMicrophoneId = finished.measurementMicrophoneId;
+    result.independentMicrophoneClock = result.measurementMicrophoneId.isNotEmpty();
+    result.measurementMicrophoneName = finished.measurementMicrophoneName;
+    result.inputChannelCount = finished.inputChannelCount;
+    fillResultDiagnosticsFromState (result, finished);
+    if (finished.completionReason == CompletionReason::completed)
+        result.recordedInputs = std::move (finished.recordedInputs);
+    else
+        result.error = completionErrorForReason (finished.completionReason);
+
+    if (finished.callback)
+        finished.callback (std::move (result));
 }
 
 void MeasurementAudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputChannelData,

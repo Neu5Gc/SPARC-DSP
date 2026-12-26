@@ -164,10 +164,6 @@ void ProjectToolbarComponent::refresh()
     const bool showCancel=project->cancellationAvailable();
     if(cancel.isVisible()!=showCancel){cancel.setVisible(showCancel);resized();}
 }
-bool ProjectToolbarComponent::handleShortcutKeyPress(const juce::KeyPress& key)
-{
-    juce::ignoreUnused(key);return false;
-}
 void ProjectToolbarComponent::paint(juce::Graphics& g){g.fillAll(ui::cardColour());}
 void ProjectToolbarComponent::resized()
 {

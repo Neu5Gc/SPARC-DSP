@@ -15,6 +15,15 @@ namespace xtc::spatial
 {
 namespace
 {
+// The native renderer validates routing-only input. Keep the editable upmix
+// selection and the per-cell FIR assignments in the configuration we submit.
+SpatialConfiguration nativeValidationInput(SpatialConfiguration value)
+{
+    value.upmixMode=UpmixMode::routingOnly;
+    value.upmixBypassed=false;
+    return value;
+}
+
 // A source-editor refresh must not erase pending field controls. Only replace a
 // control when its corresponding source value changes, or the Project is locked.
 template <typename Control,typename Value,typename Setter>
@@ -220,7 +229,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     listeningControls.editAtmos=[this](double db,juce::String& error){return editAtmosGain&&editAtmosGain(db,error);};
     processing.setComponentID("renderer.processing");
     for(auto* component:std::initializer_list<juce::Component*>{&subtitle,&sourceLabel,&inputLabel,&directionLabel,&outputLabel,&fieldLabel,&eventLabel,
-        &candidates,&inputs,&directions,&destination,&mode,&length,&timing,&details,&loadButton,&importButton,&eqButton,&sourceButton,&timingButton,&keepEq,&autoGain,&speakerXtc,&outputTrim,&pcmOrder,&directPolicy,&autoApply,&virtualXtcSettings,scene.get()})panel.addAndMakeVisible(component);
+        &candidates,&inputs,&directions,&destination,&mode,&length,&timing,&details,&loadButton,&importButton,&eqButton,&sourceButton,&timingButton,&keepEq,&autoGain,&speakerXtc,&outputTrim,&pcmOrder,&directPolicy,&virtualXtcSettings,scene.get()})panel.addAndMakeVisible(component);
     panel.addChildComponent(prepareBrirButton);panel.addChildComponent(originalBrirButton);panel.addChildComponent(brirPreparationSummary);
     prepareBrirButton.setComponentID("renderer.brirPreparation.prepare");originalBrirButton.setComponentID("renderer.brirPreparation.original");
     brirPreparationSummary.setComponentID("renderer.brirPreparation.summary");brirPreparationSummary.setMinimumHorizontalScale(1.f);
@@ -306,7 +315,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     autoGain.setButtonText(juce::String::fromUTF8("우회 경로와 레벨 맞춤"));autoGain.setColour(juce::ToggleButton::textColourId,ui::textColour());
     outputTrim.setRange(-24,24,.1);outputTrim.setSliderStyle(juce::Slider::LinearHorizontal);outputTrim.setTextBoxStyle(juce::Slider::TextBoxRight,false,78,24);outputTrim.setTextValueSuffix(" dB");outputTrim.setTooltip("Common field output trim. Does not change the physical XTC calibration.");
     keepEq.setButtonText(juce::String::fromUTF8("헤드폰 보정"));keepEq.setColour(juce::ToggleButton::textColourId,ui::textColour());
-    for(auto* toggle:{&keepEq,&autoGain,&speakerXtc,&autoApply})
+    for(auto* toggle:{&keepEq,&autoGain,&speakerXtc})
     {
         toggle->setColour(juce::ToggleButton::textColourId,ui::textColour());
         toggle->setColour(juce::ToggleButton::tickColourId,ui::darkTickColour());
@@ -331,7 +340,6 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     decoderReference.addItem(juce::String::fromUTF8("방 기준: 별도 짧은 창"),2);
     decoderReference.setTooltip("Choose the response used to synthesize Early and Late. Separate uses a short measured window before Direct decay processing; audible Direct keeps its own policy. Timbre and level may change. This is not a measured anechoic HRIR.");
     decoderReferenceStatus.setColour(juce::Label::textColourId,ui::textColour());
-    autoApply.setButtonText(juce::String::fromUTF8("편집 내용 자동 적용"));autoApply.setToggleState(true,juce::dontSendNotification);autoApply.setTooltip("Prepare after edits settle for 650 ms. Playback retains its installed filters until the replacement is ready. Project save stores exact prepared filters.");
     virtualXtcSettings.setButtonText(juce::String::fromUTF8("가상 XTC 설정..."));virtualXtcSettings.onClick=[this]{openVirtualXtc();};
     const juce::String names[]={juce::String::fromUTF8("직접음 (dB)"),juce::String::fromUTF8("초기 반사 / 직접음 (dB)"),juce::String::fromUTF8("후기 잔향 / 직접음 (dB)"),juce::String::fromUTF8("짧은 창 (ms)"),juce::String::fromUTF8("초기 반사 저역통과 (Hz)"),juce::String::fromUTF8("초기 반사 전역통과"),juce::String::fromUTF8("잔향 사전 지연 (ms)"),juce::String::fromUTF8("저역 RT60 (s)"),juce::String::fromUTF8("고역 RT60 (s)"),juce::String::fromUTF8("감쇠 (Hz)"),juce::String::fromUTF8("후기 잔향 폭"),juce::String::fromUTF8("공간 시드")};
     constexpr double ranges[][3]={{-60,12,.1},{-60,6,.1},{-60,6,.1},{.5,10,0},{500,20000,10},{-.8,.8,.01},{0,200,.5},{.1,3,.01},{.05,3,.01},{200,12000,10},{.05,2,.01},{0,1000000,1}};
@@ -448,7 +456,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     directions.onChange=[this]{updatePreview();scheduleApply();};directPolicy.onChange=[this]{updateEnabled();resized();scheduleApply();};length.onChange=timing.onChange=pcmOrder.onChange=[this]{scheduleApply();};
     decoderReference.onChange=[this]{updateEnabled();resized();scheduleApply();};
     for(auto& slider:parameters)slider.onValueChange=[this]{scheduleApply();};
-    keepEq.onClick=[this]{scheduleApply();};speakerXtc.onClick=[this]{editListeningSelection(listeningStereo,speakerXtc.getToggleState());};autoApply.onClick=[this]{if(autoApply.getToggleState())scheduleApply();else applyDue=0;};
+    keepEq.onClick=[this]{scheduleApply();};speakerXtc.onClick=[this]{editListeningSelection(listeningStereo,speakerXtc.getToggleState());};
     loadButton.onClick=[this]{browse();};importButton.onClick=[this]{importResponses();if(responseEditorOpen&&responseImporter)viewport.setViewPosition(0,responseImporter->getY());};applyButton.onClick=[this]{requestApply();};bypassButton.onClick=[this]{requestBypass();};
     eqButton.onClick=[this]{openHeadphoneCorrection();};
     sourceButton.onClick=[this]{openSourceTone();};
@@ -711,8 +719,14 @@ void SpatialRendererComponent::timerCallback()
         else if(sceneButton.isVisible()!=hardware){updateEnabled();resized();}
     }
     if(applyDue>0&&juce::Time::getMillisecondCounterHiRes()>=applyDue){applyDue=0;juce::String error;requestApply(error);}
-    if(!pending){if(!isShowing()&&applyDue==0)stopTimer();return;}if(!pending->ready.load())return;
-    auto job=std::move(pending);if(!isShowing())stopTimer();
+    if(pending&&!pending->ready.load())return;
+    if(applyDue==0)
+    {
+        if(!isShowing())stopTimer();
+        else if(getTimerInterval()!=100)startTimerHz(10);
+    }
+    if(!pending)return;
+    auto job=std::move(pending);
     if(!job->result){setStatus("Package could not be loaded: "+job->result.error);updateEnabled();return;}
     if(job->apply)
     {
@@ -723,8 +737,23 @@ void SpatialRendererComponent::timerCallback()
             const auto found=std::find_if(job->result.presets.begin(),job->result.presets.end(),[&](const auto& p){return p.id==job->presetId;});
             SpatialConfiguration next;juce::String error;
             if(found==job->result.presets.end())setStatus("Candidate identity changed.");
-            else if(!configureRendererPreset(configuration,*found,job->input,job->direction,job->retainEq,next,error))setStatus(error);
-            else if(onApplyPreset){next.destination=job->destination;next.speakerXtcEnabled=job->useXtc;next.rendererMode=RendererMode::spatial;next.roleManagedOutputs=true;next.fixedRmsGain=true;next.spatialAutoGain=true;next.spatialGainTrimDb=0;next.headphoneGainDb=0;next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;for(auto& cell:next.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}setStatus("Preparing package field for the selected output adapter...");submitPlaybackConfiguration(next);}
+            else if(!configureRendererPreset(nativeValidationInput(configuration),*found,job->input,job->direction,job->retainEq,next,error))setStatus(error);
+            else if(onApplyPreset)
+            {
+                // A package supplies the field. Keep the user's gain and input authoring.
+                next.spatialAutoGain=configuration.spatialAutoGain;
+                next.spatialGainTrimDb=configuration.spatialGainTrimDb;
+                next.upmixMode=configuration.upmixMode;
+                next.upmixBypassed=configuration.upmixBypassed;
+                next.matrix=configuration.matrix;
+                next.destination=job->destination;
+                next.speakerXtcEnabled=job->useXtc;
+                next.rendererMode=RendererMode::spatial;
+                next.roleManagedOutputs=true;
+                next.fixedRmsGain=true;
+                setStatus("Preparing package field for the selected output adapter...");
+                submitPlaybackConfiguration(next);
+            }
         }
     }
     else
@@ -1003,7 +1032,7 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
     next.enabled=true;next.rawBrirPlayback=true;next.projectWorkflow=true;next.sharedModel=false;
     next.roleManagedOutputs=true;next.fixedRmsGain=true;
     const bool virtualStereo=destination.getSelectedId()==1&&speakerXtc.getToggleState();
-    next.headphoneRoom.mode=virtualStereo?1:0;next.headphoneRoom.matchReferenceLevel=false;
+    next.headphoneRoom.mode=virtualStereo?1:0;
     if(virtualStereo){next.rendererMode=RendererMode::spatial;next.headphoneRoom.useSpeakerGenerator=true;}
     if(regenerateVirtualReference&&virtualStereo&&!next.spatialBypassed)next.headphoneRoom.physicalReferencePlayback=true;
     if(virtualStereo&&next.inputCount<2)return reject("Virtual Stereo XTC requires two active inputs.");
@@ -1011,21 +1040,17 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
     next.continuousBrir=modelledField.getToggleState(); // Retain the preference while auditioning Stereo or XTC.
     next.speakerXtcEnabled=processing.getSelectedId()!=4&&(next.rendererMode==RendererMode::xtcOnly||speakerXtc.getToggleState());
     if(processing.getSelectedId()==4){next.stereoListening=false;next.stereoXtc=false;next.stereoXtcTracking=false;next.destination=RenderDestination::speakers;next.field.enabled=false;next.headphoneRoom.mode=0;next.speakerXtcEnabled=false;}
-    next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;
-    clearRetiredNativeInputProcessing(next);
-    for(auto& cell:next.matrix){cell.impulseFile.clear();cell.impulseChannel=0;}
-    next.rawHeadphoneEqEnabled=keepEq.getToggleState();next.spatialAutoGain=true;next.spatialGainTrimDb=0;next.spatialBypassGainDb=0;next.headphoneGainDb=0;
+    next.rawHeadphoneEqEnabled=keepEq.getToggleState();
     if((!usesHardwareInput||usesHardwareInput())&&!next.stereoListening&&inputs.getSelectedId()!=1)
     {
         if(inputs.getSelectedId()==2&&next.inputCount<2)return reject("Stereo input requires two active inputs.");
-        next.upmixMode=UpmixMode::routingOnly;next.upmixBypassed=false;next.matrix.clear();
         next.virtualLayout=inputs.getSelectedId()==3&&directions.getText()=="BC"?LayoutKind::monoRear:LayoutKind::combined;
-        if(inputs.getSelectedId()==2)next.matrix={{0,"FL",1},{1,"FR",1}};else next.matrix={{0,directions.getText().toStdString(),1}};
         next.scene.sources.clear();
         if(inputs.getSelectedId()==2)next.scene.sources=pcmScene(2,false);
         else {const auto catalogue=channelCatalogue();const int at=findChannel(catalogue,directions.getText().toStdString());if(at<0)return reject("Choose an object direction.");const auto& d=catalogue.channels[(size_t)at];next.scene.sources.push_back({"Object 1",0,SceneSourceKind::object,{d.azimuthDegrees,d.elevationDegrees,1},1,0});}
     }
-    SpatialConfiguration checked;if(!deserialise(serialise(next),checked,error))return reject(error);
+    // Validate the native playback projection without replacing the editable input settings.
+    SpatialConfiguration checked;if(!deserialise(serialise(nativeValidationInput(next)),checked,error))return reject(error);
     setStatus("Preparing Renderer; existing playback remains active...");return submitPlaybackConfiguration(next,&error);
 }
 bool SpatialRendererComponent::submitPlaybackConfiguration(const SpatialConfiguration& next,juce::String* failure)
@@ -1332,7 +1357,10 @@ void SpatialRendererComponent::resized()
     const bool resolveHrtf=measuredHeadphones&&configuration.learnedHrtfEnabled;
     const bool fieldVisible=spatialMode||trackedStereo||resolveHrtf;
     const bool assets=(spatialMode||virtualStereo)&&!workbenchMode;
-    const int listeningControlsHeight=listeningControls.getPreferredHeight();
+    const int monitorWidth=inner>=1150?340:300,basisSide=360;
+    const bool stackedWorkbench=workbenchMode&&inner<900;
+    const int listeningWidth=workbenchMode?(stackedWorkbench?inner:monitorWidth):leftWidth-36;
+    const int listeningControlsHeight=listeningControls.getPreferredHeight(listeningWidth);
     const int listeningHeight=listeningControlsHeight;
     const int monitorAllowance=workbenchMode?0:266;
     const bool exportAlias=!workbenchMode&&!ui::usesCanonicalNavigation(*this);
@@ -1343,7 +1371,6 @@ void SpatialRendererComponent::resized()
     const int topHeight=topBase+(importHeight?importHeight+16:0);
     const bool showXtc=destination.getSelectedId()==2&&speakerXtc.getToggleState()&&(!workbenchMode||workspaceSurface==WorkspaceSurface::speakerPhysicalXtc);
     const int tools=showXtc&&outputTools&&outputHeight?outputHeight(inner):0;
-    const int monitorWidth=inner>=1150?340:300,basisSide=360;
     const bool editableScene=sceneEditor&&sceneEditor->isSceneEditable();
     const bool roomIsPrimary=workbenchMode&&!editableScene;
     const bool wideHierarchy=workbenchMode&&editableScene&&inner>=720+monitorWidth+basisSide+32;
@@ -1362,7 +1389,6 @@ void SpatialRendererComponent::resized()
     const int referenceHeight=referenceVisible?74:0;
     const int fieldHeight=(fieldVisible?((modelledActive||trackedStereo||resolveHrtf)?164:88)+36*gridRows+(showRoom?38+36*roomRows:0)+78+directionalHeight:referenceVisible?24:0)+referenceHeight;
     const bool basisColumn=inner>=1280;
-    const bool stackedWorkbench=workbenchMode&&inner<900;
     const bool sourceActions=workbenchMode&&(spatialMode||virtualStereo);
     const bool presetChoices=candidates.getNumItems()>1;
     const int presetHeight=workbenchMode&&spatialMode?(presetChoices&&inner<620?92:40):0;
@@ -1375,7 +1401,7 @@ void SpatialRendererComponent::resized()
     const int contentHeight=16+topHeight+16+fieldHeight+(tools?tools+42:0)+workbenchHeight+(workbenchMode?208:0);
     if(!workbenchMode)panel.setSize(width,std::max(contentHeight,viewport.getHeight()));
     if(inputMonitor)inputMonitor->setBounds(16,16,leftWidth,254);
-    subtitle.setVisible(false);scene->setVisible(false);autoApply.setVisible(false);
+    subtitle.setVisible(false);scene->setVisible(false);
     details.setVisible(false); // Full provenance remains available in the report.
     const auto sourceCard=juce::Rectangle<int>(16,16+monitorAllowance,leftWidth,leftHeight-monitorAllowance);
     auto left=sourceCard.reduced(18,12);
@@ -1526,7 +1552,6 @@ void SpatialRendererComponent::resized()
         if(sceneEditor){sceneEditor->setVisible(editableScene);sceneEditor->setBounds(16,16+presetHeight,editorWidth,stackedWorkbench||wideHierarchy?sceneHeight:workbenchHeight-presetHeight-24);}
         const int monitorX=stackedWorkbench?16:16+inner-monitorWidth;
         const int listeningY=stackedWorkbench?32+presetHeight+sceneHeight:16+presetHeight;
-        const int listeningWidth=stackedWorkbench?inner:monitorWidth;
         listeningControls.setVisible(true);listeningControls.setBounds(monitorX,listeningY,listeningWidth,listeningControlsHeight);
 
         if(inputMonitor){inputMonitor->setVisible(true);inputMonitor->setBounds(monitorX,listeningY+8+listeningHeight,listeningWidth,180);}

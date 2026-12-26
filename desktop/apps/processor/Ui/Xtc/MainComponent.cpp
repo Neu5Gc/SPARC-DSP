@@ -603,19 +603,13 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         if (headTrackingPageRequested) headTrackingPageRequested();
     };
 
-    for (auto* button : { &loadMeasurementButton, &exportSharedHrirButton, &exportFiltersButton, &sharedTrackingHrirButton, &clearFiltersButton, &bypassXtcFilterButton,
-                          &newPresetButton, &savePresetButton, &deletePresetButton })
+    for (auto* button : { &loadMeasurementButton, &exportSharedHrirButton, &exportFiltersButton, &sharedTrackingHrirButton, &clearFiltersButton, &bypassXtcFilterButton })
     {
         addAndMakeVisible (*button);
         ui::styleSecondaryButton (*button);
     }
 
-    ui::stylePrimaryButton (savePresetButton);
-    ui::styleDangerButton (deletePresetButton);
     ui::styleDangerButton (clearFiltersButton);
-    addAndMakeVisible (presetBox);
-    if(appStateStore.isProjectSession())
-        for(juce::Component* c:std::initializer_list<juce::Component*>{&presetBox,&newPresetButton,&savePresetButton,&deletePresetButton})c->setVisible(false);
     loadMeasurementButton.setComponentID("xtc.importBrir");
     sourceSummaryLabel.setComponentID("xtc.sourceSummary");
     ui::stylePrimaryButton (loadMeasurementButton);
@@ -667,7 +661,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
     }
 
-    for (auto* label : { &preampLabel, &trGainLabel, &bypassGainLabel, &filterLengthLabel, &designDelayLabel,
+    for (auto* label : { &preampLabel, &bypassGainLabel, &filterLengthLabel, &designDelayLabel,
                          &designFdwCyclesLabel, &publicStaticMaximumColorationLabel,
                          &publicStaticMinimumRegularizationLabel,
                          &designConditioningModeLabel, &designTimeWindowLabel, &modeLabel, &sourceFamilyLabel })
@@ -684,9 +678,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     preampLabel.setText (juce::String::fromUTF8("XTC 입력 게인"), juce::dontSendNotification);
     preampSlider.setTooltip ("Gain applied before XTC. Check Runtime Peak for actual output overload. "
                             "Worst-case FIR estimates are informational and never force XTC bypass.");
-    trGainLabel.setText (juce::String::fromUTF8("TR 게인 차이"), juce::dontSendNotification);
-    trGainSlider.setComponentID ("trGainOffset");
-    trGainSlider.setTooltip ("Extra gain for TR outputs only, after TR processing and before output protection. Excluded from measurement. Default 0 dB.");
     bypassGainLabel.setText (juce::String::fromUTF8("우회 게인 차이"), juce::dontSendNotification);
     filterLengthLabel.setText (juce::String::fromUTF8("필터 길이"), juce::dontSendNotification);
     designDelayLabel.setText (juce::String::fromUTF8("필터 지연"), juce::dontSendNotification);
@@ -723,7 +714,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         slider.setDoubleClickReturnValue (true, reset);
     };
 
-    for (auto* slider : { &preampSlider, &trGainSlider, &bypassGainSlider, &designDelaySlider,
+    for (auto* slider : { &preampSlider, &bypassGainSlider, &designDelaySlider,
                           &designFdwCyclesSlider, &designTimeWindowSlider,
                           &publicStaticMaximumColorationSlider,
                           &publicStaticMinimumRegularizationSlider })
@@ -738,7 +729,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
                  0.1,
                  " dB",
                  -6.0);
-    setupSlider (trGainSlider, -24.0, 12.0, 0.1, " dB", 0.0);
     setupSlider (bypassGainSlider, -24.0, 12.0, 0.1, " dB", 0.0);
     for (auto* slider : { &preampSlider, &bypassGainSlider })
     {
@@ -746,8 +736,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         slider->setTextBoxStyle (juce::Slider::TextBoxLeft, false, 104, 32);
         slider->setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_AutoDirection);
     }
-    trGainSlider.setVisible (false);
-    trGainLabel.setVisible (false);
     bypassGainSlider.setTooltip ("Level offset when Speaker XTC is bypassed. The active XTC signal keeps its Preamp setting.");
     setupSlider (designDelaySlider, 0.0, 4095.0, 1.0, " samples", 2048.0);
     setupSlider (designFdwCyclesSlider, 1.0, 12.0, 0.1, " cycles", 6.0);
@@ -874,14 +862,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         queueAutoDesignRefresh();
     };
 
-    presetBox.setEditableText (true);
-    presetBox.onChange = [this]
-    {
-        const auto index = presetBox.getSelectedItemIndex();
-        if (juce::isPositiveAndBelow (index, (int) xtcPresets.size()))
-            applyPreset (xtcPresets[(size_t) index]);
-    };
-
     sharedTrackingHrirButton.onClick = [this] { openSharedHrirSettingsDialog(); };
     loadMeasurementButton.onClick = [this]
     {
@@ -922,9 +902,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         audioEngine.setInputChannelMuted (1, muteRightToggle.getToggleState());
         saveStateToStore();
     };
-    newPresetButton.onClick = [this] { savePresetAsNew(); };
-    savePresetButton.onClick = [this] { savePresetOverwrite(); };
-    deletePresetButton.onClick = [this] { deleteSelectedPreset(); };
 
     restoreStateFromStore();
     refreshModeUi();
@@ -935,7 +912,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     }
     updateMeasurementText();
     refreshDelayRange();
-    refreshPresetOptions();
     if(appStateStore.isProjectSession())
         for(const auto source:{MeasurementCacheLoadCoordinator::Source::brir,MeasurementCacheLoadCoordinator::Source::headTrackedBundle})
         {
@@ -1054,7 +1030,6 @@ MainComponent::~MainComponent()
     stopTimer();
     audioEngine.removeChangeListener (this);
     flushStateToStore (true);
-    appStateStore.saveXtcPresets (xtcPresets);
     cacheLoadCoordinator.supersedeAll();
     cacheLoadPool.removeAllJobs (true, 5000);
     designPool.removeAllJobs (true, 2000);
@@ -1064,8 +1039,7 @@ std::array<int, 7> MainComponent::getCardHeights (int width) const
 {
     return { spatializerHeaderHeight, getMeasurementCardHeight (width), 210,
              headModelItdToggle.isVisible() ? 174 : 96, getSettingsCardHeight (width), 132,
-             86 + (appStateStore.isProjectSession() ? 0 : 38)
-                 + (isHeadTrackingModeSelected() ? 38 : 0) };
+             86 + (isHeadTrackingModeSelected() ? 38 : 0) };
 }
 
 int MainComponent::getPreferredContentHeight (int width) const
@@ -1389,7 +1363,6 @@ void MainComponent::resized()
     };
     preampLabel.setVisible(false);preampSlider.setVisible(false);
     bypassGainLabel.setVisible(false);bypassGainSlider.setVisible(false);
-    trGainLabel.setBounds ({}); trGainSlider.setBounds ({});
     auto muteRow = levels.removeFromTop (36);
     muteLeftToggle.setBounds (muteRow.removeFromLeft (114));
     muteRightToggle.setBounds (muteRow.removeFromLeft (114));
@@ -1465,15 +1438,6 @@ void MainComponent::resized()
     if (bypassXtcFilterButton.isVisible())
     { bypassXtcFilterButton.setBounds (files.removeFromLeft (150)); files.removeFromLeft (8); }
     exportFiltersButton.setBounds (files.removeFromLeft (230));
-    presetBox.setBounds ({}); newPresetButton.setBounds ({}); savePresetButton.setBounds ({}); deletePresetButton.setBounds ({});
-    if (!appStateStore.isProjectSession())
-    {
-        auto presets = actions.removeFromTop (32); actions.removeFromTop (6);
-        deletePresetButton.setBounds (presets.removeFromRight (90)); presets.removeFromRight (6);
-        savePresetButton.setBounds (presets.removeFromRight (80)); presets.removeFromRight (6);
-        newPresetButton.setBounds (presets.removeFromRight (80)); presets.removeFromRight (8);
-        presetBox.setBounds (presets);
-    }
     headTrackingMonitorButton.setBounds (headTrackingMonitorButton.isVisible() ? actions.removeFromTop (32) : juce::Rectangle<int>());
 }
 
@@ -1784,7 +1748,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
             (double) metadata.getProperty ("rawLateralSpan", {}), (int) metadata.getProperty ("leftDirectionSign", {}),
             metadata.getProperty ("trackingSource", {}).toString(), metadata.getProperty ("fingerprint", {}).toString() };
     }
-    applyPreset (preset, false);
+    restorePresetSettings (preset);
     muteLeftToggle.setToggleState ((bool) state.settings.getProperty ("muteLeft", false), juce::dontSendNotification);
     muteRightToggle.setToggleState ((bool) state.settings.getProperty ("muteRight", false), juce::dontSendNotification);
     audioEngine.setInputChannelMuted (0, muteLeftToggle.getToggleState());
@@ -4077,18 +4041,6 @@ void MainComponent::rebuildModeOptions()
         modeBox.setSelectedId (selectedModeId, juce::dontSendNotification);
 }
 
-void MainComponent::refreshPresetOptions()
-{
-    presetBox.clear (juce::dontSendNotification);
-    for (const auto& preset : xtcPresets)
-        presetBox.addItem (preset.name, presetBox.getNumItems() + 1);
-
-    const auto selectedIndex = std::find_if (xtcPresets.begin(), xtcPresets.end(),
-                                             [this] (const XtcPreset& preset) { return preset.name == selectedPresetName; });
-    presetBox.setSelectedItemIndex (selectedIndex != xtcPresets.end() ? (int) std::distance (xtcPresets.begin(), selectedIndex) : -1,
-                                    juce::dontSendNotification);
-}
-
 void MainComponent::invalidateInFlightDesignJob()
 {
     designCancellation->store(true, std::memory_order_relaxed);
@@ -4263,8 +4215,7 @@ void MainComponent::restoreStateFromStore()
     preampSlider.setValue (0, juce::dontSendNotification);
     legacyBypassGainOffsetDb = 0;
     if (!onProjectBypassGainChanged) bypassGainSlider.setValue (legacyBypassGainOffsetDb, juce::dontSendNotification);
-    trGainSlider.setValue (0, juce::dontSendNotification);
-    audioEngine.setTrGainOffsetDb ((float) trGainSlider.getValue());
+    audioEngine.setTrGainOffsetDb (0);
     audioEngine.setXtcInputGainDb (0);
     audioEngine.setBypassGainDb (0);
     audioEngine.setXtcBypassed (state.xtcBypassed);
@@ -4300,12 +4251,8 @@ void MainComponent::restoreStateFromStore()
     muteRightToggle.setToggleState (state.muteRight, juce::dontSendNotification);
     audioEngine.setInputChannelMuted (0, state.muteLeft);
     audioEngine.setInputChannelMuted (1, state.muteRight);
-    selectedPresetName = state.selectedPresetName;
 
     persistedResidualCrossTargetBandsDb = state.residualCrossTargetBandsDb;
-
-    xtcPresets = appStateStore.loadXtcPresets();
-    refreshPresetOptions();
 }
 
 // Startup restoration remains synchronous to preserve the existing initial audition ordering.
@@ -4563,7 +4510,6 @@ void MainComponent::flushStateToStore (bool forceSave)
     state.adaptiveHopMs = persistedAdaptiveHopMs;
     state.muteLeft = muteLeftToggle.getToggleState();
     state.muteRight = muteRightToggle.getToggleState();
-    state.selectedPresetName = selectedPresetName;
     state.residualCrossTargetBandsDb = persistedResidualCrossTargetBandsDb;
     if (forceSave)
         appStateStore.saveMainViewState (state);
@@ -4638,20 +4584,17 @@ XtcPreset MainComponent::buildCurrentPreset (juce::String name) const
     return preset;
 }
 
-void MainComponent::applyPreset (const XtcPreset& preset, bool regenerate)
+void MainComponent::restorePresetSettings (const XtcPreset& preset)
 {
     invalidateFeatureEditors();
     delete sharedTrackingSettingsWindow.getComponent();
     delete sharedHrirSettingsWindow.getComponent();
-    const auto previousModeId = modeBox.getSelectedId();
     {
         const juce::ScopedValueSetter<bool> suppressRefresh (suppressAutoDesignRefresh, true);
-        selectedPresetName = preset.name;
         preampSlider.setValue (0, juce::dontSendNotification);
         legacyBypassGainOffsetDb = 0;
         if (!onProjectBypassGainChanged) bypassGainSlider.setValue (legacyBypassGainOffsetDb, juce::dontSendNotification);
-        trGainSlider.setValue (0, juce::dontSendNotification);
-        audioEngine.setTrGainOffsetDb ((float) trGainSlider.getValue());
+        audioEngine.setTrGainOffsetDb (0);
         audioEngine.setXtcInputGainDb (0);
         audioEngine.setBypassGainDb (0);
         generatorControls.setSettings(preset.generator);
@@ -4685,66 +4628,10 @@ void MainComponent::applyPreset (const XtcPreset& preset, bool regenerate)
         persistedResidualCrossTargetBandsDb = preset.residualCrossTargetBandsDb;
         refreshModeUi();
         refreshDelayRange();
-        refreshPresetOptions();
         saveStateToStore();
     }
 
     refreshBypassButton();
-    if (!regenerate) return;
-    if (modeBox.getSelectedId() != previousModeId
-        || getCurrentDesignInputKind() == DesignInputKind::none)
-        applySpatialProcessingModeContractChange();
-    else
-        queueAutoDesignRefresh();
-}
-
-void MainComponent::savePresetAsNew()
-{
-    auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        name = "XTC Preset " + juce::String ((int) xtcPresets.size() + 1);
-
-    xtcPresets.push_back (buildCurrentPreset (name));
-    selectedPresetName = name;
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
-}
-
-void MainComponent::savePresetOverwrite()
-{
-    const auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        return;
-
-    const auto index = std::find_if (xtcPresets.begin(), xtcPresets.end(),
-                                     [&name] (const XtcPreset& preset) { return preset.name == name; });
-
-    if (index == xtcPresets.end())
-        xtcPresets.push_back (buildCurrentPreset (name));
-    else
-        *index = buildCurrentPreset (name);
-
-    selectedPresetName = name;
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
-}
-
-void MainComponent::deleteSelectedPreset()
-{
-    const auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        return;
-
-    xtcPresets.erase (std::remove_if (xtcPresets.begin(), xtcPresets.end(),
-                                      [&name] (const XtcPreset& preset) { return preset.name == name; }),
-                      xtcPresets.end());
-    if (selectedPresetName == name)
-        selectedPresetName.clear();
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
 }
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)

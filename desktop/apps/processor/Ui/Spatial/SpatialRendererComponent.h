@@ -196,7 +196,7 @@ private:
     juce::TextButton loadButton, importButton, applyButton, bypassButton, eqButton, sourceButton, timingButton, reportButton, virtualXtcSettings;
     juce::TextButton exportInstalledButton{juce::String::fromUTF8("적용된 BRIR 내보내기...")};
     juce::TextButton sceneButton{juce::String::fromUTF8("장면·저역...")};
-    juce::ToggleButton keepEq, autoGain, speakerXtc, autoApply, modelledField;
+    juce::ToggleButton keepEq, autoGain, speakerXtc, modelledField;
     juce::ToggleButton learnedHrtf;
     juce::TextButton learnedHrtfImport{juce::String::fromUTF8("HRTF 모델 가져오기...")};
     juce::TextButton learnedHrtfClear{juce::String::fromUTF8("모델 연결 해제")};

@@ -78,7 +78,8 @@ bool YawCellSelector::hasValidConfig() const noexcept
         return false;
 
     const auto steps = (config.maximumCentreDegrees - config.minimumCentreDegrees) / config.stepDegrees;
-    return std::abs (steps - std::round (steps)) <= epsilon;
+    return std::isfinite (steps) && steps <= std::numeric_limits<std::int32_t>::max() - 1
+        && std::abs (steps - std::round (steps)) <= epsilon;
 }
 
 bool YawCellSelector::normalize (double rawYawDegrees, double& normalizedYawDegrees) const noexcept

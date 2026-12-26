@@ -24,195 +24,9 @@ namespace xtc
 {
 namespace
 {
-juce::File getSharedSettingsDirectory()
+ProcessorApplication::LaunchMode parseLaunchMode (const juce::StringArray& arguments)
 {
-    return app_paths::getSharedSettingsDirectory();
-}
-
-juce::File getLegacySharedSettingsDirectory()
-{
-    return app_paths::getLegacySharedSettingsDirectory();
-}
-
-juce::PropertiesFile::Options makePropertiesOptionsForFile (const juce::File& file)
-{
-    juce::PropertiesFile::Options options;
-    options.applicationName = file.getFileNameWithoutExtension();
-    options.filenameSuffix = file.getFileExtension().fromFirstOccurrenceOf (".", false, false);
-    options.folderName = file.getParentDirectory().getFullPathName();
-    options.osxLibrarySubFolder = "Application Support";
-    options.commonToAllUsers = false;
-    return options;
-}
-
-std::unique_ptr<juce::PropertiesFile> openPropertiesFile (const juce::File& file)
-{
-    return std::make_unique<juce::PropertiesFile> (makePropertiesOptionsForFile (file));
-}
-
-bool hasAnyProperties (juce::PropertiesFile& properties)
-{
-    return properties.getAllProperties().size() > 0;
-}
-
-std::vector<juce::File> getLegacyProcessorSettingsCandidates()
-{
-    const auto roaming = app_paths::getRoamingDataDirectory();
-    const auto legacyName = xtc::app_identity::processorLegacyName + ".settings";
-    const auto currentName = xtc::app_identity::processorName + ".settings";
-
-    return {
-        getLegacySharedSettingsDirectory().getChildFile (currentName),
-        getLegacySharedSettingsDirectory().getChildFile (legacyName),
-        roaming.getChildFile (xtc::app_identity::processorLegacyName).getChildFile (legacyName)
-    };
-}
-
-std::vector<juce::File> getLegacyCaptureSettingsCandidates()
-{
-    const auto roaming = app_paths::getRoamingDataDirectory();
-    const auto legacyName = xtc::app_identity::captureLegacyName + ".settings";
-    const auto currentName = xtc::app_identity::captureSettingsName + ".settings";
-
-    return {
-        getLegacySharedSettingsDirectory().getChildFile (currentName),
-        getLegacySharedSettingsDirectory().getChildFile (legacyName),
-        roaming.getChildFile (xtc::app_identity::captureLegacyName).getChildFile (legacyName)
-    };
-}
-
-bool hasMeaningfulProcessorState (const juce::PropertiesFile& properties)
-{
-    static constexpr const char* keys[] = {
-        "xtcPresets",
-        "selectedPresetName",
-        "routingState",
-        "routingPresets",
-        "audioDeviceStateXml",
-        "xtcModeIndex"
-    };
-
-    for (auto* key : keys)
-    {
-        if (! properties.getValue (key).isEmpty())
-            return true;
-    }
-
-    return false;
-}
-
-bool isEffectivelyEmptyValue (const juce::String& value)
-{
-    const auto trimmed = value.trim();
-    return trimmed.isEmpty() || trimmed == "[]" || trimmed == "{}";
-}
-
-void copySettingIfTargetEmpty (juce::PropertiesFile& targetProperties,
-                               const juce::PropertiesFile& legacyProperties,
-                               const juce::String& key)
-{
-    const auto targetValue = targetProperties.getValue (key);
-    if (! isEffectivelyEmptyValue (targetValue))
-        return;
-
-    const auto legacyValue = legacyProperties.getValue (key);
-    if (isEffectivelyEmptyValue (legacyValue))
-        return;
-
-    targetProperties.setValue (key, legacyValue);
-}
-
-bool mergeLegacyProcessorKeysIfNeeded (juce::PropertiesFile& targetProperties,
-                                       const juce::PropertiesFile& legacyProperties)
-{
-    static const juce::StringArray mergeKeys {
-        "formulaPresets",
-        "xtcPresets",
-        "routingPresets",
-        "selectedPresetName",
-        "selectedRoutingPresetName",
-        "routingState",
-        "audioDeviceStateXml"
-    };
-
-    auto changed = false;
-
-    for (const auto& key : mergeKeys)
-    {
-        const auto before = targetProperties.getValue (key);
-        copySettingIfTargetEmpty (targetProperties, legacyProperties, key);
-        if (targetProperties.getValue (key) != before)
-            changed = true;
-    }
-
-    return changed;
-}
-
-void migrateLegacyProcessorSettingsIfNeeded (const juce::String& appName)
-{
-    const auto targetFile = getSharedSettingsDirectory().getChildFile (appName + ".settings");
-    targetFile.getParentDirectory().createDirectory();
-
-    auto targetProperties = openPropertiesFile (targetFile);
-    const auto targetHasMeaningfulState = targetFile.existsAsFile() && hasMeaningfulProcessorState (*targetProperties);
-
-    for (const auto& legacyFile : getLegacyProcessorSettingsCandidates())
-    {
-        if (! legacyFile.existsAsFile() || legacyFile == targetFile)
-            continue;
-
-        auto legacyProperties = openPropertiesFile (legacyFile);
-        if (! hasMeaningfulProcessorState (*legacyProperties))
-            continue;
-
-        if (! targetHasMeaningfulState)
-        {
-            const auto allLegacyProperties = legacyProperties->getAllProperties();
-            for (int index = 0; index < allLegacyProperties.size(); ++index)
-                targetProperties->setValue (allLegacyProperties.getAllKeys()[index],
-                                            allLegacyProperties.getAllValues()[index]);
-            targetProperties->saveIfNeeded();
-        }
-        else if (mergeLegacyProcessorKeysIfNeeded (*targetProperties, *legacyProperties))
-        {
-            targetProperties->saveIfNeeded();
-        }
-
-        break;
-    }
-}
-
-void migrateLegacyCaptureSettingsIfNeeded (const juce::String& appName)
-{
-    const auto targetFile = getSharedSettingsDirectory().getChildFile (appName + ".settings");
-    targetFile.getParentDirectory().createDirectory();
-
-    auto targetProperties = openPropertiesFile (targetFile);
-    if (targetFile.existsAsFile() && hasAnyProperties (*targetProperties))
-        return;
-
-    for (const auto& legacyFile : getLegacyCaptureSettingsCandidates())
-    {
-        if (! legacyFile.existsAsFile() || legacyFile == targetFile)
-            continue;
-
-        auto legacyProperties = openPropertiesFile (legacyFile);
-        if (! hasAnyProperties (*legacyProperties))
-            continue;
-
-        const auto legacyValues = legacyProperties->getAllProperties();
-        for (int index = 0; index < legacyValues.size(); ++index)
-            targetProperties->setValue (legacyValues.getAllKeys()[index],
-                                        legacyValues.getAllValues()[index]);
-
-        targetProperties->saveIfNeeded();
-        break;
-    }
-}
-
-ProcessorApplication::LaunchMode parseLaunchMode (const juce::String& commandLine)
-{
-    return commandLine.containsIgnoreCase ("--capture")
+    return arguments.contains ("--capture", true)
         ? ProcessorApplication::LaunchMode::capture
         : ProcessorApplication::LaunchMode::processor;
 }
@@ -720,7 +534,7 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
     auto arguments = juce::StringArray::fromTokens(commandLine, true);
     arguments.removeEmptyStrings();
     for(auto& argument:arguments) argument=argument.unquoted();
-    launchMode = parseLaunchMode(commandLine);
+    launchMode = parseLaunchMode (arguments);
     const int nativeReviewArgument = arguments.indexOf ("--ux-lab-native-review");
     const int reviewArgument = arguments.indexOf("--ux-lab-review");
     if (nativeReviewArgument >= 0)
@@ -784,7 +598,6 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
         quit();
         return;
     }
-    launchMode = parseLaunchMode (commandLine);
     instanceLock = std::make_unique<juce::InterProcessLock> (instanceLockNameForMode (launchMode));
     if (! instanceLock->enter (0))
     {
@@ -816,8 +629,6 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
     const auto settingsName = launchMode == LaunchMode::capture
         ? app_identity::captureSettingsName
         : getApplicationName();
-
-    // Independent lab variants never import baseline/legacy properties.
 
     juce::PropertiesFile::Options options;
     options.applicationName = settingsName;

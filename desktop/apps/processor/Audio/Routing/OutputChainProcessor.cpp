@@ -330,6 +330,9 @@ void OutputChainProcessor::render (const std::vector<OutputChannelConfig>& outpu
             juce::FloatVectorOperations::clear (outputChannelData[outputChannel], numSamples);
     }
 
+    // A caller may supply additional cleared transport slots. They are never
+    // logical outputs and must not participate in MIMO or calibration.
+    numOutputChannels = std::min (numOutputChannels, (int) outputChannels.size());
     if(mimo)
     {
         if(currentSampleRate!=48000||numSamples>mimo->maximumBlock||!mimo->matches(outputChannels)

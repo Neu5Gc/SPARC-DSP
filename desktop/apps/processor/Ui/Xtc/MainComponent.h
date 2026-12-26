@@ -232,7 +232,6 @@ private:
     void refreshBypassButton();
     void refreshDelayRange();
     void rebuildModeOptions();
-    void refreshPresetOptions();
     // A design job cannot be safely interrupted inside the solver. Mark its
     // result stale instead, then let the single worker finish before the
     // latest queued request starts.
@@ -254,10 +253,7 @@ private:
     void flushStateToStore (bool forceSave);
     adaptive::Settings buildCurrentSettings() const;
     XtcPreset buildCurrentPreset (juce::String name) const;
-    void applyPreset (const XtcPreset&, bool regenerate = true);
-    void savePresetAsNew();
-    void savePresetOverwrite();
-    void deleteSelectedPreset();
+    void restorePresetSettings (const XtcPreset&);
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
     void timerCallback() override;
     int getMeasurementCardHeight (int width) const;
@@ -336,8 +332,6 @@ private:
         HeadTrackedCleanBypassReason::none;
     std::unique_ptr<juce::FileChooser> measurementChooser;
     std::unique_ptr<juce::FileChooser> exportChooser;
-    std::vector<XtcPreset> xtcPresets;
-    juce::String selectedPresetName;
     juce::String baseStatusText;
     bool autoDesignRefreshPending = false;
     bool startupAutoGeneratePending = false;
@@ -377,10 +371,6 @@ private:
     juce::TextButton bypassXtcFilterButton { juce::String::fromUTF8("XTC 우회") };
     juce::ToggleButton muteLeftToggle { juce::String::fromUTF8("L 음소거") };
     juce::ToggleButton muteRightToggle { juce::String::fromUTF8("R 음소거") };
-    juce::TextButton newPresetButton { juce::String::fromUTF8("새 설정") };
-    juce::TextButton savePresetButton { juce::String::fromUTF8("저장") };
-    juce::TextButton deletePresetButton { juce::String::fromUTF8("삭제") };
-    juce::ComboBox presetBox;
 
     juce::TextEditor measurementSummaryEditor;
     juce::TextEditor statusEditor;
@@ -392,8 +382,6 @@ private:
     juce::Label preampLabel;
     std::unique_ptr<RuntimePeakMeterComponent> runtimePeakMeter;
     juce::Slider preampSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
-    juce::Label trGainLabel;
-    juce::Slider trGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     double legacyBypassGainOffsetDb = 0.0;
     juce::Label bypassGainLabel;
     juce::Slider bypassGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

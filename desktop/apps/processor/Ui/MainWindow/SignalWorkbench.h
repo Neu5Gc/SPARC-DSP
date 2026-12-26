@@ -3,6 +3,7 @@
 #include "UiTheme.h"
 #include "UxLabKorean.h"
 #include "PlaybackContext.h"
+#include "MeasurementComponent.h"
 #include "Ui/Spatial/ListeningShortcuts.h"
 #include "InlineFeatureHost.h"
 #include "Ui/Routing/PlaybackOutputController.h"
@@ -347,7 +348,19 @@ public:
         if(sharedEditors&&sharedEditors->active()&&key.getKeyCode()==juce::KeyPress::escapeKey)return sharedEditors->keyPressed(key);
         if(key.getKeyCode()==juce::KeyPress::escapeKey&&stateText.isVisible())
         {stateExpanded=false;updateStateVisibility();resized();stateToggle.grabKeyboardFocus();return true;}
-        return false;
+        if(measurementFamily(current.page)<0 || (sharedEditors&&sharedEditors->active()))return false;
+        // editsLocked() also covers a running measurement, which must still accept Stop.
+        if(controller.correctionTransferBlocker()==PlaybackOutputController::CorrectionTransferBlocker::project)return false;
+        const auto forward=[&key](auto&& self,juce::Component& page)->bool
+        {
+            if(!page.isVisible()||!page.isEnabled())return false;
+            if(auto* measurement=dynamic_cast<MeasurementComponent*>(&page))
+                return measurement->handleShortcutKeyPress(key);
+            for(auto* child:page.getChildren())
+                if(self(self,*child))return true;
+            return false;
+        };
+        return forward(forward,host);
     }
     void resized() override
     {
