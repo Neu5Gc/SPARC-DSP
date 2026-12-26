@@ -184,8 +184,7 @@ struct AudioEngine::RoutingFrontEndRuntime
 
 void AudioEngine::setNextGenDspSettings(NextGenDspSettings s) noexcept
 {
-    nextGenBits.store(unsigned(s.robustPoseTracker)|(unsigned(s.dualPathUpmixer)<<1)
-        |(unsigned(s.fine32DynamicRenderer)<<2)|(unsigned(s.anchorXtcRenderer)<<3));
+    nextGenBits.store(s.bits());
 }
 NextGenDspSettings AudioEngine::getNextGenDspSettings() const noexcept
 {
@@ -221,7 +220,7 @@ void AudioEngine::receiveListener(const spatial::ListenerPose& p) noexcept
 void AudioEngine::beginNextGenBlock(double now,bool measurement) noexcept
 {
     using Snap=head_tracking::PoseUncertaintySnapshot;
-    callbackSettings=measurement?NextGenDspSettings{}:getNextGenDspSettings();
+    callbackSettings=measurement?NextGenDspSettings::bypass():getNextGenDspSettings();
     (void)poseTracker.poll(callbackPose);
     if(!callbackSettings.robustPoseTracker)callbackPose={};
     if(!callbackPose.sequence||!(now>=callbackPose.timeSeconds&&now-callbackPose.timeSeconds<=.075))
@@ -3638,6 +3637,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if(measurementActive)
         measurementSession.notePhysicalMeasurementOutputDiagnostics(outputChainProcessor.getRecentProtectedSampleCount(),outputChainProcessor.getRecentNonFiniteSampleCount());
 
+    // Display actual primary L/R peaks after output processing. One callback
+    // writer, one UI reader. Independent of the aggregate protection counters.
+    for(int ch=0;ch<std::min(2,renderedOutputBlock.getNumChannels());++ch)
+    {
+        const float peak=renderedOutputBlock.getMagnitude(ch,0,numSamples);
+        if(std::isfinite(peak)&&peak>studioPeaks[ch].load(std::memory_order_relaxed))
+            studioPeaks[ch].store(peak,std::memory_order_relaxed);
+    }
     // Include every logical primary/aux output after routing, PEQ, TR and FIR.
     // Per-output measurement overrides replace the renderer's block, so observe
     // their actual samples instead of the discarded program output.

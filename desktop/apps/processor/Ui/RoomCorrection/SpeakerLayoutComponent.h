@@ -1,5 +1,6 @@
 #pragma once
 #include "Ui/MainWindow/StudioTheme.h"
+#include "../../../measurement/Ui/Common/StudioCards.h"
 
 #include "JuceIncludes.h"
 #include "Audio/Engine/AudioEngine.h"
@@ -23,6 +24,8 @@ public:
     SpeakerLayoutComponent (RoutingComponent& routingToUse, AudioEngine& engineToUse)
         : routing (routingToUse), audioEngine (engineToUse)
     {
+        addChildComponent(geometrySettings);
+        geometrySettings.onClick=[this]{resized();if(onPreferredHeightChanged)onPreferredHeightChanged();};
         const auto assignmentHelp=juce::String::fromUTF8("장치 출력을 배정한 뒤 한 번 적용하세요. SUB·TR은 장치 출력 순서로 지정한 개수만 현재 선택한 스피커 또는 헤드폰에서 사용합니다. 다른 대상의 개수와 보정은 유지합니다. 0개는 사용하지 않습니다.");
         setDescription(assignmentHelp);
         for (auto* label : { &speakerCountLabel, &subCountLabel, &trCountLabel, &requiredLabel, &statusLabel })
@@ -54,6 +57,8 @@ public:
         applyButton.setComponentID ("speakerLayoutApply");
         reloadButton.setComponentID ("speakerLayoutReload");
         ui::stylePrimaryButton (applyButton); ui::styleSecondaryButton (reloadButton);
+        reloadButton.setButtonText(juce::String::fromUTF8("변경 취소"));
+        reloadButton.onClick=[this]{if(dirty||externalChange)refreshFromRouting(true);};
         applyButton.onClick = [this] { applyLayout(); };
         addAndMakeVisible(importGeometry);ui::styleSecondaryButton(importGeometry);
         importGeometry.setComponentID("speakerLayoutImportMeasuredGeometry");
@@ -101,7 +106,7 @@ public:
     {
         const auto columns = assignmentColumns (width);
         const auto rowCount = juce::jmax (1, ((int) rows.size() + columns - 1) / columns);
-        return online()?144+64+rowCount*52+114+statusHeight(width):470;
+        return online()?144+64+rowCount*52+116+statusHeight(width)+(geometrySettings.getToggleState()?50:0):470;
     }
 
     static std::vector<juce::String> positionsForSpeakerCount (int count)
@@ -157,6 +162,7 @@ public:
         };
         field(speakerCountLabel,speakerCountBox,3);field(subCountLabel,subCountBox,2);field(trCountLabel,trCountBox,1);
         const int columns=assignmentColumns(w);
+        const bool geometryOpen=live&&geometrySettings.getToggleState();
         assignmentBounds={0,144,w,live?64+52*(((int)rows.size()+columns-1)/columns):std::max(212,getHeight()-206)};
         audioDevices.setVisible(!live);audioDevices.setButtonText(juce::String::fromUTF8("장치 선택"));
         audioDevices.setBounds(assignmentBounds.withSizeKeepingCentre(132,36).translated(0,38));
@@ -165,19 +171,22 @@ public:
         {
             auto& r=*rows[(size_t)i];
             auto area=juce::Rectangle<int>(12+i%columns*cell,194+i/columns*52,cell,38).reduced(6,0);
-            r.label.setVisible(live);r.geometry.setVisible(live);r.assignment.setVisible(live);
-            r.label.setBounds(area.removeFromLeft(74));r.geometry.setBounds(area.removeFromRight(72).reduced(3,0));r.assignment.setBounds(area);
+            r.label.setVisible(live);r.geometry.setVisible(geometryOpen);r.assignment.setVisible(live);
+            r.label.setBounds(area.removeFromLeft(74));if(geometryOpen)r.geometry.setBounds(area.removeFromRight(72).reduced(3,0));r.assignment.setBounds(area);
         }
         auto foot=juce::Rectangle<int>(0,assignmentBounds.getBottom()+14,w,36);
         applyButton.setBounds(foot.removeFromRight(130));
-        reloadButton.setBounds({});requiredLabel.setBounds(foot);
-        importGeometry.setVisible(live);editLayout3d.setVisible(live);statusLabel.setVisible(live);
-        auto tools=foot.withWidth(w).translated(0,48);
+        foot.removeFromRight(10);reloadButton.setBounds(foot.removeFromRight(120));requiredLabel.setBounds(foot);
+        importGeometry.setVisible(geometryOpen);editLayout3d.setVisible(geometryOpen);statusLabel.setVisible(live);
+        statusLabel.setBounds(0,foot.getBottom()+4,w,statusHeight(w));
+        geometrySettings.setVisible(live);
+        geometrySettings.setBounds(0,statusLabel.getBottom()+6,w,44);
+        auto tools=foot.withWidth(w).withY(geometrySettings.getBottom()+8);
         importGeometry.setBounds(tools.removeFromLeft(w/2).reduced(4,0));editLayout3d.setBounds(tools.reduced(4,0));
-        statusLabel.setBounds(0,foot.getY()+94,w,statusHeight(w));
     }
 
 private:
+    studio::Fold geometrySettings{"스피커 위치 상세 설정"};
     friend struct RcStartupRoleTestAccess;
     friend struct ui::WorkbenchTestAccess;
     struct OutputRow
@@ -364,6 +373,8 @@ private:
         requiredLabel.setText (juce::String::fromUTF8 ("총 ") + juce::String((int)requiredPositions().size()+tactileCount) + juce::String::fromUTF8("개 채널 · ") + required.joinIntoString ("  ")
             + " · TR " + juce::String (tactileCount) + juce::String::fromUTF8 ("개"), juce::dontSendNotification);
         const auto error = validationError();
+        reloadButton.setVisible(online()||dirty||externalChange);
+        reloadButton.setEnabled(dirty||externalChange);
         applyButton.setEnabled (online()&&dirty&&error.isEmpty());
         importGeometry.setEnabled(!geometryImporting&&!geometryChooser&&!dirty&&!externalChange&&routing.playbackOutputs&&!routing.playbackOutputs->busy()&&!routing.playbackOutputs->editsLocked());
         editLayout3d.setEnabled(!geometryImporting&&!geometryChooser&&!dirty&&!externalChange

@@ -2407,8 +2407,10 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
     const auto bypassRequested = startupBypassRestorePending
         ? startupBypassState
         : (preserveAuditionState ? audioEngine.isXtcBypassed() : true);
-    const auto startBypassed =
-        bypassRequested || ! hadActiveFilters;
+    // An explicit Apply authorises only this exact BRIR generation. Background
+    // regeneration and restored sessions retain their safe initial bypass.
+    const bool explicitApply=request.generation==studioApplyGeneration&&inputKind==DesignInputKind::personalized;
+    const auto startBypassed=bypassRequested||(!hadActiveFilters&&!explicitApply);
 
     pendingStaticDesignInstall = std::make_unique<PendingStaticDesignInstall>();
     pendingStaticDesignInstall->request = request;

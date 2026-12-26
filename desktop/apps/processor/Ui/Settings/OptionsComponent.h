@@ -13,6 +13,13 @@ class PlaybackOutputController;class PlaybackOutputPreferences;
 class OptionsComponent : public juce::Component, private juce::AsyncUpdater
 {
 public:
+    std::function<void(bool)> onTheme;
+    void setDark(bool dark)
+    {
+        darkTheme.setToggleState(dark,juce::dontSendNotification);
+        lightTheme.setToggleState(!dark,juce::dontSendNotification);
+    }
+    void setMeasurementLink(std::function<void()> action){audioDevicePanel.measurementLink.onClick=std::move(action);}
     OptionsComponent (AppStateStore&, AudioEngine&,
                       std::shared_ptr<measurements::RoomCorrectionWorkspace>,
                       head_tracking::HeadTrackingService&);
@@ -35,6 +42,9 @@ private:
     void refreshPlaybackOutputVisibility();
     bool showsHeadphoneConnections() const;
     AudioDevicePanelComponent audioDevicePanel;
+    studio::Button darkTheme{"다크"},lightTheme{"라이트"};
+    juce::Rectangle<int> displayCard;
+    studio::Fold advanced{"고급 장치 설정"};
     BootModePanel bootModePanel;
     HeadTrackingPreferencesComponent headTrackingPreferences;
     MicrophoneCalibrationPreferencesComponent microphoneCalibrationPreferences;

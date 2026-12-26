@@ -47,6 +47,7 @@
 #include "Persistence/SystemPresetSerializer.h"
 #include "UiTheme.h"
 #include "Ui/Xtc/MainComponent.h"
+#include "Ui/Xtc/StudioXtc.h"
 #include "Ui/Xtc/HeadTrackingMonitorComponent.h"
 #include "ResponsiveScrollablePage.h"
 
@@ -281,7 +282,7 @@ public:
 
         auto rendererToAdd=std::make_unique<spatial::SpatialRendererComponent>(session->configuration());
         renderer=rendererToAdd.get();
-        renderer->bindStudioEngine(engineToUse);
+        renderer->setupStudioControls();
         renderer->onHeadTrackingRequested=[this]{if(!ui::usesCanonicalNavigation(*this))tabs.setCurrentTabIndex(ui::spatial_tabs::headTracking);};
         auto monitor=std::make_unique<LiveInputMonitorComponent>(engineToUse);
         monitor->dockShowsPending=true;
@@ -302,7 +303,9 @@ public:
         auto& speaker=processPageOwned->detachContentForExternalHost();
         speaker.setSpatializerHeaderHeight(0);
         const juce::Component::SafePointer<MainComponent> safeSpeaker(&speaker);
-        renderer->setOutputTools(&speaker,[safeSpeaker](int width){return safeSpeaker?safeSpeaker->getPreferredContentHeight(width):440;});
+        studioXtc=std::make_unique<StudioXtc>(speaker,*renderer);
+        renderer->setOutputTools(studioXtc.get(),[this](int width){return studioXtc->preferredHeight(width);});
+        renderer->showXtcExpert=[this]{return studioXtc->expanded();};
         const juce::Component::SafePointer<spatial::SpatialRendererComponent> safeRenderer(renderer);
         speaker.setPreferredContentSizeChangedCallback([safeRenderer]{if(safeRenderer)safeRenderer->resized();});
         renderer->onOutputToolsActivated=[safeSpeaker]{if(safeSpeaker)safeSpeaker->activatePage();};
@@ -443,7 +446,8 @@ public:
     }
 
     ~SpatialProcessingTabbedContent() override
-    {cancelPendingUpdate();renderer->setOutputTools(nullptr,{});session->onAnalysisChanged=nullptr;session->onConfigurationChanged=nullptr;session->onStatus=nullptr;session->onLegacyRequested=nullptr;}
+    {cancelPendingUpdate();renderer->showXtcExpert={};renderer->setOutputTools(nullptr,{});session->onAnalysisChanged=nullptr;session->onConfigurationChanged=nullptr;session->onStatus=nullptr;session->onLegacyRequested=nullptr;}
+    StudioXtc& xtcOverview(){return *studioXtc;}
 
     std::function<void()> onMixMatricesChanged, onRoomCorrectionRequested, onExportRequested, onOpenBrirSource, onOpenXtc;
     std::function<void(ui::WorkbenchPage)> onWorkbenchPageChanged;
@@ -753,6 +757,7 @@ private:
     SpatialAnalysisPage* spatialAnalysis=nullptr;
     ScrollablePage<MainComponent>* processPage = nullptr;
     std::unique_ptr<ScrollablePage<MainComponent>> processPageOwned;
+    std::unique_ptr<StudioXtc> studioXtc;
     ScrollablePage<AnalysisComponent>* analysisPage = nullptr;
     ScrollablePage<MeasurementComponent>* binauralPage = nullptr;
     ScrollablePage<HeadTrackingMonitorComponent>* trackingPage = nullptr;
@@ -1452,8 +1457,10 @@ public:
         };
 
         workbench=std::make_unique<ui::SignalWorkbench>(tabs,*playbackOutputs);
+        optionsPage->getContent().onTheme=[this](bool dark){if(workbench)workbench->setDark(dark);};
         workbench->themeChanged=[this](bool dark)
         {
+            optionsPage->getContent().setDark(dark);
             projectToolbar.setDark(dark);
             if(auto* window=findParentComponentOfClass<juce::DocumentWindow>())
                 window->setBackgroundColour(dark?juce::Colour(0xff1e1f22):juce::Colour(0xffe3e5e8));
@@ -1527,6 +1534,31 @@ public:
         workbench->measuredBrirRequired=[this]{return spatialPage->requiresBrirPreparation();};
         spatialPage->onWorkbenchPageChanged=[this](ui::WorkbenchPage page){if(workbench&&tabs.getCurrentTabIndex()==1)workbench->presentPage(page);};
         roomCorrectionPage->onWorkbenchPageChanged=[this](ui::WorkbenchPage page){if(workbench&&tabs.getCurrentTabIndex()==2)workbench->presentPage(page);};
+        optionsPage->getContent().setMeasurementLink([this]{if(workbench)workbench->go(ui::WorkbenchPage::binauralMeasurement);});
+        spatialPage->stereoMeasurement().useStudioResult=[this]
+        {
+            if(!workbench||playbackOutputs->editsLocked())return;
+            if(auto source=spatialPage->stereoMeasurement().studioResult())
+            {
+                spatialPage->xtcOverview().stage(source,juce::String::fromUTF8("최근 양 귀 측정 · 4채널 BRIR"));
+                workbench->go(ui::WorkbenchPage::xtc);
+            }
+        };
+        spatialPage->xtcOverview().chooseResult=[this]
+        {
+            auto& measurement=spatialPage->stereoMeasurement();
+            juce::PopupMenu menu;
+            menu.addItem(1,juce::String::fromUTF8("최근 양 귀 측정"),bool(measurement.studioResult()));
+            menu.addItem(2,juce::String::fromUTF8("양 귀 측정으로 이동"));
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&spatialPage->xtcOverview()),
+                [safe=juce::Component::SafePointer<RootTabbedContent>(this)](int id)
+                {
+                    if(!safe||!safe->workbench)return;
+                    if(id==1)safe->spatialPage->stereoMeasurement().useStudioResult();
+                    if(id==2)safe->workbench->go(ui::WorkbenchPage::binauralMeasurement);
+                });
+        };
+        workbench->xtcAudible=[this]{return !audioEngine.isXtcBypassed()&&audioEngine.getActiveOutputChannelCount()>0;};
         workbench->readDockStatus=[this]{return workbenchDockStatus();};
         workbench->onRecovery=[this](PlaybackRecoveryAction action)
         {
@@ -1765,36 +1797,27 @@ public:
     {
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("rev5-"))
         {
-            workbench->setDark(route!="rev5-light");
-            if(route=="rev5-measurement")return showReviewRoute("binaural");
+            workbench->setDark(!route.contains("light"));
+            const auto checkFold=[this](const char* id)
+            {
+                auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,id));
+                if(!b||b->getToggleState())return false;
+                b->setToggleState(true,juce::sendNotificationSync);
+                const bool open=b->getToggleState();
+                b->setToggleState(false,juce::sendNotificationSync);
+                return open&&!b->getToggleState();
+            };
+            if(route=="rev5-xtc"||route=="rev5-xtc-light")
+                return showReviewRoute("xtc")&&checkFold("studio.xtc.diagnostics")&&checkFold("studio.xtc.expert");
+            if(route=="rev5-measurement")return showReviewRoute("binaural")&&checkFold("studio.sweep.expert");
             if(route=="rev5-light")return showReviewRoute("spatial");
-            if(route=="rev5-spatial")
+            if(route.startsWith("rev5-spatial"))
             {
                 if(!showReviewRoute("spatial"))return false;
-                auto& renderer=spatialPage->rendererControls();
-                // Exercise the visible controls in the disconnected review process only.
-                const auto bits=[this]
-                {
-                    const auto s=audioEngine.getNextGenDspSettings();
-                    return int(s.robustPoseTracker)+2*int(s.dualPathUpmixer)+4*int(s.fine32DynamicRenderer)+8*int(s.anchorXtcRenderer);
-                };
-                const auto original=audioEngine.getNextGenDspSettings();
-                const int initial=bits();
-                int mask=1;
-                for(auto name:{"RobustPoseTracker","DualPathUpmixer","Fine32DynamicRenderer","AnchorXtcRenderer"})
-                {
-                    auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(renderer,"nextGen."+juce::String(name)));
-                    if(!b||!b->isEnabled())return false;
-                    const bool before=b->getToggleState();
-                    b->setToggleState(!before,juce::sendNotificationSync);
-                    const bool isolated=bits()==(initial^mask);
-                    b->setToggleState(before,juce::sendNotificationSync);
-                    if(!isolated||bits()!=initial){audioEngine.setNextGenDspSettings(original);return false;}
-                    mask*=2;
-                }
-                return reviewVisibleControl(renderer,"nextGen.sigma")!=nullptr;
+                const auto angle=route.endsWith("top")?1:route.endsWith("front")?2:route.endsWith("side")?3:0;
+                return audioEngine.getNextGenDspSettings().bits()==15u&&spatialPage->rendererControls().reviewRoomAngle(angle);
             }
-            if(route=="rev5-devices")return showReviewRoute("options");
+            if(route=="rev5-devices")return showReviewRoute("options")&&checkFold("studio.devices.expert");
             return showReviewRoute(route.substring(5));
         }
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("studio-"))
@@ -2649,7 +2672,7 @@ juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rev5-review"))
-        return {"rev5-routing","rev5-spatial","rev5-xtc","rev5-measurement","rev5-devices","rev5-light"};
+        return {"rev5-routing","rev5-spatial","rev5-xtc","rev5-measurement","rev5-devices","rev5-light","rev5-xtc-light","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--studio-review"))
         return {"studio-dark","studio-light","studio-room","studio-source"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--journey-review"))

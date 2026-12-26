@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/StudioCards.h"
 #include "JuceIncludes.h"
 
 #include "Audio/Engine/AudioEngine.h"
@@ -26,6 +27,8 @@ public:
         measurementSidebar
     };
 
+    bool studioCompact=false;
+    studio::Button measurementLink{"양 귀 측정으로 이동 →"};
     AudioDevicePanelComponent (AppStateStore&, AudioEngine&, LayoutMode = LayoutMode::options);
     ~AudioDevicePanelComponent() override;
 

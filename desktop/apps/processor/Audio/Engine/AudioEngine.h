@@ -32,7 +32,13 @@ struct AudioEngineTestAccess;
 
 struct NextGenDspSettings
 {
-    bool robustPoseTracker=false, dualPathUpmixer=false, fine32DynamicRenderer=false, anchorXtcRenderer=false;
+    bool robustPoseTracker=true, dualPathUpmixer=true, fine32DynamicRenderer=true, anchorXtcRenderer=true;
+    static constexpr NextGenDspSettings bypass() noexcept {return {false,false,false,false};}
+    constexpr unsigned bits() const noexcept
+    {
+        return unsigned(robustPoseTracker)|(unsigned(dualPathUpmixer)<<1)
+            |(unsigned(fine32DynamicRenderer)<<2)|(unsigned(anchorXtcRenderer)<<3);
+    }
 };
 struct NextGenSigma
 {
@@ -292,6 +298,11 @@ public:
     void setOutputGainDb (float gainDb);
     RuntimePeakSnapshot getRuntimeInputPeak (int channel) const noexcept;
     bool inputMetersMatch (std::uint64_t source) const noexcept { return inputPeaks.matchesReceiver (source); }
+    float studioGainDb() const noexcept {return xtcInputGainDb.load(std::memory_order_relaxed);}
+    float takeStudioPeak(int channel) noexcept
+    {
+        return juce::isPositiveAndBelow(channel,2)?studioPeaks[channel].exchange(0.f,std::memory_order_relaxed):0.f;
+    }
     RuntimePeakSnapshot getRuntimeOutputPeak() const noexcept { return runtimePeakMonitor.snapshot(); }
     void resetRuntimeOutputPeak() noexcept { runtimePeakMonitor.requestReset();chainHeadroom.reset(); }
     // Legacy names for the coherent reference diagnostic/calibration readiness.
@@ -415,7 +426,7 @@ public:
 
 private:
     static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
-    std::atomic<unsigned> nextGenBits{0};
+    std::atomic<unsigned> nextGenBits{NextGenDspSettings{}.bits()};
     std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
     head_tracking::RobustPoseTracker poseTracker;
     head_tracking::PoseUncertaintySnapshot callbackPose;
@@ -619,6 +630,7 @@ private:
     std::atomic<bool> inputCeilingReady{false};
     std::uint64_t automaticInputClampBaseRevision=0,automaticInputClampRevision=0;
     double automaticInputClampBeforeDb=0,automaticInputClampAfterDb=0;
+    std::atomic<float> studioPeaks[2]{};
     RuntimePeakMonitor runtimePeakMonitor;
     ChainHeadroomMonitor chainHeadroom;
     void publishRawOutputPeak (const float* const*, int channels, int samples) noexcept;

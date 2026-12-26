@@ -1,3 +1,4 @@
+#include "BrandLogoData.h"
 #include "Persistence/UxLabProfile.h"
 #include "ProjectComponent.h"
 #include "UiTheme.h"
@@ -124,6 +125,9 @@ void ProjectComponent::resized()
 
 ProjectToolbarComponent::ProjectToolbarComponent()
 {
+    lightLogo=juce::Drawable::createFromImageData(ui::brand::signature,sizeof(ui::brand::signature)-1);
+    darkLogo=juce::Drawable::createFromImageData(ui::brand::white,sizeof(ui::brand::white)-1);
+    jassert(lightLogo&&darkLogo);
     setComponentID("project.toolbar");setLookAndFeel(&theme);
     for(auto* label:{&summary,&status})
     {addAndMakeVisible(*label);label->setColour(juce::Label::textColourId,ui::textColour());}
@@ -169,15 +173,12 @@ void ProjectToolbarComponent::refresh()
 void ProjectToolbarComponent::paint(juce::Graphics& g)
 {
     g.fillAll(theme.bar());
-    auto tile=getLocalBounds().reduced(10,6).removeFromLeft(30);
-    g.setColour(juce::Colour(0xff5865f2));g.fillRoundedRectangle(tile.toFloat(),7.f);
-    g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(15.f,juce::Font::bold));
-    g.drawText("SP",tile,juce::Justification::centred);
-    g.setColour(theme.ink());g.drawText("SPARC DSP",48,0,94,getHeight(),juce::Justification::centredLeft);
+    if(auto* logo=theme.dark?darkLogo.get():lightLogo.get())
+        logo->drawWithin(g,{13.f,9.f,130.f,130.f*178.f/975.f},juce::RectanglePlacement::centred,1.f);
 }
 void ProjectToolbarComponent::resized()
 {
-    auto area=getLocalBounds().reduced(6,5).withTrimmedLeft(134);
+    auto area=getLocalBounds().reduced(6,5).withTrimmedLeft(150);
     if(cancel.isVisible())cancel.setBounds(area.removeFromRight(86));
     saveAs.setBounds(area.removeFromRight(52).reduced(2,0));
     for(auto* button:{&save,&open,&details})button->setBounds(area.removeFromRight(button==&details?102:64).reduced(2,0));

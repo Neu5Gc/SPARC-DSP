@@ -113,7 +113,12 @@ struct AudioEngineTestAccess
             for(int i=0;i<16;++i)block(i%2?63:257);
             return block(128);
         };
-        CHECK(!e.getNextGenDspSettings().anchorXtcRenderer);
+        CHECK(e.getNextGenDspSettings().bits()==15u);
+        e.beginNextGenBlock(0.,true);
+        CHECK(e.callbackSettings.bits()==0u);
+        e.beginNextGenBlock(0.,false);
+        CHECK(e.callbackSettings.bits()==15u);
+        e.setNextGenDspSettings(NextGenDspSettings::bypass());
         const float base=cycle();
         std::printf("base=%g\n",base);
         CHECK(std::abs(base-.125f)<1.e-5f);
@@ -174,7 +179,7 @@ struct AudioEngineTestAccess
                 }
         }
         std::fill_n(left,cap,.125f);std::fill_n(right,cap,.0625f);
-        e.setNextGenDspSettings({});
+        e.setNextGenDspSettings(NextGenDspSettings::bypass());
         const auto restored=cycle();
         CHECK(e.getNextGenSigma().flags&head_tracking::PoseUncertaintySnapshot::invalid);
         CHECK(e.spatialGraph->upmixOutput().getMagnitude(2,0,128)==0);

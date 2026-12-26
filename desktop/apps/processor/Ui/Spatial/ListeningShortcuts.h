@@ -17,7 +17,7 @@ public:
         for (int i=0;i<4;++i)
         {
             auto& button=buttons[(size_t)i];
-            addAndMakeVisible(button);
+            addAndMakeVisible(button);button.setWantsKeyboardFocus(false);
             button.setComponentID("listening.quick."+juce::String(i));
             styleSecondaryButton(button);
             button.onClick=[this,i]{ if(select)select(i); };
@@ -61,7 +61,7 @@ public:
     {
         auto row=getLocalBounds();
         for(size_t i=0;i<buttons.size();++i)
-            buttons[i].setBounds(row.removeFromLeft(row.getWidth()/int(buttons.size()-i)).reduced(3,0));
+            buttons[i].setBounds(row.removeFromLeft(row.getWidth()/int(buttons.size()-i)).reduced(1,0));
     }
 private:
     std::array<juce::TextButton,4> buttons;

@@ -71,6 +71,7 @@ private:
     void refresh();
     juce::Component::SafePointer<ProjectComponent> project;
     ui::StudioTheme theme;
+    std::unique_ptr<juce::Drawable> lightLogo,darkLogo;
     juce::Label summary,status;
     juce::TextButton open{juce::String::fromUTF8("열기...")},save{juce::String::fromUTF8("저장")},saveAs{juce::String::fromUTF8("다른 이름으로 저장...")},details{juce::String::fromUTF8("새 프로젝트")},cancel{juce::String::fromUTF8("열기 취소")};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProjectToolbarComponent)

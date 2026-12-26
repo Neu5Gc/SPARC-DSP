@@ -19,6 +19,10 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
       headTrackingPreferences (stateStore, headTrackingService),
       microphoneCalibrationPreferences (stateStore, std::move (workspace))
 {
+    addAndMakeVisible(darkTheme);addAndMakeVisible(lightTheme);
+    darkTheme.onClick=[this]{if(onTheme)onTheme(true);};
+    lightTheme.onClick=[this]{if(onTheme)onTheme(false);};
+    setDark(true);
     addAndMakeVisible (audioDevicePanel);
     addAndMakeVisible (bootModePanel);
     addAndMakeVisible (headTrackingPreferences);
@@ -28,6 +32,12 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
         if (preferredContentSizeChangedCallback)
             preferredContentSizeChangedCallback();
         resized();
+    };
+    addAndMakeVisible(advanced);advanced.setComponentID("studio.devices.expert");
+    audioDevicePanel.studioCompact=true;
+    advanced.onClick=[this,refreshContentSize]{
+        audioDevicePanel.studioCompact=!advanced.getToggleState();
+        refreshContentSize();audioDevicePanel.resized();
     };
     audioDevicePanel.setPreferredHeightChangedCallback (refreshContentSize);
     headTrackingPreferences.setPreferredHeightChangedCallback (refreshContentSize);
@@ -52,7 +62,7 @@ int OptionsComponent::getPreferredContentHeight (int width) const
     const auto leftHeight=headTrackingPreferences.getPreferredHeight(cardWidth)+16+microphoneCalibrationPreferences.getPreferredHeight(cardWidth);
     const auto lowerHeight=contentWidth>=1100?juce::jmax(leftHeight,BootModePanel::preferredHeight(cardWidth)):leftHeight+16+BootModePanel::preferredHeight(cardWidth);
     return pageMargin * 2 + (showsHeadphoneConnections()?PlaybackOutputPreferences::preferredHeight(contentWidth)+16:0)
-        + audioDevicePanel.getPreferredHeight(contentWidth) + 16 + lowerHeight;
+        + audioDevicePanel.getPreferredHeight(contentWidth) + 142 + (advanced.getToggleState()?16+lowerHeight:0);
 }
 
 void OptionsComponent::setPreferredContentSizeChangedCallback (
@@ -64,6 +74,7 @@ void OptionsComponent::setPreferredContentSizeChangedCallback (
 void OptionsComponent::paint (juce::Graphics& g)
 {
     g.fillAll (bodyColour);
+    studio::card(g,displayCard,studio::tr("화면 표시"));
 }
 
 void OptionsComponent::resized()
@@ -80,6 +91,15 @@ void OptionsComponent::resized()
         {playbackOutputPreferences->setBounds(area.removeFromTop(PlaybackOutputPreferences::preferredHeight(area.getWidth())));area.removeFromTop(16);}
         else playbackOutputPreferences->setBounds({});
     }
+    displayCard=area.removeFromTop(66);
+    auto row=displayCard.reduced(18,16);
+    lightTheme.setBounds(row.removeFromRight(94));row.removeFromRight(4);darkTheme.setBounds(row.removeFromRight(94));
+    area.removeFromTop(16);
+    advanced.setBounds(area.removeFromTop(44));
+    const bool open=advanced.getToggleState();
+    bootModePanel.setVisible(open);headTrackingPreferences.setVisible(open);microphoneCalibrationPreferences.setVisible(open);
+    if(!open)return;
+    area.removeFromTop(16);
     auto leftColumn = preferences_layout::calculateOptionsColumns (area).output;
     headTrackingPreferences.setBounds (
         leftColumn.removeFromTop (

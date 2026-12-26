@@ -1,5 +1,5 @@
 #include "SpatialRendererComponent.h"
-#include "Audio/Engine/AudioEngine.h"
+
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
 #include "Spatialization/SphericalHrtfBank.h"
 #include "SceneInputEditor.h"
@@ -36,75 +36,63 @@ void syncControl(Control& control,Value value,bool force,Setter setter)
     {setter();properties.set(key,latest);}
 }
 }
-// All polling and control edits stay on the message thread. AudioEngine owns
-// the atomic settings and reports the last callback's uncertainty snapshot.
-class StudioDspPanel final : public juce::Component, private juce::Timer
+class StudioPlaybackPanel final : public juce::Component
 {
-    using Flag=bool NextGenDspSettings::*;
-    static constexpr Flag flags[]={&NextGenDspSettings::robustPoseTracker,&NextGenDspSettings::dualPathUpmixer,
-        &NextGenDspSettings::fine32DynamicRenderer,&NextGenDspSettings::anchorXtcRenderer};
-    AudioEngine& engine;
     juce::ComboBox& processing;
-    std::array<juce::ToggleButton,4> switches;
-    juce::Label sigma;
+    SpatialRendererComponent& renderer;
 public:
-    StudioDspPanel(AudioEngine& owner,juce::ComboBox& mode):engine(owner),processing(mode)
+    studio::Button restore{"소스 위치 초기화"};
+    juce::ComboBox downmix;
+    static constexpr int preferredHeight=236;
+    StudioPlaybackPanel(juce::ComboBox& mode,SpatialRendererComponent& r):processing(mode),renderer(r)
     {
-        addAndMakeVisible(processing);
-        const char* names[]={"RobustPoseTracker","DualPathUpmixer","Fine32DynamicRenderer","AnchorXtcRenderer"};
-        for(size_t i=0;i<switches.size();++i)
-        {
-            auto& b=switches[i];addAndMakeVisible(b);b.setButtonText(names[i]);b.setComponentID("nextGen."+juce::String(names[i]));
-            b.onClick=[this,i]
-            {
-                auto settings=engine.getNextGenDspSettings();
-                settings.*flags[i]=switches[i].getToggleState();
-                engine.setNextGenDspSettings(settings);timerCallback();
-            };
-        }
-        addAndMakeVisible(sigma);sigma.setFont(juce::FontOptions(14.f));sigma.setComponentID("nextGen.sigma");
-        timerCallback();
-    }
-    void visibilityChanged() override
-    {
-        if(isShowing()){timerCallback();startTimerHz(10);}else stopTimer();
-    }
-    void timerCallback() override
-    {
-        const auto settings=engine.getNextGenDspSettings();
-        for(size_t i=0;i<switches.size();++i)switches[i].setToggleState(settings.*flags[i],juce::dontSendNotification);
-        const auto v=engine.getNextGenSigma();
-        const auto value=!settings.robustPoseTracker?juce::String::fromUTF8("추적 꺼짐"):
-            (v.flags&head_tracking::PoseUncertaintySnapshot::invalid)?juce::String::fromUTF8("추적 입력 대기"):
-            juce::String(v.sigma_pos_mm,2)+" mm   /   "+juce::String(v.sigma_rot_deg,2)+juce::String::fromUTF8("°");
-        sigma.setText("Sigma   "+value,juce::dontSendNotification);
+        addAndMakeVisible(processing);addAndMakeVisible(restore);addAndMakeVisible(downmix);
+        ui::styleComboBox(downmix);
+        downmix.addItem(studio::tr("스테레오"),1);
+        downmix.addItem(studio::tr("멀티채널 다운믹스"),2);
+        downmix.onChange=[this]{renderer.editDownmix(downmix.getSelectedId()==2);};
     }
     void paint(juce::Graphics& g) override
     {
         auto area=getLocalBounds();
-        ui::StudioTheme::card(g,area.removeFromTop(92),juce::String::fromUTF8("공간화 · 업믹스"));
-        ui::StudioTheme::card(g,area.withTrimmedTop(12),juce::String::fromUTF8("차세대 R&D DSP 엔진"));
+        studio::card(g,area.removeFromTop(178),studio::tr("재생 방식 및 다운믹스"));
+        studio::text(g,studio::tr("재생 방식"),{18,42,160,22});
+        studio::text(g,studio::tr("다운믹스"),{18,102,160,22});
+
     }
     void resized() override
     {
-        auto area=getLocalBounds().reduced(16,0);
-        processing.setBounds(area.withY(43).withHeight(34));
-        area.removeFromTop(147);
-        for(auto& b:switches)b.setBounds(area.removeFromTop(30));
-        sigma.setBounds(area.removeFromTop(28));
+        const auto state=renderer.listeningSelection();
+        downmix.setSelectedId(state.stereo?1:2,juce::dontSendNotification);
+        downmix.setEnabled(state.editable&&!state.bedDirect&&!state.spatialBypassed&&(state.headphones||state.xtc||state.stereoXtc));
+        auto area=getLocalBounds().reduced(18,0);
+        processing.setBounds(area.withY(65).withHeight(32));downmix.setBounds(area.withY(126).withHeight(32));
+        restore.setBounds(0,preferredHeight-42,getWidth(),38);
     }
 };
-void SpatialRendererComponent::bindStudioEngine(AudioEngine& engine)
+void SpatialRendererComponent::setupStudioControls()
 {
-    studioDsp=std::make_unique<StudioDspPanel>(engine,processing);
-    panel.addChildComponent(*studioDsp);
+    auto controls=std::make_unique<StudioPlaybackPanel>(processing,*this);
+    controls->restore.onClick=[this]{if(sceneEditor)sceneEditor->resetPositions(configuration.directPcmSideSurround);};
+    studioPlayback=std::move(controls);
+    panel.addChildComponent(*studioPlayback);
 }
 class SpatialRendererComponent::SceneView final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
+    std::array<studio::Button,4> views;
+    studio::Button home{"시점 초기화"};
+    void highlight(int index){for(int i=0;i<4;++i)views[i].setToggleState(i==index,juce::dontSendNotification);}
     SceneView()
     {
         setComponentID("renderer.responseDirections.readOnly");
+        const char* names[]={"자유 3D","위 (Top)","정면 (Front)","측면 (Side)"};
+        for(int i=0;i<4;++i){
+            auto& b=views[i];addAndMakeVisible(b);b.setButtonText(studio::tr(names[i]));
+            b.onClick=[this,i]{room.yaw=i==0?room.initialYaw:i==3?juce::MathConstants<double>::halfPi:0;
+                room.pitch=i==0?room.initialPitch:i==1?juce::MathConstants<double>::halfPi:0;highlight(i);updateLayout();};
+        }
+        addAndMakeVisible(home);home.onClick=[this]{room.reset();highlight(0);updateLayout();};highlight(0);
         setTitle(juce::String::fromUTF8("청취실 배치"));
         setDescription(juce::String::fromUTF8("방향키 또는 드래그로 회전, Home 또는 더블클릭으로 초기화"));
         setWantsKeyboardFocus(true);
@@ -121,7 +109,7 @@ public:
     bool compact=false;
     void selectSource(const SceneSource* source)
     {
-        direction.reset();
+        direction.reset();selectedId=source?juce::String(source->id):juce::String();
         if(source&&source->kind!=SceneSourceKind::lfe)
             direction=ListeningRoomProjection::fromPose(source->pose.azimuth,source->pose.elevation,1.);
         repaint();
@@ -155,15 +143,45 @@ public:
             room.halfRoomHeight=std::max(room.halfRoomHeight,std::abs(p.position.y)/room.extent+.18);
         updateLayout();
     }
-    void resized() override {updateLayout();}
+    void resized() override
+    {
+        auto row=getLocalBounds().reduced(14,0).withY(getWidth()<550?44:12).withHeight(30);
+        if(getWidth()>=550)row.removeFromLeft(100);
+        home.setBounds(row.removeFromRight(90));row.removeFromRight(10);
+        int w=row.getWidth()/4;
+        for(auto& b:views)b.setBounds(row.removeFromLeft(w).reduced(1,0));
+        updateLayout();
+    }
+    void mouseWheelMove(const juce::MouseEvent&,const juce::MouseWheelDetails& wheel) override
+    {
+        room.zoom=std::clamp(room.zoom*std::exp(double(wheel.deltaY)*.65),.55,3.);
+        updateLayout();
+    }
+    bool reviewAngle(int index)
+    {
+        home.onClick();
+        const double scale=room.sceneScale();
+        if(scale<=0)return false;
+        auto probe=room;
+        for(int az=0;az<360;az+=5)for(int el=-90;el<=90;el+=5)
+        {
+            probe.yaw=juce::degreesToRadians(double(az));probe.pitch=juce::degreesToRadians(double(el));
+            if(probe.sceneScale()!=scale)return false;
+            const auto axis=probe.project({probe.extent*std::cos(probe.yaw),0,probe.extent*std::sin(probe.yaw)});
+            if(std::abs(axis.getDistanceFrom(probe.bounds.getCentre())-scale)>.001)return false;
+        }
+        views[index].onClick();
+        return room.sceneScale()==scale;
+    }
     void mouseDown(const juce::MouseEvent&) override {startYaw=room.yaw;startPitch=room.pitch;}
     void mouseDrag(const juce::MouseEvent& e) override
     {
+        highlight(0);
         room.yaw=startYaw+.008*e.getDistanceFromDragStartX();
         room.pitch=startPitch+.007*e.getDistanceFromDragStartY();
         updateLayout();
     }
-    void mouseDoubleClick(const juce::MouseEvent&) override {room.reset();updateLayout();}
+    void mouseDoubleClick(const juce::MouseEvent&) override {room.reset();highlight(0);updateLayout();}
     bool keyPressed(const juce::KeyPress& key) override
     {
         if(key.getModifiers().isAnyModifierKeyDown())return false;
@@ -173,6 +191,7 @@ public:
         else if(key==juce::KeyPress::upKey)room.pitch-=.12;
         else if(key==juce::KeyPress::downKey)room.pitch+=.12;
         else return false;
+        highlight(0);
         updateLayout();return true;
     }
     void mouseMove(const juce::MouseEvent& e) override
@@ -183,24 +202,43 @@ public:
     }
     void paint(juce::Graphics& g) override
     {
-        ui::StudioTheme::card(g,getLocalBounds(),juce::String::fromUTF8(measured?"3D 청취실 · BRIR 방향":"3D 청취실"));
+        ui::StudioTheme::card(g,getLocalBounds(),juce::String::fromUTF8("청취 공간"));
         g.setColour(ui::textColour());
         if(room.bounds.isEmpty())return;
         g.setFont(14.f);
         g.setColour(ui::mutedTextColour());
-        g.drawFittedText(juce::String::fromUTF8("드래그 · 방향키로 회전    더블클릭 · Home으로 초기화"),
-                         getLocalBounds().removeFromBottom(24),juce::Justification::centred,1);
-        if(hasKeyboardFocus(false)){g.setColour(ui::focusColour());g.drawRect(getLocalBounds(),2);}
+        g.drawFittedText(studio::tr("드래그로 회전   ·   휠로 확대/축소   ·   더블클릭으로 초기화"),
+                         getLocalBounds().removeFromBottom(40).withTrimmedRight(145),juce::Justification::centred,1);
+        if(hasKeyboardFocus(false)){g.setColour(ui::focusColour().withAlpha(.45f));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1),9,1);}
         g.reduceClipRegion(room.bounds.toNearestInt());
+        // Keep the scene on a coloured background so translucent shadows and
+        // highlights never cross the legacy neutral-colour inversion threshold.
+        bool dark=false;
+        for(auto* c=getParentComponent();c;c=c->getParentComponent())
+            if(c->getProperties().contains("studioDark")){dark=bool(c->getProperties()["studioDark"]);break;}
+        g.setColour(juce::Colour(dark?0xff202837:0xfff2f6fb));
+        g.fillRoundedRectangle(room.bounds,7);
+        g.setColour(juce::Colour(dark?0xffabc2dd:0xff395878));
         room.draw(g);
+        for(const auto& p:points)
+        {
+            room.drawDrop(g,p.position,p.id==selectedId);
+            if(p.id==selectedId)
+            {
+                g.setColour(juce::Colour(0x9940bcff));
+                g.drawLine({p.pixel,room.project({0,0,0})},1.5f);
+            }
+        }
         bool listenerDrawn=false;
         for(const auto& p:points)
         {
             if(!listenerDrawn&&room.depthOf(p.position)>=0){room.drawListener(g);listenerDrawn=true;}
-            room.drawSpeaker(g,p.position,p.azimuth,p.elevation);
+            room.drawSpeaker(g,p.position,p.azimuth,p.elevation,p.id==selectedId);
         }
         if(!listenerDrawn)room.drawListener(g);
-        if(direction)
+        if(direction&&std::none_of(points.begin(),points.end(),[&](const Point& point)
+            {return point.id==selectedId&&std::abs(point.position.x/point.distance-direction->x)<.001
+                &&std::abs(point.position.y/point.distance-direction->y)<.001&&std::abs(point.position.z/point.distance-direction->z)<.001;}))
         {
             // Indicate direction independently of the calibrated speaker geometry.
             const auto p=room.project(*direction);
@@ -213,13 +251,17 @@ public:
         {
             if(!p.label.isEmpty())
             {
-                g.setColour(ui::bodyColour());
-                g.fillRect(p.label.withSizeKeepingCentre(std::min(37,10*p.id.length()+4),17));
-                g.setColour(ui::textColour());g.drawText(p.id,p.label,juce::Justification::centred);
+                const bool selected=p.id==selectedId;
+                g.setColour(juce::Colour(selected?0xf52783d8:0xde304864));
+                g.fillRoundedRectangle(p.label.toFloat(),9);
+                g.setColour(juce::Colour(0xffeef7ff));g.setFont(juce::FontOptions(13.f,juce::Font::bold));
+                g.drawText(p.id,p.label,juce::Justification::centred);
+
             }
         }
     }
 private:
+    juce::String selectedId;
     std::optional<ListeningRoomProjection::Position> direction;
     ListeningRoomProjection room;
     std::vector<Point> points;
@@ -227,7 +269,7 @@ private:
     double startYaw=0,startPitch=0;
     void updateLayout()
     {
-        room.bounds=getLocalBounds().withTrimmedTop(48).withTrimmedBottom(32).reduced(5).toFloat();
+        room.bounds=getLocalBounds().withTrimmedTop(getWidth()<550?80:52).withTrimmedBottom(44).reduced(5).toFloat();
         std::stable_sort(points.begin(),points.end(),[this](const Point& a,const Point& b)
         {return room.depthOf(a.position)<room.depthOf(b.position);});
         for(auto& p:points)
@@ -238,18 +280,23 @@ private:
         for(auto& p:points)
         {
             const auto pos=p.pixel.roundToInt();
-            for(const auto shift:std::array<juce::Point<int>,6>{{{16,-9},{-53,-9},{-18,17},{-18,-34},{16,16},{-53,16}}})
+            for(const auto shift:std::array<juce::Point<int>,12>{{{25,-10},{-62,-10},{-18,28},{-18,-49},{26,22},{-63,22},{26,-45},{-63,-45},{-18,52},{-18,-72},{48,-10},{-85,-10}}})
             {
-                const juce::Rectangle<int> label(pos.x+shift.x,pos.y+shift.y,37,17);
+                const juce::Rectangle<int> label(pos.x+shift.x,pos.y+shift.y,37,20);
                 if(!room.bounds.contains(label.toFloat())||listener.intersects(label.toFloat()))continue;
                 const auto overlaps=[&](const Point& q)
-                {return q.label.intersects(label)||label.expanded(15).contains(q.pixel.roundToInt());};
+                {return q.label.intersects(label)||label.expanded(int(.18*room.sceneScale()),int(.215*room.sceneScale())).contains(q.pixel.roundToInt());};
                 if(std::none_of(points.begin(),points.end(),overlaps)){p.label=label;break;}
             }
         }
         repaint();
     }
 };
+
+bool SpatialRendererComponent::reviewRoomAngle(int view)
+{
+    return scene&&scene->isVisible()&&view>=0&&view<4&&scene->reviewAngle(view);
+}
 
 class SpatialRendererComponent::ResponseListModel final : public juce::ListBoxModel
 {
@@ -283,6 +330,7 @@ struct SpatialRendererComponent::Load
 SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):configuration(c),scene(std::make_unique<SceneView>())
 {
     setComponentID("spatial.renderer");
+    panel.addChildComponent(spaceExpert);spaceExpert.onClick=[this]{resized();};
     panel.addChildComponent(viewSwitch);
     viewSwitch.setComponentID("renderer.switchRoom");
     ui::styleSecondaryButton(viewSwitch);
@@ -1437,17 +1485,18 @@ void SpatialRendererComponent::resized()
     }
     processing.setVisible(!dedicatedSurface);
     auto area=getLocalBounds();
-    reportButton.setVisible(!workbenchMode||workspaceSurface!=WorkspaceSurface::headphoneBrirPreparation);
     const bool sourcePage=workbenchMode&&workspaceSurface==WorkspaceSurface::headphoneBrirPreparation;
-    status.setVisible(!sourcePage);
-    auto header=area.removeFromTop(sourcePage?0:workbenchMode?38:46).reduced(16,4);
+    const bool folded=workbenchMode&&!dedicatedSurface&&!spaceExpert.getToggleState();
+    const bool hideHeader=folded||sourcePage||(workbenchMode&&workspaceSurface==WorkspaceSurface::speakerPhysicalXtc&&showXtcExpert&&!showXtcExpert());
+    reportButton.setVisible(!hideHeader);status.setVisible(!hideHeader);
+    auto header=area.removeFromTop(hideHeader?0:workbenchMode?38:46).reduced(16,4);
     title.setVisible(!workbenchMode);
     if(workbenchMode)
     {
         // Primary actions stay on the visible left edge even when a deep
         // editor requires horizontal overflow in the narrow outer viewport.
 
-        if(!studioDsp&&workspaceSurface==WorkspaceSurface::speakerVirtualization){processing.setBounds(header.removeFromLeft(220));header.removeFromLeft(10);}
+        if(!studioPlayback&&workspaceSurface==WorkspaceSurface::speakerVirtualization){processing.setBounds(header.removeFromLeft(220));header.removeFromLeft(10);}
         if(reportButton.isVisible()){reportButton.setBounds(header.removeFromLeft(165));header.removeFromLeft(12);}
         status.setBounds(header);
     }
@@ -1456,8 +1505,8 @@ void SpatialRendererComponent::resized()
     authoringSection.setVisible(!workbenchMode);
     if(!workbenchMode)authoringSection.setBounds(area.removeFromTop(44).reduced(16,2));
     auto progress=workbenchMode?juce::Rectangle<int>{}:area.removeFromTop(40).reduced(16,0);
-    applyButton.setVisible(!sourcePage&&displayedRetryAvailable);applyButton.setButtonText(juce::String::fromUTF8("준비 재시도"));
-    if(!sourcePage&&displayedRetryAvailable)
+    applyButton.setVisible(!hideHeader&&displayedRetryAvailable);applyButton.setButtonText(juce::String::fromUTF8("준비 재시도"));
+    if(!hideHeader&&displayedRetryAvailable)
     {
         if(workbenchMode){auto retry=area.removeFromTop(34).reduced(16,0);applyButton.setBounds(retry.removeFromLeft(165));}
         else applyButton.setBounds(progress.removeFromRight(165).reduced(2));
@@ -1520,10 +1569,11 @@ void SpatialRendererComponent::resized()
     const bool showRoomView=!switchable||!viewSwitch.getToggleState();
     viewSwitch.setVisible(switchable);
     viewSwitch.setButtonText(juce::String::fromUTF8(showRoomView?"2D 소스 배치":"3D 청취실"));
-    const int presetHeight=workbenchMode&&spatialMode?(inner<620?132:inner<880?92:48):0;
-    const int sceneHeight=std::max(554,viewport.getHeight()-presetHeight-32);
-    const int mainHeight=showRoomView?sceneHeight:std::max(sceneHeight,sceneEditor->getPreferredContentHeight(inner)+354);
-    const int workbenchHeight=workbenchMode?presetHeight+mainHeight+listeningHeight+216:0;
+    const int presetHeight=!folded&&workbenchMode&&spatialMode?(inner<620?132:inner<880?92:48):0;
+    constexpr int dspHeight=StudioPlaybackPanel::preferredHeight;
+    const int sceneHeight=std::max(242+dspHeight,viewport.getHeight()-presetHeight-92);
+    const int mainHeight=showRoomView?sceneHeight:std::max(sceneHeight,sceneEditor->getPreferredContentHeight(inner)+50+dspHeight);
+    const int workbenchHeight=workbenchMode?presetHeight+mainHeight+listeningHeight+256:0;
     const int contentHeight=16+topHeight+16+fieldHeight+(tools?tools+42:0)+workbenchHeight+(workbenchMode?208:0);
     if(!workbenchMode)panel.setSize(width,std::max(contentHeight,viewport.getHeight()));
     if(inputMonitor)inputMonitor->setBounds(16,16,leftWidth,254);
@@ -1684,16 +1734,26 @@ void SpatialRendererComponent::resized()
             sceneEditor->setInspectorOnly(showRoomView);
             sceneEditor->setVisible(true);
             sceneEditor->setBounds(showRoomView?juce::Rectangle<int>(monitorX,top,monitorWidth,230)
-                :juce::Rectangle<int>(16,top+44,inner,mainHeight-354));
+                :juce::Rectangle<int>(16,top+44,inner,mainHeight-50-dspHeight));
         }
-        if(studioDsp)
+        if(studioPlayback)
         {
-            studioDsp->setVisible(true);
-            studioDsp->setBounds(monitorX,showRoomView?top+242:top+mainHeight-304,monitorWidth,304);
+            studioPlayback->setVisible(true);
+            studioPlayback->setBounds(monitorX,showRoomView?top+242:top+mainHeight-dspHeight,monitorWidth,dspHeight);
+            studioPlayback->resized();
         }
-        viewSwitch.setBounds(16+(showRoomView?roomWidth:inner)-132,top+8,120,32);
+        viewSwitch.setBounds(16+(showRoomView?roomWidth:inner)-132,showRoomView?top+sceneHeight-39:top+8,120,32);
         viewSwitch.toFront(false);
-        const int listeningY=top+mainHeight+24;
+        spaceExpert.setVisible(true);spaceExpert.setBounds(16,top+mainHeight+10,inner,44);
+        if(folded)
+        {
+            for(auto* child:panel.getChildren())
+                if(child!=scene.get()&&child!=sceneEditor.get()&&child!=studioPlayback.get()&&child!=&viewSwitch&&child!=&spaceExpert)
+                    child->setVisible(false);
+            panel.cards={};
+            panel.setSize(width,std::max(viewport.getHeight(),top+mainHeight+66));panel.repaint();return;
+        }
+        const int listeningY=top+mainHeight+64;
         listeningControls.setVisible(true);listeningControls.setBounds(16,listeningY,inner,listeningControlsHeight);
         if(inputMonitor){inputMonitor->setVisible(true);inputMonitor->setBounds(16,listeningY+8+listeningHeight,inner,180);}
         const int coreBottom=32+workbenchHeight+fieldHeight;

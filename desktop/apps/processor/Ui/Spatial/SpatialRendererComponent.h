@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../measurement/Ui/Common/StudioCards.h"
 #include "Ui/Spatial/SpatialPreparationAnalysisComponent.h"
 #include "Audio/Spatial/RendererPreset.h"
 #include "Spatialization/SpatialImpulseImport.h"
@@ -10,7 +11,7 @@
 
 #include <atomic>
 
-namespace xtc { class AudioEngine; }
+
 namespace xtc::ui {class InlineFeatureHost;}
 
 namespace xtc::spatial
@@ -21,7 +22,8 @@ class SceneInputEditor;
 class SpatialRendererComponent final : public juce::Component, public ui::InlineFeaturePresenter, private juce::Timer
 {
 public:
-    void bindStudioEngine(AudioEngine&);
+    void setupStudioControls();
+    bool reviewRoomAngle(int view);
     explicit SpatialRendererComponent(SpatialConfiguration&);
     ~SpatialRendererComponent() override;
     std::function<void(const SpatialConfiguration&)> onApplyPreset;
@@ -63,6 +65,7 @@ public:
     // asynchronous completion/actual installation remain separate status.
     bool selectPlaybackDestination(bool headphones,juce::String& error,bool speakerXtcChoice=false);
     void setPlaybackManaged(bool value){playbackManaged=value;updateEnabled();resized();}
+    std::function<bool()> showXtcExpert;
     void setOutputTools(juce::Component*, std::function<int(int)> preferredHeight);
     std::function<void()> requestResponseComparison;
     void setResponseComparison(std::shared_ptr<const SpatialPreparationAnalysis>,const juce::String&);
@@ -175,7 +178,8 @@ private:
     std::unique_ptr<xtc::HeadphonePresetControls> headphonePresets;
     juce::Label assetsTitle, brirAssetLabel{{},"BRIR"}, orirAssetLabel{{},"ORIR"};
     juce::TextEditor brirAssets, orirAssets;
-    std::unique_ptr<juce::Component> studioDsp;
+    std::unique_ptr<juce::Component> studioPlayback;
+    studio::Fold spaceExpert{"전문 공간 설정"};
     juce::TextButton viewSwitch;
     std::unique_ptr<SceneView> scene;
     std::unique_ptr<SceneInputEditor> sceneEditor;

@@ -289,6 +289,7 @@ public:
         return ui::AsioAttributionComponent::preferredHeight > 0 ? (width >= 360 ? 80 : 96) : 0;
     }
 
+    bool studioCompact=false;
     int getPreferredHeight (int width) const noexcept
     {
         return 316 + attributionHeight (width) + (width < 460 ? 44 : 0);
@@ -318,6 +319,14 @@ public:
         }
         titleLabel.setBounds (titleRow);
         area.removeFromTop (4);
+        if(studioCompact)
+        {
+            selectedDeviceLabel.setBounds({});
+            typeLabel.setBounds(area.removeFromTop(22));typeCombo.setBounds(area.removeFromTop(32));area.removeFromTop(8);
+            outputLabel.setBounds(area.removeFromTop(22));outputCombo.setBounds(area.removeFromTop(32));
+            channelLabel.setBounds({});channelViewport.setBounds({});statusLabel.setBounds({});
+            return;
+        }
         selectedDeviceLabel.setBounds (area.removeFromTop (32));
         area.removeFromTop (6);
 
@@ -709,6 +718,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
         requestPresentationRefresh();
     };
     inputSettingsCard.setComponentID ("preferences-input-card");
+    if(layoutMode==LayoutMode::options)inputSettingsCard.addChildComponent(measurementLink);
     addAndMakeVisible (inputSettingsCard);
     inputSettingsTitle.setText (juce::String::fromUTF8 ("재생 입력"), juce::dontSendNotification);
     inputSettingsTitle.setFont (juce::FontOptions (17.0f, juce::Font::bold));
@@ -888,13 +898,13 @@ void AudioDevicePanelComponent::paint (juce::Graphics& g)
     if(!rightSettingsCard.isEmpty())
     {
         auto source=rightSettingsCard;
-        auto mic=source.removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight+62);
+        auto mic=source.removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight+(studioCompact?112:62));
         ui::StudioTheme::card(g,source.withTrimmedBottom(14),{});
         ui::StudioTheme::card(g,mic,juce::String::fromUTF8("측정 마이크"));
     }
     if(!addOutputCard.isEmpty())ui::StudioTheme::card(g,addOutputCard,juce::String::fromUTF8("추가 출력 장치"));
     if(layoutMode==LayoutMode::measurementSidebar)ui::paintCard(g,outputSettingsCard);
-    else ui::StudioTheme::card(g,outputSettingsCard,juce::String::fromUTF8("샘플링 · 버퍼"));
+    else ui::StudioTheme::card(g,outputSettingsCard,juce::String::fromUTF8("샘플링 및 버퍼"));
 }
 
 void AudioDevicePanelComponent::resized()
@@ -945,9 +955,16 @@ void AudioDevicePanelComponent::resized()
         const auto columns = preferences_layout::calculateOptionsColumns (getLocalBounds());
         rightSettingsCard = columns.source;
         auto outputColumn = columns.output;
+        audioSelector->studioCompact=studioCompact;
+        auto primaryArea=outputColumn.removeFromTop(studioCompact?200+audioSelector->attributionHeight(outputColumn.getWidth()):audioSelector->getPreferredHeight(outputColumn.getWidth()));
+        audioSelector->setBounds(primaryArea);
+        measurementLink.setVisible(studioCompact);
+        if(studioCompact)
+        {
+            outputColumn.removeFromTop(14);
+            outputSettingsCard=outputColumn.removeFromTop(130);
+        }
 
-        auto primaryArea = outputColumn.removeFromTop (audioSelector->getPreferredHeight (outputColumn.getWidth()));
-        audioSelector->setBounds (primaryArea);
 
         outputColumn.removeFromTop (14);
 
@@ -970,12 +987,13 @@ void AudioDevicePanelComponent::resized()
         addOutputDeviceButton.setBounds(addOutputCard.reduced(16,12).removeFromRight(juce::jmin(198,addOutputCard.getWidth()/2)));
 
         outputColumn.removeFromTop (14);
-        outputSettingsCard = outputColumn.removeFromTop (492);
+        if(!studioCompact)outputSettingsCard = outputColumn.removeFromTop (492);
         if (! preferences_layout::usesSideBySideColumns (getWidth()))
-            rightSettingsCard = { columns.output.getX(), outputSettingsCard.getBottom() + 18,
+            rightSettingsCard = { columns.output.getX(), (studioCompact?addOutputCard:outputSettingsCard).getBottom() + 18,
                                   columns.output.getWidth(), getInputSettingsHeight (columns.output.getWidth()) };
         else
             rightSettingsCard.setHeight (getInputSettingsHeight (rightSettingsCard.getWidth()));
+        if(studioCompact)rightSettingsCard.setHeight(434);
         inputSettingsCard.setBounds (rightSettingsCard);
         auto inputArea = inputSettingsCard.getLocalBounds().reduced (16);
         inputSettingsTitle.setBounds (inputArea.removeFromTop (28));
@@ -1001,6 +1019,16 @@ void AudioDevicePanelComponent::resized()
             refreshLoopbackDevicesButton.setBounds (inputArea.removeFromTop (30).removeFromLeft (240));
             inputArea.removeFromTop (8);
         }
+        if(studioCompact)
+        {
+            auto bottom=inputSettingsCard.getLocalBounds().reduced(16);
+            measurementLink.setBounds(bottom.removeFromBottom(36).removeFromRight(210));bottom.removeFromBottom(14);
+            measurementMic.setBounds(bottom.removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight));
+            if(physicalInputChannels)physicalInputChannels->setBounds({});
+            loopbackStatusLabel.setBounds({});
+        }
+        else
+        {
         const auto physicalHeight = physicalInputChannels != nullptr ? physicalInputChannels->getPreferredHeight (inputArea.getWidth()) : 0;
         if (physicalInputChannels != nullptr)
             physicalInputChannels->setBounds (physicalHeight > 0 ? inputArea.removeFromTop (physicalHeight) : juce::Rectangle<int>());
@@ -1008,12 +1036,19 @@ void AudioDevicePanelComponent::resized()
         loopbackStatusLabel.setBounds (inputArea.removeFromTop (112));
         inputArea.removeFromTop (12);
         measurementMic.setBounds(inputSettingsCard.getLocalBounds().reduced(16).removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight));
+        }
 
         auto rightColumn=outputSettingsCard.reduced(16).withTrimmedTop(30);
         auto clock=rightColumn.removeFromTop(60);
         auto rate=clock.removeFromLeft(clock.getWidth()/2).reduced(4,0);
         commonSampleRateLabel.setBounds(rate.removeFromTop(24));commonSampleRateCombo.setBounds(rate);
         clock.reduce(4,0);commonBufferSizeLabel.setBounds(clock.removeFromTop(24));commonBufferSizeCombo.setBounds(clock);
+        if(studioCompact)
+        {
+            commonOutputTimingStatusLabel.setBounds({});reconnectDevicesButton.setBounds({});deviceRecoveryStatusLabel.setBounds({});
+            resetAudioDevicesButton.setBounds({});audioResetStatusLabel.setBounds({});terminalPanel.setBounds({});
+            return;
+        }
 
         rightColumn.removeFromTop (6);
         commonOutputTimingStatusLabel.setBounds (rightColumn.removeFromTop (42));
@@ -1051,6 +1086,11 @@ int AudioDevicePanelComponent::getPreferredHeight (int width) const
     if (layoutMode == LayoutMode::measurementSidebar)
         return outputCardHeight + (physicalInputChannels ? physicalInputChannels->getPreferredHeight(width) : 0)
             + measurement_ui::MeasurementMicrophoneSelector::preferredHeight + 14 + 300;
+    if(studioCompact&&audioSelector)
+    {
+        outputCardHeight+=144+200+audioSelector->attributionHeight(outputWidth)-audioSelector->getPreferredHeight(outputWidth);
+        return preferences_layout::usesSideBySideColumns(width)?juce::jmax(outputCardHeight,434):outputCardHeight+18+434;
+    }
     outputCardHeight += 14 + 492;
     const auto inputHeight = getInputSettingsHeight (columns.source.getWidth());
     if (! preferences_layout::usesSideBySideColumns (width))

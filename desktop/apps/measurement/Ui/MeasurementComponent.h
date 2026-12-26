@@ -1,4 +1,5 @@
 #pragma once
+#include "Common/StudioCards.h"
 
 #include "Persistence/AppStateStore.h"
 #include "../Audio/MeasurementAudioEngine.h"
@@ -154,6 +155,12 @@ public:
     bool canExportMeasurementResult (measurement_ui::MeasurementExportFormat format) const;
     void exportMeasurementResult (measurement_ui::MeasurementExportFormat format);
 
+    std::shared_ptr<BrirData> studioResult() const
+    {
+        return !isMeasurementWorkActive()&&assembledResult.ready&&latestSanityReport.severity!=BrirSanitySeverity::failure
+               ?processedMeasurement:nullptr;
+    }
+    std::function<void()> useStudioResult;
 private:
     friend class HeadTrackedBundleExportJob;
     friend struct MeasurementComponentTestAccess;
@@ -287,6 +294,16 @@ private:
     std::unique_ptr<MeasurementAudioEngine> ownedAudioEngine;
     MeasurementAudioEngine& audioEngine;
     std::unique_ptr<MeasurementDevicePanel> measurementDevicePanel;
+    bool studioMode() const {return processorIntegrated&&pageMode==PageMode::binauralOnly;}
+    void setStudioStep(int);
+    void layoutStudio();
+    static constexpr int studioHeight=550;
+    int studioStep=1;
+    juce::Component studioExpert;
+    studio::Meters studioMeters;
+    studio::Fold studioFold{"전문 스윕 설정"};
+    studio::Button studioNext{"다음 단계로 →",true},studioBack{"이전 단계"},studioRun{"측정 시작",true},studioCheck{"레벨 확인"};
+    juce::Label studioStatus;
     bool processorIntegrated = false;
     head_tracking::HeadTrackingService* headTrackingService = nullptr;
     PageMode pageMode = PageMode::selectable;

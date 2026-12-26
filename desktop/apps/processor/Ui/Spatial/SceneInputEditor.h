@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../measurement/Ui/Common/StudioCards.h"
 #include "Ui/MainWindow/StudioTheme.h"
 #include "Spatialization/Scene.h"
 #include "UiTheme.h"
@@ -46,6 +47,18 @@ public:
             slider.setRange(lo[i],hi[i],.01);
             slider.setSliderStyle(i<2?juce::Slider::LinearHorizontal:juce::Slider::IncDecButtons);
             slider.setTextBoxStyle(i<2?juce::Slider::TextBoxRight:juce::Slider::TextBoxLeft,false,i<2?68:90,28);
+            if(i<2)
+            {
+                inspector.addChildComponent(numbers[i]);
+                numbers[i].setEditable(true,true);
+                numbers[i].setJustificationType(juce::Justification::centred);
+                numbers[i].onTextChange=[this,i]
+                {
+                    auto& v=values[i];
+                    if(!syncing&&v.isEnabled())v.setValue(numbers[i].getText().getDoubleValue(),juce::sendNotificationSync);
+                    syncAngles();
+                };
+            }
             if(i<2)slider.setTextValueSuffix(juce::String::fromUTF8("°"));
             slider.setTitle(names[i]);slider.onValueChange=[this]{editSelected();};
         }
@@ -65,9 +78,28 @@ public:
         save.setComponentID("scene.apply");status.setComponentID("scene.status");add.setComponentID("scene.add");remove.setComponentID("scene.remove");
         save.onClick=[this]{submit();};
         for(auto* button:{&save,&add,&remove})ui::styleSecondaryButton(*button);
+        for(size_t i=0;i<4;++i)
+        {
+            auto& step=nudge[i];inspector.addChildComponent(step);
+            step.setButtonText(studio::tr(i%2?"+":"−"));
+            step.setTitle(labels[i/2].getText()+step.getButtonText());
+            step.onClick=[this,i]{auto& v=values[i/2];if(v.isEnabled())v.setValue(v.getValue()+(i%2?.1:-.1),juce::sendNotificationSync);};
+        }
         selectInspectorSection(0);refreshSources();setSize(1000,650);ui::applyThemeRecursively(*this);
     }
     void setImmediateApply(bool value){immediate=value;save.setVisible(!value&&editable);resized();}
+    void resetPositions(bool sideFirst)
+    {
+        if(!editable||!isEnabled())return;
+        cancelDrag();const auto defaults=pcmScene(inputs,sideFirst);
+        for(auto& item:settings.sources)
+        {
+            const auto found=std::find_if(defaults.begin(),defaults.end(),[&](const auto& d){return d.id==item.id;});
+            const auto pose=found==defaults.end()?ScenePose{}:found->pose;
+            item.pose.azimuth=pose.azimuth;item.pose.elevation=pose.elevation;
+        }
+        syncInspector();canvas.refreshGeometry();canvas.repaint();edited();
+    }
     void setCompactLayout(bool value){compact=value;resized();}
     int getPreferredContentHeight(int width) const
     {
@@ -96,17 +128,27 @@ public:
     std::function<void(const SceneSource*)> selectionChanged;
     void publishSelection()
     {
-        if(selectionChanged)selectionChanged(hasSelection()?&settings.sources[(size_t)selected]:nullptr);
+        syncAngles();if(selectionChanged)selectionChanged(hasSelection()?&settings.sources[(size_t)selected]:nullptr);
     }
     const SceneSettings& draft() const noexcept{return settings;}
     bool isSceneEditable() const noexcept{return editable;}
     bool keyPressed(const juce::KeyPress& key) override
     {if(key==juce::KeyPress::escapeKey&&dragging){cancelDrag();return true;}return false;}
     void enablementChanged() override { if(!isEnabled())cancelDrag(); }
+    void syncAngles()
+    {
+        for(size_t i=0;i<2;++i)
+        {
+            numbers[i].setText(juce::String(values[i].getValue(),1)+studio::tr("°"),juce::dontSendNotification);
+            numbers[i].setEnabled(editable&&hasSelection());
+        }
+    }
     void setInspectorOnly(bool value)
     {
         if(inspectorOnly==value)return;
-        inspectorOnly=value;resized();
+        inspectorOnly=value;
+        for(int i=0;i<2;++i)values[i].setTextBoxStyle(value?juce::Slider::NoTextBox:juce::Slider::TextBoxRight,false,68,28);
+        if(value)selectInspectorSection(0);else resized();
     }
     void paint(juce::Graphics& g) override
     {
@@ -140,6 +182,29 @@ public:
 
         // Size to the active purpose, so the default position editor has no
         // unused scroll range. Secondary sections retain vertical scrolling.
+        for(auto& b:nudge)b.setVisible(inspectorOnly);
+        for(auto& b:sections)b.setVisible(!inspectorOnly);
+        identity.setVisible(!inspectorOnly);
+        if(inspectorOnly)
+        {
+            inspector.setSize(std::max(1,inspectorView.getWidth()),198);
+            auto col=inspector.getLocalBounds().reduced(5,2);
+            auto head=col.removeFromTop(36);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
+            for(size_t i=0;i<2;++i)
+            {
+                col.removeFromTop(12);
+                auto line=col.removeFromTop(32);
+                nudge[i*2+1].setBounds(line.removeFromRight(34));
+                auto number=line.removeFromRight(80);
+                nudge[i*2].setBounds(line.removeFromRight(34));labels[i].setBounds(line);
+                auto slider=col.removeFromTop(32);
+                values[i].setBounds(slider);
+                numbers[i].setBounds(number);
+                numbers[i].setVisible(true);
+            }
+            return;
+        }
+        for(auto& n:numbers)n.setVisible(false);
         const int contentHeight=inspectorSection==0?206:inspectorSection==1?284:306;
         inspector.setSize(std::max(1,inspectorView.getMaximumVisibleWidth()),contentHeight);
         // A newly needed scrollbar can reduce the usable width after setSize.
@@ -286,6 +351,8 @@ private:
         SceneInputEditor& owner;juce::Point<float> centre;float radius=1;std::vector<juce::Point<float>> nodes;
     };
     SceneSettings settings;int inputs;std::function<void(const SceneSettings&)> apply;Canvas canvas;
+    std::array<studio::Button,4> nudge;
+    std::array<juce::Label,2> numbers;
     bool inspectorOnly=false,compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
     juce::Component inspector;juce::Viewport inspectorView;juce::ComboBox source,input,kind;std::array<juce::TextButton,3> sections;
     juce::Label title,hint,sourceLabel,identity,status;std::array<juce::Label,5> labels;std::array<juce::Slider,5> values;

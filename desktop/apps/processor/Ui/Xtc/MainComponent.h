@@ -35,6 +35,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
+    friend class StudioXtc;
     using AnalysisStateChangedCallback = std::function<void()>;
 
     MainComponent (AppStateStore&, AudioEngine&, head_tracking::HeadTrackingService&,
@@ -316,6 +317,7 @@ private:
     juce::ThreadPool cacheLoadPool { 1 };
     MeasurementCacheLoadCoordinator cacheLoadCoordinator;
     std::atomic<int> latestDesignGeneration { 0 };
+    int studioApplyGeneration=-1;
     std::shared_ptr<std::atomic<bool>> designCancellation = std::make_shared<std::atomic<bool>>(false);
     std::uint64_t designInputRevision = 0;
     int activeHeadTrackedBankGeneration = 0;
