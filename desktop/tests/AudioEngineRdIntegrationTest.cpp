@@ -16,6 +16,7 @@
 */
 // Exercise the real device callback without opening hardware or installing a UI.
 #include "Audio/Engine/AudioEngine.h"
+#include "Routing/PlaybackOutputState.h"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -122,7 +123,17 @@ struct AudioEngineTestAccess
         const float base=cycle();
         std::printf("base=%g\n",base);
         CHECK(std::abs(base-.125f)<1.e-5f);
+        PlaybackOutputState output;
         counting=true;
+        for (double db : {-60., -100., -30., 0.})
+        {
+            output.systemDb=db;
+            e.setPlaybackOutputGains(playbackOutputGains(output));
+            block(128);
+            if (db<=-60.) CHECK(e.renderedOutputBuffer.getMagnitude(0,128)==0.f);
+            const float expected=db<=-60. ? 0.f : base*std::pow(10.f,float(db)/20.f);
+            CHECK(std::abs(block(128)-expected)<1.e-6f);
+        }
         e.setNextGenDspSettings({true,true,false,false});
         e.enqueueSceneListener(ListenerRotation::fromDegrees(5,0,0));
         block(128);

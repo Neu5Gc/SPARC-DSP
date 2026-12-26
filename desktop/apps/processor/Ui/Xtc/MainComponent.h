@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 
 #include "JuceIncludes.h"
 #include "GeneratorSettingsComponent.h"
@@ -359,8 +360,8 @@ private:
     double persistedAdaptiveWindowMs = 20.0;
     double persistedAdaptiveHopMs = 10.0;
     std::vector<double> persistedResidualCrossTargetBandsDb;
-    juce::Component::SafePointer<juce::DialogWindow> sharedHrirSettingsWindow;
-    juce::Component::SafePointer<juce::DialogWindow> sharedTrackingSettingsWindow;
+    juce::Component::SafePointer<ui::StudioModal> sharedHrirSettingsWindow;
+    juce::Component::SafePointer<ui::StudioModal> sharedTrackingSettingsWindow;
     juce::String headTrackedRuntimeStatus;
     uint32_t lastSlowTimerRefreshMs = 0;
 
@@ -380,7 +381,7 @@ private:
     juce::TextButton sourceDetailsButton { juce::String::fromUTF8("소스 상세…") };
     juce::TextButton generationDetailsButton { juce::String::fromUTF8("생성 결과…") };
     juce::TextButton itdDetailsButton { juce::String::fromUTF8("ITD 결과…") };
-    juce::Component::SafePointer<juce::DialogWindow> diagnosticWindow;
+    juce::Component::SafePointer<ui::StudioModal> diagnosticWindow;
     juce::Label preampLabel;
     std::unique_ptr<RuntimePeakMeterComponent> runtimePeakMeter;
     juce::Slider preampSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

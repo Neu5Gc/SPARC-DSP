@@ -7,8 +7,6 @@ namespace xtc
 namespace
 {
 constexpr int pageMargin = 24;
-const auto bodyColour = ui::bodyColour();
-const auto textColour = ui::textColour();
 }
 
 DebugComponent::DebugComponent (AudioEngine& engine)
@@ -19,7 +17,7 @@ DebugComponent::DebugComponent (AudioEngine& engine)
     addAndMakeVisible (consoleEditor);
 
     infoLabel.setText ("Read-only audio diagnostics. These controls do not change the signal path.", juce::dontSendNotification);
-    infoLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.84f));
+    infoLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.84f));
     infoLabel.setFont (juce::FontOptions (16.0f));
 
     ui::styleSecondaryButton (refreshButton);
@@ -58,15 +56,15 @@ int DebugComponent::getPreferredContentHeight (int) const
 
 void DebugComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (bodyColour);
+    g.fillAll (ui::bodyColour());
 
     auto card = getLocalBounds().reduced (pageMargin);
     ui::paintCard (g, card);
 
-    g.setColour (textColour);
+    g.setColour (ui::textColour());
     g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
     xtc::ui::drawText (g, "Debug", 28, 18, getWidth() - 56, 46, juce::Justification::left, false);
-    g.setColour (textColour.withAlpha (0.72f));
+    g.setColour (ui::textColour().withAlpha (0.72f));
     g.setFont (juce::FontOptions (22.0f));
     xtc::ui::drawText (g, "Hidden diagnostics and maintenance tools.", 30, 54, getWidth() - 60, 26, juce::Justification::left, false);
 }

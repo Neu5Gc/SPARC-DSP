@@ -45,7 +45,7 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        chooseButton.setBounds (area.removeFromTop (32));
+        chooseButton.setBounds (area.removeFromTop (34));
         area.removeFromTop (4);
         statusLabel.setBounds (area);
     }

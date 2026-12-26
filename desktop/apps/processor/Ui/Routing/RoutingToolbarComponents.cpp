@@ -13,7 +13,6 @@ namespace xtc
 {
 namespace
 {
-const auto accentColour = ui::accentColour();
 
 int wrappedButtonRows (int width, const std::vector<int>& buttonWidths)
 {

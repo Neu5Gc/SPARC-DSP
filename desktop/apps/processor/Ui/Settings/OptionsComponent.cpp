@@ -9,7 +9,6 @@ namespace
 {
 constexpr int pageMargin = 4;
 constexpr int maximumFormWidth = 1280;
-const auto bodyColour = ui::bodyColour();
 }
 
 OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engine,
@@ -22,7 +21,7 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
     addAndMakeVisible(darkTheme);addAndMakeVisible(lightTheme);
     darkTheme.onClick=[this]{if(onTheme)onTheme(true);};
     lightTheme.onClick=[this]{if(onTheme)onTheme(false);};
-    setDark(true);
+    setDark(false);
     addAndMakeVisible (audioDevicePanel);
     addAndMakeVisible (bootModePanel);
     addAndMakeVisible (headTrackingPreferences);
@@ -73,7 +72,7 @@ void OptionsComponent::setPreferredContentSizeChangedCallback (
 
 void OptionsComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (bodyColour);
+    g.fillAll (ui::bodyColour());
     studio::card(g,displayCard,studio::tr("화면 표시"));
 }
 

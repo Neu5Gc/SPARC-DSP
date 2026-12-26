@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "Persistence/AppPaths.h"
 #include "SpatialPostEqComponent.h"
 #include "UiTheme.h"
@@ -621,7 +622,7 @@ void SpatialPostEqComponent::accept()
     if(!safe)return;
     const auto dismiss=safe->onDismiss;
     if(dismiss){dismiss();return;}
-    if(auto* window=safe->findParentComponentOfClass<juce::DialogWindow>())window->exitModalState(1);
+    if(auto* window=safe->findParentComponentOfClass<ui::StudioModal>())window->finish(1);
 }
 void SpatialPostEqComponent::cancel()
 {
@@ -635,7 +636,7 @@ void SpatialPostEqComponent::cancel()
     if(!safe)return;
     const auto dismiss=safe->onDismiss;
     if(dismiss){dismiss();return;}
-    if(auto* window=safe->findParentComponentOfClass<juce::DialogWindow>())window->exitModalState(0);
+    if(auto* window=safe->findParentComponentOfClass<ui::StudioModal>())window->finish(0);
 }
 void SpatialPostEqComponent::paint(juce::Graphics& g){g.fillAll(ui::bodyColour());}
 void SpatialPostEqComponent::resized()

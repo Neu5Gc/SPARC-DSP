@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 #include "../../../measurement/Ui/Common/StudioCards.h"
 #include "Ui/Spatial/SpatialPreparationAnalysisComponent.h"
 #include "Audio/Spatial/RendererPreset.h"
@@ -145,7 +146,7 @@ private:
     std::shared_ptr<Load> pending;
     RendererPackage package;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Component::SafePointer<juce::DialogWindow> editorWindow;
+    juce::Component::SafePointer<ui::StudioModal> editorWindow;
     struct ContentPanel : juce::Component
     {
         std::array<juce::Rectangle<int>,2> cards;

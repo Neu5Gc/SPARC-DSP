@@ -37,7 +37,7 @@ ProjectComponent::ProjectComponent(juce::File requestedDirectory)
     setPresentation({},false,false,{});
 }
 ProjectComponent::~ProjectComponent()
-{shuttingDown=true;++confirmationGeneration;confirmationPending=false;confirmation.close();}
+{shuttingDown=true;++confirmationGeneration;confirmationPending=false;delete confirmation.getComponent();}
 void ProjectComponent::setPresentation(const juce::File& file,bool dirty,bool working,juce::String message)
 {
     presentedFile=file;busy=working;presentedDirty=dirty;
@@ -92,7 +92,7 @@ bool ProjectComponent::confirmUnsaved(std::function<void(int)> choice)
     };
     if(unsavedPromptOverride){unsavedPromptOverride(std::move(complete));return true;}
     const auto name=presentedFile==juce::File{}?juce::String(juce::String::fromUTF8("제목 없는 프로젝트")):presentedFile.getFileName();
-    confirmation=juce::AlertWindow::showScopedAsync(juce::MessageBoxOptions()
+    confirmation=ui::StudioModal::confirm(*this,juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle(juce::String::fromUTF8("프로젝트 변경 내용을 저장할까요?"))
         .withMessage(juce::String::fromUTF8("변경 내용을 저장할까요? 대상: ")+name+juce::String::fromUTF8(" · 계속하기 전에 저장할 수 있습니다."))
         .withButton(juce::String::fromUTF8("저장")).withButton(juce::String::fromUTF8("저장하지 않음")).withButton(juce::String::fromUTF8("취소")).withAssociatedComponent(dialogParent?dialogParent.getComponent():this),

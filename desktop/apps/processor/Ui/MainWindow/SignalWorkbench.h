@@ -37,7 +37,7 @@ inline const std::vector<WorkbenchDestination>& workbenchDestinations()
         {WorkbenchSpace::workbench,WorkbenchPage::xtc,1,juce::String::fromUTF8("XTC"),juce::String::fromUTF8("청취 출력에 맞는 가상·물리 스피커 XTC를 명시적으로 적용합니다.")},
         {WorkbenchSpace::workbench,WorkbenchPage::analysis,1,juce::String::fromUTF8("XTC 보고서"),juce::String::fromUTF8("현재 출력의 XTC 설계와 실제 적용된 처리의 분석")},
         {WorkbenchSpace::workbench,WorkbenchPage::input,0,juce::String::fromUTF8("입력 모니터"),juce::String::fromUTF8("수신 채널과 입력 레벨")},
-        {WorkbenchSpace::workbench,WorkbenchPage::inputTone,0,juce::String::fromUTF8("콘텐츠 EQ"),juce::String::fromUTF8("프로그램 입력에 적용하는 음색")},
+        {WorkbenchSpace::workbench,WorkbenchPage::inputTone,0,juce::String::fromUTF8("입력 톤 · EQ"),juce::String::fromUTF8("프로그램 입력에 적용하는 음색")},
         {WorkbenchSpace::workbench,WorkbenchPage::source,1,juce::String::fromUTF8("BRIR 준비"),juce::String::fromUTF8("측정 응답을 그대로 사용하거나 전처리한 뒤 공간 구성으로 이동하세요.")},
         {WorkbenchSpace::workbench,WorkbenchPage::headphone,2,juce::String::fromUTF8("헤드폰 보정"),juce::String::fromUTF8("헤드폰 보정 편집과 적용 상태")},
         {WorkbenchSpace::workbench,WorkbenchPage::tracking,1,juce::String::fromUTF8("머리 추적"),juce::String::fromUTF8("실제 추적 상태와 정렬")},
@@ -85,6 +85,19 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
     private:
         juce::Component& owner;
     };
+    class GroupDisclosure final : public juce::TextButton
+    {
+        void paintButton(juce::Graphics& g,bool over,bool down) override
+        {
+            const auto centre=getLocalBounds().toFloat().removeFromRight(32.f).getCentre();
+            const float dy=getToggleState()?-2.f:2.f;
+            juce::Path arrow;
+            arrow.startNewSubPath(centre.translated(-4,-dy));
+            arrow.lineTo(centre.translated(0,dy));arrow.lineTo(centre.translated(4,-dy));
+            g.setColour(over||down||hasKeyboardFocus(true)?signalColour():metaColour());
+            g.strokePath(arrow,juce::PathStrokeType(1.5f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+        }
+    };
     // Every navigation row uses the same full-size, single-line title. Reasons
     // remain available through the real tooltip and accessibility description.
     class FunctionButton final : public juce::TextButton
@@ -92,8 +105,50 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
     public:
         explicit FunctionButton(const juce::String& text={}) : juce::TextButton(text) {}
         bool indentedLeaf=false;
-        juce::Font titleFont() const { return juce::FontOptions(15.f,getToggleState()?juce::Font::bold:juce::Font::plain); }
-        juce::Rectangle<int> titleBounds() const { return getLocalBounds().reduced(10,0).withTrimmedLeft(4); }
+        WorkbenchPage icon=WorkbenchPage::setup;
+        void drawIcon(juce::Graphics& g) const
+        {
+            using P=WorkbenchPage;
+            juce::Path path;
+            auto line=[&](float x,float y,float x2,float y2){path.startNewSubPath(x,y);path.lineTo(x2,y2);};
+            auto ring=[&](float x,float y,float r){path.addEllipse(x-r,y-r,2*r,2*r);};
+            switch(icon)
+            {
+                case P::playback:
+                    path.addRoundedRectangle(1,2,14,10,2);line(5,15,11,15);line(8,12,8,15);
+                    line(7,5,10,7);path.lineTo(7,9);path.closeSubPath();break;
+                case P::renderer:
+                    line(8,1,15,4.5f);path.lineTo(15,11.5f);path.lineTo(8,15);path.lineTo(1,11.5f);
+                    path.lineTo(1,4.5f);path.closeSubPath();line(1,4.5f,8,8);path.lineTo(15,4.5f);line(8,8,8,15);break;
+                case P::xtc:
+                    for(float x:{1.f,11.f}){path.addRoundedRectangle(x,2,4,12,1);ring(x+2,10,1);}
+                    line(5,5,11,11);line(5,11,11,5);break;
+                case P::tracking:
+                    ring(8,6,3.5f);path.addCentredArc(8,15,6,4,0,-1.45f,1.45f,true);
+                    line(1,6,1,3);path.lineTo(3,3);line(15,6,15,3);path.lineTo(13,3);break;
+                case P::subs: case P::trResponse:
+                    for(int i=0;i<5;++i){const float h=7.f-std::abs(i-2)*2.5f;line(2+3*i,8-h,2+3*i,8+h);}break;
+                case P::headphone: case P::binauralMeasurement:
+                    path.addCentredArc(8,9,7,7,0,-1.57f,1.57f,true);
+                    for(float x:{1.f,12.f})path.addRoundedRectangle(x,8,3,6,1);
+                    if(icon==P::binauralMeasurement){line(6,9,6,11);line(8,7,8,13);line(10,9,10,11);}break;
+                case P::speakerResponse:
+                    path.addRoundedRectangle(3,1,10,14,2);ring(8,10,3);ring(8,4,.7f);break;
+                case P::roomMeasurement:
+                    path.addRoundedRectangle(6,1,4,8,2);path.addCentredArc(8,7,5,5,0,1.57f,4.71f,true);
+                    line(8,12,8,15);line(5,15,11,15);break;
+                case P::preferences:
+                    for(int i=0;i<3;++i){float y=3+5*i,x=i==1?10:5;line(1,y,x-2,y);ring(x,y,2);line(x+2,y,15,y);}break;
+                case P::source: case P::analysis: case P::audioStatus:
+                    path.addRoundedRectangle(3,1,10,14,1);line(6,5,10,5);line(6,8,10,8);line(6,11,8,11);break;
+                default:
+                    for(float x:{4.f,12.f})for(float y:{4.f,12.f})path.addRoundedRectangle(x-2.5f,y-2.5f,5,5,1);
+            }
+            g.strokePath(path,juce::PathStrokeType(1.5f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded),
+                         juce::AffineTransform::translation(12.f,getHeight()*.5f-8));
+        }
+        juce::Font titleFont() const { return StudioTheme::font(14.5f,getToggleState()?"SemiBold":"Medium"); }
+        juce::Rectangle<int> titleBounds() const { return getLocalBounds().withTrimmedLeft(40).withTrimmedRight(4); }
         void paintButton(juce::Graphics& graphics,bool over,bool down) override
         {
             const auto* owner=findParentComponentOfClass<SignalWorkbench>();
@@ -103,10 +158,11 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
             if(!isEnabled())fill=theme.rail();
             else if(down)fill=fill.darker(.04f);
             else if(over)fill=fill.interpolatedWith(theme.choice(),.65f);
-            graphics.setColour(fill);graphics.fillRoundedRectangle(getLocalBounds().toFloat(),5.f);
+            graphics.setColour(fill);graphics.fillRoundedRectangle(getLocalBounds().toFloat(),7.f);
 
             if(hasKeyboardFocus(true)){graphics.setColour(theme.focus());graphics.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1),6,1);}
             graphics.setColour(isEnabled()?theme.ink():theme.secondary().withAlpha(.65f));graphics.setFont(titleFont());
+            drawIcon(graphics);
             graphics.drawFittedText(getButtonText(),titleBounds(),
                 indentedLeaf?juce::Justification::centredLeft:juce::Justification::centred,1,.78f);
         }
@@ -121,9 +177,9 @@ public:
         bodyViewport.setViewedComponent(&body,false);bodyViewport.setScrollBarsShown(true,true);
         bodyViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);body.addAndMakeVisible(host);body.addChildComponent(playbackContext);
         functionContent.addAndMakeVisible(advanced);advanced.indentedLeaf=true;
-        advanced.setButtonText(juce::String::fromUTF8("고급 기능  +"));
+        advanced.setButtonText(juce::String::fromUTF8("전문 도구  +"));
         advanced.setClickingTogglesState(true);
-        advanced.onClick=[this]{advanced.setButtonText(juce::String::fromUTF8(advanced.getToggleState()?"고급 기능  −":"고급 기능  +"));layoutFunctions();};
+        advanced.onClick=[this]{autoExpandedTools=false;advanced.setButtonText(juce::String::fromUTF8(advanced.getToggleState()?"전문 도구  −":"전문 도구  +"));layoutFunctions();};
         int n=0;
         for(auto& b:outputButtons)
         {
@@ -159,18 +215,25 @@ public:
             if(safe)refresh();
         };
         auto& setupButton=playbackSections.front();
-        functionContent.addChildComponent(setupButton);ui::styleSecondaryButton(setupButton);setupButton.indentedLeaf=true;
+        functionContent.addChildComponent(setupButton);ui::styleSecondaryButton(setupButton);setupButton.indentedLeaf=true;setupButton.icon=WorkbenchPage::playback;
         setupButton.setComponentID("workbench.playback.section.0");setupButton.setButtonText(juce::String::fromUTF8("재생 환경·출력 배정"));
         setupButton.onClick=[this]{go(WorkbenchPage::playback);if(current.page==WorkbenchPage::playback&&!hasInlineFeatureEditor())bodyViewport.setViewPosition(0,0);};
         addAndMakeVisible(functionViewport);functionViewport.setViewedComponent(&functionContent,false);
         functionViewport.setScrollBarsShown(true,false);functionViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         functionViewport.setComponentID("workbench.functions");
-        const char* groupIds[]={"playback","measurement","devices"};
-        const juce::String groupNames[]={juce::String::fromUTF8("재생"),juce::String::fromUTF8("측정"),juce::String::fromUTF8("장치")};
+        const char* groupIds[]={"playback","correction","measurement","devices"};
+        const juce::String groupNames[]={juce::String::fromUTF8("재생"),juce::String::fromUTF8("보정"),juce::String::fromUTF8("측정"),juce::String::fromUTF8("장치")};
         for(size_t i=0;i<railGroups.size();++i)
         {
+            auto& disclosure=groupExtras[i];
+            functionContent.addAndMakeVisible(disclosure);
+            disclosure.setComponentID("workbench.more."+juce::String(groupIds[i]));
+            disclosure.setTitle(groupNames[i]+juce::String::fromUTF8(" 보조 항목 펼치기·접기"));
+            disclosure.setTooltip(disclosure.getTitle());
+            disclosure.setClickingTogglesState(true);
+            disclosure.onClick=[this,i]{if(autoExpandedGroup==int(i))autoExpandedGroup=-1;layoutFunctions();};
             auto& label=railGroups[i];functionContent.addChildComponent(label);label.setComponentID("workbench.group."+juce::String(groupIds[i]));
-            label.setText(groupNames[i],juce::dontSendNotification);label.setFont(juce::FontOptions(ui::bodyFontSize,juce::Font::bold));
+            label.setText(groupNames[i],juce::dontSendNotification);label.setFont(StudioTheme::font(12.f,"Bold"));
             label.setColour(juce::Label::textColourId,ui::mutedTextColour());
             label.setMinimumHorizontalScale(1.f);label.setJustificationType(juce::Justification::centredLeft);
             label.setBorderSize(juce::BorderSize<int>(0));label.setInterceptsMouseClicks(false,false);
@@ -181,7 +244,7 @@ public:
             addAndMakeVisible(*label);label->setMinimumHorizontalScale(1.f);
             label->setJustificationType(juce::Justification::centredLeft);label->setFont(juce::FontOptions(ui::bodyFontSize));
         }
-        title.setFont(juce::FontOptions(22.f,juce::Font::bold));title.setWantsKeyboardFocus(true);title.setComponentID("workbench.title");
+        title.setFont(StudioTheme::font(23.f,"Bold"));title.setWantsKeyboardFocus(true);title.setComponentID("workbench.title");
         description.setFont(juce::FontOptions(ui::secondaryFontSize));outputStatus.setFont(juce::FontOptions(ui::secondaryFontSize));
         addAndMakeVisible(inputMeter);
         outputMeter.setComponentID("workbench.outputMeter");
@@ -193,6 +256,7 @@ public:
         for(size_t i=0;i<workbenchDestinations().size();++i)
         {
             const auto& destination=workbenchDestinations()[i];auto button=std::make_unique<FunctionButton>(destination.title);
+            button->icon=destination.page;
             button->setComponentID("workbench.function."+juce::String((int)destination.page));
             button->setTooltip(destination.detail);button->indentedLeaf=true;ui::styleSecondaryButton(*button);
             button->onClick=[this,i]{const auto& destination=workbenchDestinations()[i];const int family=measurementFamily(destination.page);if(family>=0)go(measurementChoice[(size_t)family]);else navigate(destination);};
@@ -235,11 +299,20 @@ public:
         {
             auto& slider=gains[i];addAndMakeVisible(slider);addAndMakeVisible(gainLabels[i]);
             gainLabels[i].setText(gainNames[i],juce::dontSendNotification);gainLabels[i].setFont(juce::FontOptions(ui::secondaryFontSize));
-            gainLabels[i].setMinimumHorizontalScale(1.f);slider.setRange(-100.,0.,.1);slider.setTextValueSuffix(" dB");
-            slider.setSliderStyle(juce::Slider::LinearHorizontal);slider.setTextBoxStyle(juce::Slider::TextBoxRight,false,82,28);
+            gainLabels[i].setMinimumHorizontalScale(1.f);configurePlaybackLevel(slider,i==0);
+            slider.setSliderStyle(juce::Slider::LinearHorizontal);slider.setTextBoxStyle(juce::Slider::TextBoxRight,false,76,34);
             ui::styleSliderTextBox(slider);slider.setComponentID("workbench.gain."+juce::String((int)i));slider.setTitle(gainNames[i]);
             slider.onValueChange=[this,i]{if(!updating&&gains[i].isEnabled()&&gains[i].isVisible())controller.setLevel((int)i,gains[i].getValue(),trChoice.getSelectedId()-1);};
         }
+        addAndMakeVisible(mute);
+        mute.setComponentID("workbench.mute");
+        mute.onClick=[this]{
+            if(controller.editsLocked())return;
+            const auto db=controller.state().systemDb;
+            if(db>-60.)lastAudibleDb=db;
+            controller.setLevel(0,db<=-60.?lastAudibleDb:-60.,-1);
+            refresh();
+        };
         addAndMakeVisible(trChoice);ui::styleComboBox(trChoice);trChoice.setComponentID("workbench.trOutput");
         trChoice.setTitle(juce::String::fromUTF8("레벨을 조절할 TR 출력"));
         trChoice.setTextWhenNothingSelected(juce::String::fromUTF8("TR 미배정"));trChoice.onChange=[this]{if(!updating)refresh();};
@@ -255,13 +328,14 @@ public:
         for(size_t i=0;i<outputSections.size();++i)
         {
             auto& button=outputSections[i];functionContent.addChildComponent(button);ui::styleSecondaryButton(button);button.indentedLeaf=true;
+            button.icon=i==0?WorkbenchPage::subs:i==1?WorkbenchPage::crossover:WorkbenchPage::outputMatrix;
             button.setComponentID("workbench.lowband.section."+juce::String((int)i));button.setButtonText(sectionNames[i]);
             button.onClick=[this,i]{if(!controller.editsLocked()&&sectionAvailable((int)i))go(outputSectionPage((int)i));};
         }
         body.addChildComponent(sectionReason);sectionReason.setFont(juce::FontOptions(ui::secondaryFontSize));sectionReason.setMinimumHorizontalScale(1.f);
         sectionReason.setJustificationType(juce::Justification::topLeft);sectionReason.setComponentID("workbench.lowband.reason");
         setPresentation(workbenchDestinations().front());refresh();
-        setDark(true);
+        setDark(false);
     }
     ~SignalWorkbench() override
     {shortcuts.setLookAndFeel(nullptr);stopTimer();sharedEditors.reset();bodyViewport.setViewedComponent(nullptr,false);functionViewport.setViewedComponent(nullptr,false);body.removeChildComponent(&host);if(outputAssignments)body.removeChildComponent(outputAssignments.getComponent());}
@@ -271,21 +345,36 @@ public:
     juce::Label xtcBadge;
     void setDark(bool dark)
     {
-        palette.dark=dark;
+        const bool changed=studioDark!=dark;
+        studioDark=dark;
+        palette.refreshColours();
+        if(auto* appTheme=dynamic_cast<StudioTheme*>(&juce::LookAndFeel::getDefaultLookAndFeel()))
+            appTheme->refreshColours();
+        if(changed)
+        {
+            sendLookAndFeelChange();
+            // Editable text and slider value labels cache their own colours.
+            const auto sync=[](auto& visit,juce::Component& node)->void {
+                if(auto* editor=dynamic_cast<juce::TextEditor*>(&node)){
+                    ui::applyEditableTextColours(*editor);
+                    editor->applyColourToAllText(textColour(),true);
+                }
+                if(auto* slider=dynamic_cast<juce::Slider*>(&node))ui::styleSliderTextBox(*slider);
+                if(auto* box=dynamic_cast<juce::ComboBox*>(&node))ui::styleComboBox(*box);
+                for(auto* child:node.getChildren())visit(visit,*child);
+            };
+            sync(sync,*this);
+        }
         getProperties().set("studioDark",dark);
         xtcBadge.setColour(juce::Label::backgroundColourId,juce::Colours::transparentBlack);
-        xtcBadge.setColour(juce::Label::textColourId,dark?juce::Colour(0xffffcb80):juce::Colour(0xff784400));
-        connection.setColour(juce::Label::textColourId,palette.dark?juce::Colour(0xff64d8ae):juce::Colour(0xff11644d));
+        xtcBadge.setColour(juce::Label::textColourId,warningColour());
+        connection.setColour(juce::Label::textColourId,connected?okColour():warningColour());
 
         for(auto* label:{&title,&description,&outputStatus,&outputMeter,&stateSummary})
             label->setColour(juce::Label::textColourId,label==&title?palette.ink():palette.secondary());
         for(auto& label:gainLabels)label.setColour(juce::Label::textColourId,palette.ink());
-        for(auto& label:railGroups)label.setColour(juce::Label::textColourId,palette.secondary());
+        for(auto& label:railGroups)label.setColour(juce::Label::textColourId,metaColour());
 
-        for(auto* c:std::initializer_list<juce::Component*>{&bodyViewport,&inputMeter,&outputType,&trChoice,
-                &stateToggle,&stateText,&measurementMethod,&measurementTarget,&measurementMethodLabel,&measurementTargetLabel})
-            c->setComponentEffect(dark?&editorPalette:nullptr);
-        for(auto& gain:gains)gain.setComponentEffect(dark?&editorPalette:nullptr);
         if(themeChanged)themeChanged(dark);
         repaint();
     }
@@ -409,11 +498,14 @@ public:
         deviceWell=row.removeFromLeft(getWidth()<960?158:184);
         auto devices=deviceWell.reduced(3);
         for(auto& b:outputButtons)b.setBounds(devices.removeFromLeft((deviceWell.getWidth()-6)/2));
-        row.removeFromLeft(30);
+        row.removeFromLeft(28);
         modeWell=row.removeFromLeft(compact?360:456);shortcuts.setBounds(modeWell.reduced(3));
         row.removeFromLeft(8);
-        meters=row.removeFromRight(juce::jlimit(94,310,row.getWidth()/2));
-        gains[0].setBounds(row.reduced(6,2));
+        mute.setBounds(row.removeFromLeft(34).withSizeKeepingCentre(34,34));
+        row.removeFromLeft(4);
+        gains[0].setBounds(row.removeFromLeft(juce::jlimit(180,210,row.getWidth()-100)));
+        row.removeFromLeft(12);
+        meters=row.removeFromLeft(std::min(300,row.getWidth()));
         gainLabels[0].setBounds({});outputType.setBounds({});
         inputMeter.setBounds({});outputStatus.setBounds({});outputMeter.setBounds({});
         trChoice.setVisible(tr);
@@ -426,7 +518,7 @@ public:
         }
         for(size_t i=1;i<4;++i){gains[i].setVisible(i==1?headphones:tr);gainLabels[i].setVisible(gains[i].isVisible());}
         chooseDevice.setVisible(!connected);
-        if(!connected)chooseDevice.setBounds(dock.withSizeKeepingCentre(94,28).translated(138,0));
+        if(!connected)chooseDevice.setBounds(dock.withSizeKeepingCentre(94,34).translated(138,0));
         const int rail=navigationWidth();
 
         functionViewport.setBounds(area.removeFromLeft(rail).reduced(9,10));
@@ -435,8 +527,10 @@ public:
         // concentrate visible shell navigation in the family/choice row.
         const bool measuring=measurementFamily(current.page)>=0&&!(sharedEditors&&sharedEditors->active());
         title.setVisible(true);
-        auto editor=area.reduced(compact?12:22,12);auto heading=editor.removeFromTop(44);
-        if(current.page==WorkbenchPage::playback)details.setBounds(heading.removeFromRight(132).reduced(0,6));
+        auto editor=area.reduced(compact?12:22,12);
+        editor=editor.withSizeKeepingCentre(std::min(960,editor.getWidth()),editor.getHeight());
+        auto heading=editor.removeFromTop(44);
+        if(current.page==WorkbenchPage::playback)details.setBounds(heading.removeFromRight(132).reduced(0,5));
         const bool physical=current.page==WorkbenchPage::xtc&&!headphones;
         xtcBadge.setVisible(physical);
         if(physical)xtcBadge.setBounds(heading.removeFromRight(248).reduced(0,8));
@@ -463,8 +557,8 @@ public:
         {
             auto row=targetHeading.isEmpty()?editor.removeFromTop(36):targetHeading;
             auto target=row.removeFromLeft(showMethod?row.getWidth()/2:row.getWidth());
-            measurementTargetLabel.setBounds(target.removeFromLeft(40));measurementTarget.setBounds(target.reduced(2));
-            measurementMethodLabel.setBounds(row.removeFromLeft(72));measurementMethod.setBounds(row.reduced(2));
+            measurementTargetLabel.setBounds(target.removeFromLeft(40));measurementTarget.setBounds(target.reduced(2,1));
+            measurementMethodLabel.setBounds(row.removeFromLeft(72));measurementMethod.setBounds(row.reduced(2,1));
             editor.removeFromTop(4);
         }
         bodyViewport.setBounds(editor);
@@ -542,7 +636,7 @@ public:
             graphics.setColour(palette.choice());graphics.drawRoundedRectangle(well.toFloat().reduced(.5f),8.f,1.f);
         }
         graphics.setColour(palette.secondary().withAlpha(.45f));
-        graphics.drawVerticalLine(deviceWell.getRight()+15,float(deviceWell.getY()+5),float(deviceWell.getBottom()-5));
+        graphics.drawVerticalLine(deviceWell.getRight()+14,float(deviceWell.getY()+5),float(deviceWell.getBottom()-5));
         graphics.setColour(palette.line());graphics.drawHorizontalLine(dockBounds.getBottom()-1,0.f,(float)getWidth());
         const int rail=navigationWidth();
         graphics.setColour(palette.rail());graphics.fillRect(0,dockBounds.getBottom(),rail,getHeight()-dockBounds.getBottom());
@@ -550,8 +644,8 @@ public:
         if(!connected)
         {
             auto banner=dockBounds.withTop(dockBounds.getBottom()-34);
-            graphics.setColour(palette.dark?juce::Colour(0xff393129):juce::Colour(0xfffff4df));graphics.fillRect(banner);
-            graphics.setColour(palette.dark?juce::Colour(0xffffc568):juce::Colour(0xff784909));
+            graphics.setColour(palette.rail().interpolatedWith(warningColour(),.1f));graphics.fillRect(banner);
+            graphics.setColour(warningColour());
             graphics.drawText(juce::String::fromUTF8("출력 장치가 연결되지 않았습니다"),banner.translated(-52,0),juce::Justification::centred);
         }
         auto meter=meters;
@@ -565,7 +659,7 @@ public:
             for(int x=0;x<track.getWidth()-2;x+=4)
             {
                 float f=float(x)/track.getWidth();
-                graphics.setColour(f>=value?palette.choice():juce::Colour(f>.95f?0xffef6060:f>.73f?0xffeab94c:0xff38c78a));
+                graphics.setColour(f>=value?palette.choice():f>.95f?dangerColour():f>.73f?warningColour():okColour());
                 graphics.fillRect(track.getX()+x,track.getY(),3,track.getHeight());
             }
         }
@@ -603,6 +697,11 @@ public:
         const double values[]={state.systemDb,bank.headphoneDb,bank.trGroupDb,juce::isPositiveAndBelow(selectedTr,32)?bank.trDb[(size_t)selectedTr]:0.};
         for(size_t i=0;i<gains.size();++i)
         {gains[i].setValue(values[i],juce::dontSendNotification);gains[i].setEnabled(!locked&&(i!=1||state.selected==PlaybackOutputType::headphones)&&(i<2||trChoice.getNumItems()>0)&&(i!=3||selectedTr>=0));}
+        if(state.systemDb>-60.)lastAudibleDb=state.systemDb;
+        mute.setEnabled(!locked);
+        mute.setToggleState(state.systemDb<=-60.,juce::dontSendNotification);
+        mute.setTitle(juce::String::fromUTF8(mute.getToggleState()?"음소거 해제":"음소거"));
+        mute.setTooltip(mute.getTitle());
         trChoice.setEnabled(!locked&&trChoice.getNumItems()>0);
         juce::String status=korean::text(controller.status());PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none;
         if(readDockStatus)
@@ -614,7 +713,7 @@ public:
             inputMeter.showInput(std::move(health.input));
             connection.setText(juce::String::fromUTF8(health.connected?"48 kHz 연결   ·   실시간 반영":"미연결   ·   실시간 반영"),juce::dontSendNotification);
             connection.setTooltip(health.headline+" / "+health.detail+"\n"+health.outputMeter);
-            if(connected!=health.connected){connected=health.connected;resized();}
+            if(connected!=health.connected){connected=health.connected;connection.setColour(juce::Label::textColourId,connected?okColour():warningColour());resized();}
             for(int i=0;i<2;++i){outputButtons[i].setToggleState((int)state.selected==i,juce::dontSendNotification);outputButtons[i].setEnabled(!locked);}
             recovery=health.recovery;
             status=health.headline+" / "+health.detail;
@@ -668,8 +767,8 @@ private:
         prerequisite.isNotEmpty()?prerequisite:localInlineStatus.isNotEmpty()?localInlineStatus:
         sourceMimoOpenQueued?juce::String::fromUTF8("가상 소스 MIMO 편집기 요청됨"):juce::String::fromUTF8("표시할 가상 소스 MIMO 편집기가 없습니다.");}
     juce::String inputToneStatus() const
-    {return controller.editsLocked()?juce::String::fromUTF8("현재 작업이 콘텐츠 EQ 편집을 잠갔습니다."):
-        localInlineStatus.isNotEmpty()?localInlineStatus:juce::String::fromUTF8("표시할 콘텐츠 EQ 편집기가 없습니다.");}
+    {return controller.editsLocked()?juce::String::fromUTF8("현재 작업이 입력 톤 · EQ 편집을 잠갔습니다."):
+        localInlineStatus.isNotEmpty()?localInlineStatus:juce::String::fromUTF8("표시할 입력 톤 · EQ 편집기가 없습니다.");}
     void syncMeasurementMenus()
     {
         const int family=measurementFamily(current.page);if(family<0)return;
@@ -772,9 +871,9 @@ private:
     }
     void placeGain(size_t index,juce::Rectangle<int> bounds)
     {
-        auto caption=bounds.removeFromTop(22);
+        auto caption=bounds.removeFromTop(20);
         if(index==3){const int choiceWidth=std::min(110,caption.getWidth()*2/5);trChoice.setBounds(caption.removeFromRight(choiceWidth));}
-        gainLabels[index].setBounds(caption);gains[index].setBounds(bounds.removeFromTop(30));
+        gainLabels[index].setBounds(caption);gains[index].setBounds(bounds.removeFromTop(34));
     }
 
     void selectOutputExplicit(PlaybackOutputType requested)
@@ -841,7 +940,7 @@ private:
         return {};
     }
 
-    int navigationWidth() const noexcept {return getWidth()<1100?184:216;}
+    int navigationWidth() const noexcept {return getWidth()<1100?204:240;}
     bool pageBelongsToOutput(WorkbenchPage page) const
     {
         const bool headphones=controller.state().selected==PlaybackOutputType::headphones;
@@ -851,42 +950,66 @@ private:
         if(page==WorkbenchPage::speakerResponse)return !headphones||controller.state().active().includeSubs;
         return true;
     }
+    static int extraGroup(WorkbenchPage page)
+    {
+        using P=WorkbenchPage;
+            switch(page){
+                case P::input: case P::customMix:return 0;
+                case P::correction: case P::outputFilters:return 1;
+                case P::exportIr:return 2;
+                case P::setup: case P::audioStatus:return 3;
+                default:return -1;
+            }
+    }
+    static bool specialist(WorkbenchPage page)
+    {return page==WorkbenchPage::analysis||page==WorkbenchPage::sourceMimo||page==WorkbenchPage::inputTone;}
     void layoutFunctions()
     {
         const auto& destinations=workbenchDestinations();
         using P=WorkbenchPage;
         const bool more=advanced.getToggleState();
         const bool headphones=controller.state().selected==PlaybackOutputType::headphones;
-        const auto primary=[](P p){return p==P::renderer||p==P::xtc||p==P::binauralMeasurement
-            ||p==P::roomMeasurement||p==P::preferences||p==P::source||p==P::headphone
-            ||p==P::tracking||p==P::speakerResponse||p==P::trResponse;};
         for(size_t i=0;i<destinations.size();++i)
         {
             const auto& d=destinations[i];
-            functions[i]->setVisible(railDestination(d)&&pageBelongsToOutput(d.page)&&(primary(d.page)||more)
+            const int group=extraGroup(d.page);
+            const bool shown=specialist(d.page)?more:group<0||groupExtras[group].getToggleState();
+            functions[i]->setVisible(railDestination(d)&&pageBelongsToOutput(d.page)&&shown
                 &&(d.page!=P::trResponse||unavailableReason(d.page).isEmpty()));
         }
         outputSections[0].setVisible(!headphones||sectionAvailable(0));
-        outputSections[1].setVisible(more);
+        outputSections[1].setVisible(sectionAvailable(1));
         outputSections[2].setVisible(more&&!headphones);
         int y=0;
-        const int width=std::max(1,functionViewport.getWidth()-(more?functionViewport.getScrollBarThickness():0));
-        auto place=[&](juce::Component& b,int h=36){b.setVisible(true);b.setBounds(0,y,width,h);y+=h+3;};
-        auto group=[&](int i){place(railGroups[i],28);};
+        const auto visible=[](const auto& button){return button->isVisible();};
+        const int rows=2+int(std::count_if(functions.begin(),functions.end(),visible))
+                        +int(std::count_if(outputSections.begin(),outputSections.end(),[](auto& b){return b.isVisible();}));
+        const bool scroll=rows*44+4*28+3*9+12>functionViewport.getHeight();
+        const int width=std::max(1,functionViewport.getWidth()-(scroll?functionViewport.getScrollBarThickness():0));
+        auto place=[&](juce::Component& b,int h=42){b.setVisible(true);b.setBounds(0,y,width,h);y+=h+2;};
+        auto group=[&](int i){
+            if(i)y+=9;
+            groupExtras[i].setBounds(0,y,width,26);
+            railGroups[i].setVisible(true);railGroups[i].setBounds(12,y,width-40,26);y+=28;
+        };
+        auto extras=[&](int groupIndex){
+            for(size_t i=0;i<destinations.size();++i)
+                if(extraGroup(destinations[i].page)==groupIndex&&functions[i]->isVisible())place(*functions[i]);
+        };
         auto page=[&](P p){for(size_t i=0;i<destinations.size();++i)if(destinations[i].page==p&&functions[i]->isVisible())place(*functions[i]);};
-        group(0);place(playbackSections[0]);page(P::renderer);page(P::xtc);
+        group(0);place(playbackSections[0]);page(P::renderer);page(P::xtc);page(P::tracking);page(P::source);extras(0);
+        group(1);
         if(outputSections[0].isVisible())place(outputSections[0]);
-        page(P::headphone);page(P::speakerResponse);page(P::trResponse);page(P::source);page(P::tracking);
-        y+=12;group(1);page(P::binauralMeasurement);page(P::roomMeasurement);
-        y+=12;group(2);page(P::preferences);
-        y+=14;place(advanced,34);
+        if(outputSections[1].isVisible())place(outputSections[1]);
+        page(P::headphone);page(P::speakerResponse);page(P::trResponse);extras(1);
+        group(2);page(P::binauralMeasurement);page(P::roomMeasurement);extras(2);
+        group(3);page(P::preferences);extras(3);
+        y+=12;place(advanced);
         if(more)
         {
             for(size_t i=0;i<destinations.size();++i)
-                if(!primary(destinations[i].page)&&functions[i]->isVisible())
-                    place(*functions[i],36);
-            place(outputSections[1],36);
-            if(!headphones)place(outputSections[2],36);
+                if(specialist(destinations[i].page)&&functions[i]->isVisible())place(*functions[i]);
+            if(!headphones)place(outputSections[2]);
         }
         functionContent.setSize(width,y);
     }
@@ -965,7 +1088,7 @@ private:
         if((destination.page==WorkbenchPage::omniLayoutMeasurement||destination.page==WorkbenchPage::layoutMeasurement)
             &&selectLayoutMicrophones&&!selectLayoutMicrophones(destination.page==WorkbenchPage::layoutMeasurement))return;
         localInlineStatus.clear();setPresentation(destination);if(onNavigate)onNavigate(current);
-        if(current.page==WorkbenchPage::inputTone&&!hasInlineFeatureEditor())localInlineStatus=juce::String::fromUTF8("콘텐츠 EQ 편집기를 표시하지 못했습니다.");
+        if(current.page==WorkbenchPage::inputTone&&!hasInlineFeatureEditor())localInlineStatus=juce::String::fromUTF8("입력 톤 · EQ 편집기를 표시하지 못했습니다.");
         if(current.page==WorkbenchPage::subs&&current.outputSection==2&&!hasInlineFeatureEditor())localInlineStatus=juce::String::fromUTF8("물리 출력 MIMO 편집기 요청됨");
         if(current.page==WorkbenchPage::sourceMimo && !sourceMimoOpenQueued)
         {
@@ -994,6 +1117,26 @@ private:
         {
             if(current.outputSection<0)current.outputSection=selectedOutputSection>=0?selectedOutputSection:sectionAvailable(0)?0:sectionAvailable(2)?2:0;
             selectedOutputSection=current.outputSection;
+        }
+        // Navigation can also originate in an editor or a restored project.
+        // Reveal its actual owner without expanding other sections.
+        const int group=extraGroup(current.page);
+        if(autoExpandedGroup>=0&&autoExpandedGroup!=group)
+        {
+            groupExtras[autoExpandedGroup].setToggleState(false,juce::dontSendNotification);
+            autoExpandedGroup=-1;
+        }
+        if(group>=0&&!groupExtras[group].getToggleState())
+        {
+            autoExpandedGroup=group;
+            groupExtras[group].setToggleState(true,juce::dontSendNotification);
+        }
+        const bool tools=specialist(current.page)||(current.page==WorkbenchPage::subs&&current.outputSection==2);
+        if((tools&&!advanced.getToggleState())||(!tools&&autoExpandedTools))
+        {
+            autoExpandedTools=tools;
+            advanced.setToggleState(tools,juce::dontSendNotification);
+            advanced.setButtonText(juce::String::fromUTF8(tools?"전문 도구  −":"전문 도구  +"));
         }
         host.setVisible(unavailableReason(destination.page).isEmpty() && destination.page!=WorkbenchPage::sourceMimo && destination.page!=WorkbenchPage::inputTone
                         && destination.page!=WorkbenchPage::playback
@@ -1026,8 +1169,12 @@ private:
     std::unique_ptr<ui::InlineFeatureHost> sharedEditors;std::optional<WorkbenchDestination> pendingDestination;
     std::optional<juce::Point<int>> inlineReturnScroll;
     StudioTheme palette;
-    EditorPalette editorPalette{palette};
+    juce::TextButton mute;
+    double lastAudibleDb=-30.;
     FunctionButton advanced;
+    std::array<GroupDisclosure,4> groupExtras;
+    int autoExpandedGroup=-1;
+    bool autoExpandedTools=false;
     juce::TextButton chooseDevice,details;
     std::array<juce::TextButton,2> outputButtons;
     juce::Label connection;
@@ -1041,7 +1188,7 @@ private:
     std::optional<PlaybackOutputType> lastOutput;
     std::vector<std::unique_ptr<FunctionButton>> functions;
     juce::Label title,description,outputStatus,outputMeter,stateSummary;juce::TextButton stateToggle;juce::TextEditor stateText;
-    std::array<FunctionButton,1> playbackSections;std::array<juce::Label,3> railGroups;
+    std::array<FunctionButton,1> playbackSections;std::array<juce::Label,4> railGroups;
     juce::ComboBox outputType,trChoice;std::array<juce::Slider,4> gains;std::array<juce::Label,4> gainLabels;
     int selectedOutputSection=-1;
     juce::Component::SafePointer<juce::Component> outputAssignments;std::function<int(int)> assignmentHeight;

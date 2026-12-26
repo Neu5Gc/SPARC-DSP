@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 
 #include "Common/StudioCards.h"
 #include "JuceIncludes.h"
@@ -105,7 +106,7 @@ private:
     juce::TextButton resetAudioDevicesButton { juce::String::fromUTF8("오디오 설정 초기화...") };
     juce::Label audioResetStatusLabel;
     std::function<juce::String()> audioDeviceResetHandler;
-    juce::ScopedMessageBox audioResetConfirmation;
+    juce::Component::SafePointer<ui::StudioModal> audioResetConfirmation;
     bool audioResetConfirmationPending = false;
     juce::Label deviceRecoveryStatusLabel;
     juce::TextButton addOutputDeviceButton { "+" };

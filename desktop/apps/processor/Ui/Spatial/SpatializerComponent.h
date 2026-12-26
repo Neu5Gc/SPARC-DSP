@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 #include "JuceIncludes.h"
 #include "Spatialization/SpatialConfiguration.h"
 #include "Spatialization/SpatialImpulseImport.h"
@@ -144,9 +145,9 @@ private:
     juce::Viewport viewport;
     juce::Component content;
     std::unique_ptr<juce::FileChooser> chooser;
-    std::unique_ptr<juce::DocumentWindow> mimoWindow;
+    juce::Component::SafePointer<ui::StudioModal> mimoWindow;
     juce::Component::SafePointer<juce::Component> inlineMimoEditor, inlineImpulseEditor, inlineSweepEditor;
-    juce::Component::SafePointer<juce::DialogWindow> correctionWindow, resultWindow, postEqWindow, importWindow, impulseImportWindow, etcWindow, voicingWindow, preparationWindow, latencyWindow;
+    juce::Component::SafePointer<ui::StudioModal> correctionWindow, resultWindow, postEqWindow, importWindow, impulseImportWindow, etcWindow, voicingWindow, preparationWindow, latencyWindow;
     juce::Label title { {}, "A. Output & playback" }, description;
     juce::Label destinationLabel { {}, "Output" }, modelLabel { {}, "Response source" };
     juce::Label playbackDetail, processingLabel { {}, "Renderer" };

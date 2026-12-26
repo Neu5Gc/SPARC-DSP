@@ -21,8 +21,6 @@ constexpr int bandRowHeight = 30;
 constexpr int bandRowSpacing = 6;
 constexpr int bandToggleWidth = 78;
 
-const auto accentColour = ui::accentColour();
-const auto textColour = ui::textColour();
 
 const std::array<juce::Colour, 8> bandPalette {
     juce::Colour (0xff5b8ff9),
@@ -135,7 +133,7 @@ public:
         auto bounds = getLocalBounds().reduced (10);
         g.setColour (juce::Colours::white.withAlpha (0.82f));
         g.fillRoundedRectangle (bounds.toFloat(), 12.0f);
-        g.setColour (textColour.withAlpha (0.18f));
+        g.setColour (ui::textColour().withAlpha (0.18f));
         g.drawRoundedRectangle (bounds.toFloat(), 12.0f, 1.0f);
 
         auto plotBounds = bounds.reduced (18);
@@ -143,7 +141,7 @@ public:
         plotBounds.removeFromBottom (plotBottomAxisHeight);
         const auto zeroY = mapDbToY (plotBounds, 0.0);
 
-        g.setColour (textColour.withAlpha (0.10f));
+        g.setColour (ui::textColour().withAlpha (0.10f));
         for (int row = -24; row <= 24; row += 6)
             g.drawHorizontalLine ((int) mapDbToY (plotBounds, row), (float) plotBounds.getX(), (float) plotBounds.getRight());
 
@@ -157,7 +155,7 @@ public:
             g.drawVerticalLine ((int) x, (float) plotBounds.getY(), (float) plotBounds.getBottom());
         }
 
-        g.setColour (textColour.withAlpha (0.22f));
+        g.setColour (ui::textColour().withAlpha (0.22f));
         g.drawHorizontalLine ((int) zeroY, (float) plotBounds.getX(), (float) plotBounds.getRight());
 
         {
@@ -170,7 +168,7 @@ public:
             g.setColour(colour.withAlpha(0.18f)); g.fillPath(bandPaths[index].first,transform);
             g.setColour(colour.withAlpha(0.85f)); g.strokePath(bandPaths[index].second,juce::PathStrokeType(1.2f),transform);
         }
-        g.setColour(accentColour);
+        g.setColour(ui::accentColour());
         g.strokePath(combinedPath,juce::PathStrokeType(2.2f),transform);
         g.setColour (juce::Colour (0xffb45f06));
         g.drawHorizontalLine ((int) mapDbToY (plotBounds, gainDb), (float) plotBounds.getX(), (float) plotBounds.getRight());
@@ -178,7 +176,7 @@ public:
         g.drawHorizontalLine ((int) mapDbToY (plotBounds, recommendedGainDb), (float) plotBounds.getX(), (float) plotBounds.getRight());
         }
 
-        g.setColour (textColour.withAlpha (0.78f));
+        g.setColour (ui::textColour().withAlpha (0.78f));
         g.setFont (juce::FontOptions (14.0f));
         for (int row = -24; row <= 24; row += 6)
         {
@@ -207,7 +205,7 @@ public:
                         false);
         }
 
-        g.setColour (textColour.withAlpha (0.78f));
+        g.setColour (ui::textColour().withAlpha (0.78f));
         g.setFont (juce::FontOptions (14.0f));
         xtc::ui::drawText (g, juce::String::fromUTF8("게인 ") + juce::String (gainDb, 1) + " dB", plotBounds.getRight() - 160, plotBounds.getY() + 4, 150, 16, juce::Justification::right, false);
         xtc::ui::drawText (g, juce::String::fromUTF8("권장 ") + juce::String (recommendedGainDb, 1) + " dB", plotBounds.getRight() - 180, plotBounds.getY() + 22, 170, 16, juce::Justification::right, false);
@@ -343,7 +341,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     bandListViewport.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover);
 
     gainLabel.setText (juce::String::fromUTF8("EQ 게인"), juce::dontSendNotification);
-    gainLabel.setColour (juce::Label::textColourId, textColour);
+    gainLabel.setColour (juce::Label::textColourId, ui::textColour());
     gainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     gainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 84, 22);
     gainSlider.setRange (-120.0, 24.0, 0.0);
@@ -357,7 +355,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     };
     ui::styleSliderTextBox (gainSlider);
     gainSlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-    gainSlider.setColour (juce::Slider::trackColourId, accentColour);
+    gainSlider.setColour (juce::Slider::trackColourId, ui::accentColour());
 
     addBandButton.setButtonText (juce::String::fromUTF8("밴드 추가"));
     addBandButton.setComponentID ("peq.add");
@@ -385,9 +383,9 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     copyEqButton.setTooltip (juce::String::fromUTF8("이 EQ를 REW / Equalizer APO 텍스트로 복사합니다 (Ctrl+C)."));
     pasteEqButton.setTooltip (juce::String::fromUTF8("REW / Equalizer APO 텍스트로 이 EQ를 바꿉니다 (Ctrl+V)."));
 
-    headroomLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.75f));
+    headroomLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.75f));
     headroomLabel.setMinimumHorizontalScale(1.f);
-    importStatusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
+    importStatusLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
     importStatusLabel.setMinimumHorizontalScale(1.f);
     const auto importHelp=juce::String::fromUTF8("REW / Equalizer APO: .txt 가져오기 또는 EQ 복사·붙여넣기. 숫자 입력의 복사·붙여넣기도 유지됩니다.");
     importRewButton.setTooltip(importHelp);importRewButton.setDescription(importHelp);
@@ -396,10 +394,10 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     importStatusLabel.setVisible(false);
     const juce::String headings[]={juce::String::fromUTF8("주파수"),juce::String::fromUTF8("밴드 게인"),"Q"};
     for(size_t i=0;i<bandHeadings.size();++i)
-    {auto& label=bandHeadings[i];label.setText(headings[i],juce::dontSendNotification);label.setFont(juce::FontOptions(13.f,juce::Font::bold));label.setColour(juce::Label::textColourId,textColour);label.setMinimumHorizontalScale(1.f);addAndMakeVisible(label);}
+    {auto& label=bandHeadings[i];label.setText(headings[i],juce::dontSendNotification);label.setFont(juce::FontOptions(13.f,juce::Font::bold));label.setColour(juce::Label::textColourId,ui::textColour());label.setMinimumHorizontalScale(1.f);addAndMakeVisible(label);}
 
     trSlopeTitleLabel.setText (juce::String::fromUTF8("TR 음색 기울기"), juce::dontSendNotification);
-    trSlopeTitleLabel.setColour (juce::Label::textColourId, textColour);
+    trSlopeTitleLabel.setColour (juce::Label::textColourId, ui::textColour());
     trSlopeTitleLabel.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     trSlopeEnableButton.setButtonText (juce::String::fromUTF8("사용"));
     trSlopeEnableButton.setToggleState (config.trSlope.enabled, juce::dontSendNotification);
@@ -434,7 +432,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     };
 
     trCompressorTitleLabel.setText (juce::String::fromUTF8("TR 컴프레서"), juce::dontSendNotification);
-    trCompressorTitleLabel.setColour (juce::Label::textColourId, textColour);
+    trCompressorTitleLabel.setColour (juce::Label::textColourId, ui::textColour());
     trCompressorTitleLabel.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     trCompressorEnableButton.setButtonText (juce::String::fromUTF8("사용"));
     trCompressorEnableButton.setToggleState (config.trCompressor.enabled, juce::dontSendNotification);
@@ -446,7 +444,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     auto configureLabel = [] (juce::Label& label, const juce::String& text)
     {
         label.setText (text, juce::dontSendNotification);
-        label.setColour (juce::Label::textColourId, textColour);
+        label.setColour (juce::Label::textColourId, ui::textColour());
     };
 
     auto configureSlider = [] (juce::Slider& slider, double minValue, double maxValue, double interval, const juce::String& suffix)
@@ -456,7 +454,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
         slider.setRange (minValue, maxValue, interval);
         slider.setTextValueSuffix (suffix);
         slider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-        slider.setColour (juce::Slider::trackColourId, accentColour);
+        slider.setColour (juce::Slider::trackColourId, ui::accentColour());
         ui::styleSliderTextBox (slider);
     };
 
@@ -714,7 +712,7 @@ void PeqEditorComponent::rebuildBandControls()
         for (auto* slider : { row.frequency.get(), row.gain.get(), row.q.get() })
         {
             slider->setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-            slider->setColour (juce::Slider::trackColourId, accentColour);
+            slider->setColour (juce::Slider::trackColourId, ui::accentColour());
             ui::styleSliderTextBox (*slider);
         }
 

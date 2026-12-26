@@ -14,7 +14,7 @@
 
 #include "AppIdentity.h"
 #include "Audio/VirtualAvr/AvrBootstrap.h"
-#include "SparcLookAndFeel.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include "MeasurementWindow.h"
 #include "Persistence/AppPaths.h"
 #include "Ui/MainWindow/ProcessorWindow.h"
@@ -606,7 +606,7 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
         return;
     }
 
-    lookAndFeel = std::make_unique<ui::SparcLookAndFeel>();
+    lookAndFeel = std::make_unique<ui::StudioTheme>();
     juce::LookAndFeel::setDefaultLookAndFeel (lookAndFeel.get());
 
     if (reviewArgument >= 0 && launchMode == LaunchMode::processor)

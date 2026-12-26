@@ -1,3 +1,4 @@
+#include "../../processor/Ui/StudioModal.h"
 #include "Common/MeasurementChannelLevels.h"
 #include "Common/MeasurementCaptureQuality.h"
 #include "OmnidirectionalMeasurementComponent.h"
@@ -2382,7 +2383,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         const auto outputToConfirm = explicitlySelectedOutput;
         const auto roleToConfirm = explicitRole;
         juce::Component::SafePointer<OmnidirectionalMeasurementComponent> safeThis (this);
-        juce::AlertWindow::showAsync (
+        ui::StudioModal::confirm (*this,
             juce::MessageBoxOptions()
                 .withIconType (juce::MessageBoxIconType::WarningIcon)
                 .withTitle (juce::String::fromUTF8 ("측정: ") + toDisplayString (roleToConfirm) + juce::String::fromUTF8 (" 출력?"))

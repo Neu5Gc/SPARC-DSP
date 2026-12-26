@@ -143,10 +143,10 @@ public:
         const bool ready=bool(shown);
         load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
-        load.setBounds(centre-200,202,190,38);result.setBounds(centre+4,202,196,38);
+        load.setBounds(centre-200,202,190,36);result.setBounds(centre+4,202,196,36);
         message.setBounds(20,242,w-40,30);
-        remove.setBounds(w-140,116,120,32);gain.setBounds(116,159,w-140,36);apply.setBounds(22,210,w-44,38);
-        reset.setBounds(w-152,298,130,30);meters.setBounds(22,342,w-44,88);
+        remove.setBounds(w-140,116,120,34);gain.setBounds(116,159,w-140,36);apply.setBounds(22,210,w-44,36);
+        reset.setBounds(w-152,298,130,34);meters.setBounds(22,342,w-44,88);
         diagnosis.setBounds(0,436,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,486,130,36);
         advanced.setBounds(0,494+extra,w,48);
         expert.setVisible(expanded());

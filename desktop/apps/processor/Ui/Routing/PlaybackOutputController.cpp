@@ -68,7 +68,7 @@ void PlaybackOutputController::invalidateMimoEditor()
 {
     ++mimoEditorGeneration;++matrixImportGeneration;
     if(mimoHost&&mimoEditor&&mimoHost->currentEditor()==mimoEditor.getComponent())mimoHost->invalidateSoon();
-    mimoEditor=nullptr;mimoHost=nullptr;mimoWindow.reset();
+    mimoEditor=nullptr;mimoHost=nullptr;delete mimoWindow.getComponent();
 }
 void PlaybackOutputController::setLocked(bool value){if(value)invalidateMimoEditor();locked=value;}
 bool PlaybackOutputController::editsLocked() const
@@ -271,7 +271,7 @@ void PlaybackOutputController::include(bool subs,bool tr)
 void PlaybackOutputController::setLevel(int kind,double value,int output)
 {
     if(locked||engine.getMeasurementSession().isMeasurementWorkflowBusy()||!std::isfinite(value))return;
-    if(kind==0)data.systemDb=std::clamp(value,-100.0,0.0);
+    if(kind==0)data.systemDb=std::clamp(value,-60.0,0.0);
     else if(kind==1)data.active().headphoneDb=std::clamp(value,-100.0,0.0);
     else if(kind==2)data.active().trGroupDb=std::clamp(value,-100.0,0.0);
     else if(juce::isPositiveAndBelow(output,32))data.active().trDb[(size_t)output]=std::clamp(value,-100.0,0.0);
@@ -758,6 +758,12 @@ void PlaybackOutputController::showMimoDesigner()
         editor->getProperties().set("sparc.inlineViewportMinimumHeight",220);
         editor->setSize(420,820);mimoHost=host;mimoEditor=editor.get();host->push(std::move(editor),juce::String::fromUTF8("물리 출력 MIMO · 명시적 검토·적용"));return;
     }
-    mimoWindow=makeMimoWindow(std::move(editor));
+    editor->setSize(1280,850);
+    mimoWindow=ui::StudioModal::show(routing,juce::String::fromUTF8("물리 출력 MIMO 설계"),std::move(editor));
+    if(mimoWindow)mimoWindow->closeRequest=[weak=mimoWindow,designer=session->editor]
+    {
+        if(designer)designer->cancel();
+        if(weak)weak->finish();
+    };
 }
 }

@@ -1480,18 +1480,7 @@ void MainComponent::showDiagnosticReport (const juce::String& title, const juce:
         return;
     }
     delete diagnosticWindow.getComponent();
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (makeDiagnosticReport (source.getText()).release());
-    options.dialogTitle = title;
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = true;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    diagnosticWindow = window;
+    diagnosticWindow=ui::StudioModal::show(*this,title,makeDiagnosticReport(source.getText()));
 }
 
 void MainComponent::setAnalysisStateChangedCallback (AnalysisStateChangedCallback callback)
@@ -2038,12 +2027,7 @@ void MainComponent::openSharedHrirSettingsDialog()
 
     if (sharedHrirSettingsWindow != nullptr)
     {
-        if (! sharedHrirSettingsWindow->isVisible())
-        {
-            sharedHrirSettingsWindow->centreAroundComponent (this, dialogWidth, dialogHeight);
-            sharedHrirSettingsWindow->setVisible (true);
-        }
-
+        if(!sharedHrirSettingsWindow->isVisible())return;
         sharedHrirSettingsWindow->toFront (true);
         return;
     }
@@ -2055,19 +2039,8 @@ void MainComponent::openSharedHrirSettingsDialog()
                                                              safeOwner->applySharedDummyHeadSettings (nextSettings);
                                                      });
 
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content);
-    options.dialogTitle = "Shared HRIR Settings";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    content->setSize (dialogWidth - 32, dialogHeight - 48);
-    window->centreAroundComponent (this, dialogWidth, dialogHeight);
-    window->setVisible (true);
-    sharedHrirSettingsWindow = window;
+    content->setSize(dialogWidth-32,dialogHeight-48);
+    sharedHrirSettingsWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("공유 HRIR 설정"),std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::openHeadModelItdSettingsDialog()
@@ -2091,18 +2064,7 @@ void MainComponent::openHeadModelItdSettingsDialog()
     auto* content = new HeadModelItdSettingsComponent (sharedTrackingSettings,
         [owner = juce::Component::SafePointer<MainComponent> (this)] (auto settings)
         { if (owner != nullptr) owner->applySharedTrackingSettings (std::move (settings)); });
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content);
-    options.dialogTitle = "Measured BRIR / Head-model ITD setup";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    sharedTrackingSettingsWindow = window;
+    sharedTrackingSettingsWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("측정 BRIR · 머리 모델 ITD 설정"),std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::openSharedTrackingSettingsDialog()
@@ -2130,7 +2092,7 @@ void MainComponent::openSharedTrackingSettingsDialog()
     }
     if (sharedTrackingSettingsWindow != nullptr)
     {
-        sharedTrackingSettingsWindow->setVisible (true);
+        if(!sharedTrackingSettingsWindow->isVisible())return;
         sharedTrackingSettingsWindow->toFront (true);
         return;
     }
@@ -2142,26 +2104,10 @@ void MainComponent::openSharedTrackingSettingsDialog()
         {
             if (owner != nullptr) owner->applySharedTrackingSettings (std::move (settings));
         }, isHeadTrackingModeSelected()||poseAdaptive, poseAdaptive||(isHeadTrackingModeSelected() && ! isSharedTrackingModeSelected()),poseAdaptive);
-    auto* viewport = new juce::Viewport();
-    viewport->setViewedComponent (content, true);
-    viewport->setScrollBarsShown (true, false);
-    content->setSize (680, content->getPreferredHeight (680));
-    const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
-    const auto availableHeight = display != nullptr ? display->userArea.getHeight() - 100 : 760;
-    viewport->setSize (700, juce::jmin (content->getHeight(), juce::jmax (320, availableHeight)));
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (viewport);
-    options.dialogTitle = poseAdaptive ? "Listener / Tracking setup" : isSharedTrackingModeSelected() ? "Shared HRTF / Tracking setup"
-        : isHeadTrackingModeSelected() ? "Listener / Tracking setup" : "Shared HRTF setup";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    sharedTrackingSettingsWindow = window;
+    content->setSize(680,content->getPreferredHeight(680));
+    const auto title=juce::String::fromUTF8(poseAdaptive?"청취자 · 머리 추적 설정":isSharedTrackingModeSelected()?"공유 HRTF · 머리 추적 설정"
+        :isHeadTrackingModeSelected()?"청취자 · 머리 추적 설정":"공유 HRTF 설정");
+    sharedTrackingSettingsWindow=ui::StudioModal::show(*this,title,std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::applySharedTrackingSettings (shared_dummy_head::TrackingSettings settings)

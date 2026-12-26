@@ -85,5 +85,5 @@ private:
     juce::TextButton add{juce::String::fromUTF8("현재 측정 사용")},generateButton{juce::String::fromUTF8("MIMO 생성")},stop{juce::String::fromUTF8("계산 취소")},apply{juce::String::fromUTF8("검토한 필터 적용")};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MimoDesigner)
 };
-std::unique_ptr<juce::DocumentWindow> makeMimoWindow(std::unique_ptr<MimoDesigner>);
+
 }

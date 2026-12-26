@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 #include "JuceIncludes.h"
 #include "Ui/MainWindow/StudioTheme.h"
 #include <functional>
@@ -45,7 +46,7 @@ private:
     juce::File presentedFile;
     juce::Component::SafePointer<juce::Component> dialogParent;
     bool busy=false,confirmationPending=false,shuttingDown=false,presentedDirty=false,toolbarManaged=false,canCancel=false;
-    juce::ScopedMessageBox confirmation;
+    juce::Component::SafePointer<ui::StudioModal> confirmation;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProjectComponent)
 };
 

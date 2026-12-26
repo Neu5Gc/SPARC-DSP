@@ -74,11 +74,7 @@ public:
         };
         addAndMakeVisible(audioDevices);audioDevices.setComponentID("outputAssignments.audioDevices");
         ui::stylePrimaryButton(audioDevices);
-        for(auto* b:{&audioDevices,&applyButton})
-        {
-            b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff5865f2));
-            b->setColour(juce::TextButton::textColourOffId,juce::Colour(0xfff8f9ff));
-        }
+        ui::stylePrimaryButton(applyButton);
         audioDevices.onClick=[this]{if(onAudioDevicesRequested)onAudioDevicesRequested();};
         routing.addChangeListener (this);
         audioEngine.addChangeListener (this);
@@ -137,15 +133,15 @@ public:
         ui::StudioTheme::card(g,assignmentBounds,juce::String::fromUTF8("장치 출력 배정"));
         if(modeLabel.isNotEmpty())
         {
-            g.setColour(juce::Colour(0xff259877));g.setFont(14.f);
+            g.setColour(ui::okColour());g.setFont(14.f);
             g.drawText(modeLabel,configurationBounds.reduced(18,10).removeFromTop(26),juce::Justification::centredRight);
         }
         if(audioDevices.isVisible())
         {
             auto box=assignmentBounds.reduced(20,0).withSizeKeepingCentre(assignmentBounds.getWidth()-40,112);
-            g.setColour(juce::Colour(0xff252525));g.setFont(juce::FontOptions(19.f,juce::Font::bold));
+            g.setColour(ui::textColour());g.setFont(juce::FontOptions(19.f,juce::Font::bold));
             g.drawText(juce::String::fromUTF8("출력 채널을 배정하려면 장치를 선택하세요"),box.removeFromTop(32),juce::Justification::centred);
-            g.setFont(15.f);g.setColour(juce::Colour(0xff646464));
+            g.setFont(15.f);g.setColour(ui::mutedTextColour());
             g.drawText(juce::String::fromUTF8("선택한 장치의 채널 수에 맞춰 스피커를 연결할 수 있습니다."),box.removeFromTop(26),juce::Justification::centred);
         }
     }
@@ -393,7 +389,7 @@ private:
         statusLabel.setText(inlineStatus,juce::dontSendNotification);
         statusLabel.setTooltip(details);statusLabel.setDescription(details);
         statusLabel.setColour (juce::Label::textColourId,
-            error.isNotEmpty() || mismatch.isNotEmpty() ? juce::Colour (0xff9a542b) : ui::textColour().withAlpha (0.8f));
+            error.isNotEmpty() || mismatch.isNotEmpty() ? ui::warningColour() : ui::textColour().withAlpha (0.8f));
         if(getWidth()>64&&oldStatusHeight!=statusHeight(getWidth()))
         {
             resized();

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../processor/Ui/StudioModal.h"
 #include "Audio/MeasurementAudioEngine.h"
 #include "UiTheme.h"
 namespace xtc
@@ -25,7 +26,10 @@ public:
     }
     void resized() override{auto area=getLocalBounds().reduced(12);note.setBounds(area.removeFromTop(60));viewport.setBounds(area);}
     static void show(MeasurementAudioEngine& engine,juce::Component& anchor)
-    {if(!engine.isMeasurementWorkflowBusy())juce::CallOutBox::launchAsynchronously(std::make_unique<MeasurementChannelLevels>(engine),anchor.getScreenBounds(),nullptr);}
+    {
+        if(!engine.isMeasurementWorkflowBusy())
+            ui::StudioModal::show(anchor,juce::String::fromUTF8("측정 출력 레벨"),std::make_unique<MeasurementChannelLevels>(engine));
+    }
 private:
     MeasurementAudioEngine& engine;juce::Label note;juce::Component content;juce::Viewport viewport;
     std::vector<std::unique_ptr<juce::Slider>> sliders;std::vector<std::unique_ptr<juce::Label>> labels;

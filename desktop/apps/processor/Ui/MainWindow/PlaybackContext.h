@@ -152,7 +152,7 @@ public:
         downmix.setBounds(row);
         renderReason.setBounds(renderReason.isVisible()?area.removeFromTop(reasonHeight(renderReason,area.getWidth())):juce::Rectangle<int>{});
     }
-    void paint(juce::Graphics& g) override{g.fillAll(ui::cardColour());g.setColour(ui::borderColour());g.drawRect(getLocalBounds());}
+    void paint(juce::Graphics& g) override{ui::paintCard(g,getLocalBounds());}
 private:
     static constexpr int maxFormWidth = 860;
     friend struct WorkbenchTestAccess;

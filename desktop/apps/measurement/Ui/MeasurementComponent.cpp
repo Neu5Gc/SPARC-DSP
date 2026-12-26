@@ -37,10 +37,7 @@ constexpr double headPoseStabilitySeconds = 0.5;
 constexpr double headPoseStabilityRotationDegrees = 2.0;
 constexpr double maximumAnchorRotationFromCenterDegrees = 5.0;
 constexpr size_t liveMonitorBlockReserveSamples = 16384;
-const auto cardColour = ui::cardColour();
-const auto accentColour = ui::accentColour();
 const auto stopActionColour = juce::Colour (0xffa83c35);
-const auto textColour = ui::textColour();
 
 struct HeadTrackedCaptureTarget
 {
@@ -120,7 +117,7 @@ void setActionButtonState (juce::TextButton& button,
                            bool enabled)
 {
     const auto text = isStopAction ? juce::String (juce::String::fromUTF8("중지")) : idleText;
-    const auto colour = isStopAction ? stopActionColour : accentColour;
+    const auto colour = isStopAction ? stopActionColour : ui::accentColour();
     if (button.getButtonText() != text)
         button.setButtonText (text);
     if (button.findColour (juce::TextButton::buttonColourId) != colour)
@@ -535,17 +532,17 @@ public:
         : engine (engineToUse), manager (engineToUse.getDeviceManager()), microphoneSelector (engineToUse), onChanged (std::move (changedCallback)), isBlocked (std::move (blockedCallback))
     {
         titleLabel.setText (juce::String::fromUTF8("측정 마이크 입력"), juce::dontSendNotification);
-        titleLabel.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+        titleLabel.setFont (juce::FontOptions (15.5f, juce::Font::bold));
         channelsLabel.setText (juce::String::fromUTF8("사용할 마이크 채널"), juce::dontSendNotification);
         statusLabel.setJustificationType (juce::Justification::topLeft);
         statusLabel.setMinimumHorizontalScale (0.75f);
 
         for (auto* label : { &titleLabel, &channelsLabel, &statusLabel })
         {
-            label->setColour (juce::Label::textColourId, textColour);
+            label->setColour (juce::Label::textColourId, ui::textColour());
             addAndMakeVisible (*label);
         }
-        statusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
+        statusLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
         addAndMakeVisible (microphoneSelector);
         microphoneSelector.isBlocked = [this] { return interactionBlocked(); };
         microphoneSelector.onChanged = [this] { measurement_ui::notifyMicrophoneChanged (engine); };
@@ -553,7 +550,7 @@ public:
         rightInputLabel.setText (juce::String::fromUTF8 ("오른쪽 귀 (R)"), juce::dontSendNotification);
         for (auto* label : { &leftInputLabel, &rightInputLabel })
         {
-            label->setColour (juce::Label::textColourId, textColour);
+            label->setColour (juce::Label::textColourId, ui::textColour());
             addAndMakeVisible (*label);
         }
         for (auto* box : { &leftInputBox, &rightInputBox })
@@ -669,7 +666,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        ui::paintCard (g, getLocalBounds(), 14.0f, 1.0f, 0.16f);
+        ui::paintCard (g, getLocalBounds());
     }
 
     void resized() override
@@ -699,7 +696,7 @@ public:
         swapEarsButton.setVisible (requiredChannelCount == 2);
         if (requiredChannelCount == 2)
         {
-            swapEarsButton.setBounds (footer.removeFromTop (32));
+            swapEarsButton.setBounds (footer.removeFromTop (34));
             footer.removeFromTop (8);
         }
         statusLabel.setBounds (footer);
@@ -737,7 +734,7 @@ private:
             toggle->setToggleState (selectedMicrophones[channel], juce::dontSendNotification);
             toggle->setEnabled (active[channel]);
             toggle->setComponentID ("measurement-microphone-" + juce::String (channel + 1));
-            toggle->setColour (juce::ToggleButton::textColourId, textColour);
+            toggle->setColour (juce::ToggleButton::textColourId, ui::textColour());
             toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
             toggle->onClick = [this, channel] { applyChannelSelection (channel); };
             // The mask remains an internal device configuration detail. The
@@ -1012,7 +1009,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
                          &smoothingLabel, &itdGuideLabel, &logLabel })
     {
         addAndMakeVisible (*label);
-        label->setColour (juce::Label::textColourId, textColour);
+        label->setColour (juce::Label::textColourId, ui::textColour());
     }
 
     titleLabel.setText (pageMode == PageMode::omnidirectionalOnly ? juce::String::fromUTF8("무지향 측정")
@@ -1126,7 +1123,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
     {
         addAndMakeVisible (*slider);
         slider->setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-        slider->setColour (juce::Slider::trackColourId, accentColour);
+        slider->setColour (juce::Slider::trackColourId, ui::accentColour());
     }
 
     sweepDurationSlider.setRange (1.0, 10.0, 0.1);
@@ -1520,15 +1517,15 @@ void MeasurementComponent::layoutStudio()
     measurementInputSelector->setVisible(setup);
     if(setup)measurementInputSelector->setBounds(0,72,half,346);
     studioCheck.setVisible(setup);
-    studioCheck.setBounds(half+36,306,half-40,40);
+    studioCheck.setBounds(half+36,306,half-40,36);
     studioMeters.setVisible(studioStep!=3);
     studioMeters.setBounds(setup?half+36:32,154,setup?half-40:w-64,90);
-    studioRun.setVisible(capture);studioRun.setBounds(w-214,345,180,42);
+    studioRun.setVisible(capture);studioRun.setBounds(w-214,345,180,36);
     studioStatus.setBounds(setup?half+36:32,247,setup?half-40:w-64,54);
     studioFold.setBounds(0,434,w,48);
-    studioNext.setVisible(!capture);studioNext.setBounds(w-176,498,176,40);
+    studioNext.setVisible(!capture);studioNext.setBounds(w-176,498,176,36);
     studioNext.setButtonText(studio::tr(setup?"다음 단계로 →":"XTC에서 사용 →"));
-    studioBack.setVisible(!setup);studioBack.setBounds(0,498,140,40);
+    studioBack.setVisible(!setup);studioBack.setBounds(0,498,140,36);
     studioBack.setButtonText(studio::tr(capture?"이전 단계":"다시 준비"));
     studioStatus.setText(setup?studio::tr("좌우 마이크의 입력 신호를 확인하세요."):statusLabel.getText(),juce::dontSendNotification);
 }
@@ -1846,12 +1843,12 @@ void MeasurementComponent::applyTheme()
 {
     auto& currentLookAndFeel = getLookAndFeel();
     ui::stylePopupLookAndFeel (currentLookAndFeel);
-    currentLookAndFeel.setColour (juce::Label::textColourId, textColour);
-    ui::applyEditableTextColours (currentLookAndFeel, ui::controlBackgroundColour(), textColour);
-    currentLookAndFeel.setColour (juce::ToggleButton::textColourId, textColour);
+    currentLookAndFeel.setColour (juce::Label::textColourId, ui::textColour());
+    ui::applyEditableTextColours (currentLookAndFeel, ui::controlBackgroundColour(), ui::textColour());
+    currentLookAndFeel.setColour (juce::ToggleButton::textColourId, ui::textColour());
     currentLookAndFeel.setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
 
-    titleLabel.setColour (juce::Label::textColourId, textColour);
+    titleLabel.setColour (juce::Label::textColourId, ui::textColour());
     ui::styleTextEditor (terminalEditor);
     ui::styleTextEditor (inputDiagnosticDetails);
     ui::restyleEditorContent (terminalEditor, juce::FontOptions (16.0f));

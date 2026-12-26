@@ -61,14 +61,14 @@ public:
     {
         const auto columns = width >= 640 ? 3 : (width >= 420 ? 2 : 1);
         const auto rows = ((int) toggles.size() + columns - 1) / columns;
-        return 22 + 30 + 8 + 48 + (rows > 0 ? 8 + juce::jmin (144, rows * 24) : 0);
+        return 22 + 34 + 8 + 48 + (rows > 0 ? 8 + juce::jmin (144, rows * 24) : 0);
     }
 
     void resized() override
     {
         auto area = getLocalBounds();
         title.setBounds (area.removeFromTop (22));
-        deviceCombo.setBounds (area.removeFromTop (30));
+        deviceCombo.setBounds (area.removeFromTop (34));
         area.removeFromTop (8);
         status.setBounds (area.removeFromTop (48));
         area.removeFromTop (8);
@@ -292,7 +292,7 @@ public:
     bool studioCompact=false;
     int getPreferredHeight (int width) const noexcept
     {
-        return 316 + attributionHeight (width) + (width < 460 ? 44 : 0);
+        return 324 + attributionHeight (width) + (width < 460 ? 44 : 0);
     }
 
     void paint (juce::Graphics& g) override
@@ -322,8 +322,8 @@ public:
         if(studioCompact)
         {
             selectedDeviceLabel.setBounds({});
-            typeLabel.setBounds(area.removeFromTop(22));typeCombo.setBounds(area.removeFromTop(32));area.removeFromTop(8);
-            outputLabel.setBounds(area.removeFromTop(22));outputCombo.setBounds(area.removeFromTop(32));
+            typeLabel.setBounds(area.removeFromTop(22));typeCombo.setBounds(area.removeFromTop(34));area.removeFromTop(8);
+            outputLabel.setBounds(area.removeFromTop(22));outputCombo.setBounds(area.removeFromTop(34));
             channelLabel.setBounds({});channelViewport.setBounds({});statusLabel.setBounds({});
             return;
         }
@@ -332,13 +332,13 @@ public:
 
         const auto stackedFields = getWidth() < 460;
         if (stackedFields) typeLabel.setBounds (area.removeFromTop (22));
-        auto typeRow = area.removeFromTop (30);
+        auto typeRow = area.removeFromTop (34);
         if (!stackedFields) typeLabel.setBounds (typeRow.removeFromLeft (140));
         typeCombo.setBounds (typeRow);
         area.removeFromTop (8);
 
         if (stackedFields) outputLabel.setBounds (area.removeFromTop (22));
-        auto outputRow = area.removeFromTop (30);
+        auto outputRow = area.removeFromTop (34);
         if (!stackedFields) outputLabel.setBounds (outputRow.removeFromLeft (140));
         outputCombo.setBounds (outputRow);
         area.removeFromTop (8);
@@ -886,7 +886,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
 AudioDevicePanelComponent::~AudioDevicePanelComponent()
 {
     audioResetConfirmationPending = false;
-    audioResetConfirmation = {};
+    delete audioResetConfirmation.getComponent();
     stopTimer();
     cancelPendingUpdate();
     audioEngine.removeChangeListener (this);
@@ -930,7 +930,7 @@ void AudioDevicePanelComponent::resized()
             }
 
             addOutputCard = area.removeFromTop (78);
-            addOutputDeviceButton.setBounds (addOutputCard.reduced (18).withSizeKeepingCentre (juce::jmin (220, addOutputCard.getWidth() - 36), 42));
+            addOutputDeviceButton.setBounds (addOutputCard.reduced (18).withSizeKeepingCentre (juce::jmin (220, addOutputCard.getWidth() - 36), 36));
             area.removeFromTop (14);
             rightSettingsCard = {};
             outputSettingsCard = area;
@@ -984,7 +984,7 @@ void AudioDevicePanelComponent::resized()
 
         addOutputCard = outputColumn.removeFromTop (62);
         addOutputDeviceButton.setVisible (true);
-        addOutputDeviceButton.setBounds(addOutputCard.reduced(16,12).removeFromRight(juce::jmin(198,addOutputCard.getWidth()/2)));
+        addOutputDeviceButton.setBounds(addOutputCard.reduced(16,13).removeFromRight(juce::jmin(198,addOutputCard.getWidth()/2)));
 
         outputColumn.removeFromTop (14);
         if(!studioCompact)outputSettingsCard = outputColumn.removeFromTop (492);
@@ -1000,14 +1000,14 @@ void AudioDevicePanelComponent::resized()
         inputArea.removeFromTop (8);
         const auto stackedInput = inputSettingsCard.getWidth() < 460;
         if (stackedInput) inputSourceLabel.setBounds (inputArea.removeFromTop (22));
-        auto row = inputArea.removeFromTop (30);
+        auto row = inputArea.removeFromTop (34);
         if (! stackedInput) inputSourceLabel.setBounds (row.removeFromLeft (118));
         inputSourceCombo.setBounds (row);
         inputArea.removeFromTop (8);
         if (loopbackDeviceCombo.isVisible())
         {
             if (stackedInput) loopbackDeviceLabel.setBounds (inputArea.removeFromTop (22));
-            row = inputArea.removeFromTop (30);
+            row = inputArea.removeFromTop (34);
             if (! stackedInput) loopbackDeviceLabel.setBounds (row.removeFromLeft (118));
             refreshLoopbackDevicesButton.setBounds (row.removeFromRight (86));
             row.removeFromRight (8);
@@ -1016,7 +1016,7 @@ void AudioDevicePanelComponent::resized()
         }
         else if (refreshLoopbackDevicesButton.isVisible())
         {
-            refreshLoopbackDevicesButton.setBounds (inputArea.removeFromTop (30).removeFromLeft (240));
+            refreshLoopbackDevicesButton.setBounds (inputArea.removeFromTop (34).removeFromLeft (240));
             inputArea.removeFromTop (8);
         }
         if(studioCompact)
@@ -1070,7 +1070,7 @@ int AudioDevicePanelComponent::getInputSettingsHeight (int width) const
     const auto channelHeight = physicalInputChannels != nullptr
         ? physicalInputChannels->getPreferredHeight (juce::jmax (0, width - 32)) : 0;
     // Reserve the endpoint row even when automatic input is connected.
-    return 32 + 28 + 8 + 30 + 8 + 30 + 8 + (width < 460 ? 44 : 0)
+    return 32 + 28 + 8 + 34 + 8 + 34 + 8 + (width < 460 ? 44 : 0)
         + channelHeight + (channelHeight > 0 ? 8 : 0) + 112 + 72
         + measurement_ui::MeasurementMicrophoneSelector::preferredHeight;
 }
@@ -1691,7 +1691,7 @@ void AudioDevicePanelComponent::requestAudioDeviceReset()
     audioResetConfirmationPending = true;
     refreshEditingPolicy();
     const juce::Component::SafePointer<AudioDevicePanelComponent> safe (this);
-    audioResetConfirmation = juce::AlertWindow::showScopedAsync (
+    audioResetConfirmation = ui::StudioModal::confirm (*this,
         juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
             .withTitle (juce::String::fromUTF8("SPARC 오디오 설정을 초기화할까요?"))
             .withMessage (audio_device_reset::confirmationMessage())

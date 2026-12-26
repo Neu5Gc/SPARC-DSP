@@ -46,6 +46,7 @@
 #include "Ui/RoomCorrection/RoomMeasurementTabs.h"
 #include "Persistence/SystemPresetSerializer.h"
 #include "UiTheme.h"
+#include "Ui/StudioModal.h"
 #include "Ui/Xtc/MainComponent.h"
 #include "Ui/Xtc/StudioXtc.h"
 #include "Ui/Xtc/HeadTrackingMonitorComponent.h"
@@ -69,6 +70,11 @@ class PersistedTabbedComponent final : public juce::TabbedComponent
 {
 public:
     using juce::TabbedComponent::TabbedComponent;
+    void paint(juce::Graphics& g) override
+    {
+        if(getTabBarDepth()==0)g.fillAll(ui::bodyColour());
+        else juce::TabbedComponent::paint(g);
+    }
 
     std::function<void(int)> onCurrentTabChanged;
 
@@ -1463,9 +1469,9 @@ public:
             optionsPage->getContent().setDark(dark);
             projectToolbar.setDark(dark);
             if(auto* window=findParentComponentOfClass<juce::DocumentWindow>())
-                window->setBackgroundColour(dark?juce::Colour(0xff1e1f22):juce::Colour(0xffe3e5e8));
+                window->setBackgroundColour(ui::bodyColour());
         };
-        workbench->themeChanged(true);
+        workbench->themeChanged(false);
         auto& assignments=roomCorrectionPage->detachOutputAssignments();
         assignments.hasDevice=[this]{return !ux_lab::isReviewMode()&&audioEngine.getActiveOutputChannelCount()>0;};
         assignments.onAudioDevicesRequested=[this]{if(workbench)workbench->go(ui::WorkbenchPage::preferences);};
@@ -1797,7 +1803,38 @@ public:
     {
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("rev5-"))
         {
-            workbench->setDark(!route.contains("light"));
+            ui::StudioModal::dismissTop(*workbench);
+            workbench->setDark(route.contains("dark"));
+            if(route=="rev5-mute")
+            {
+                if(!showReviewRoute("routing"))return false;
+                auto* slider=dynamic_cast<juce::Slider*>(reviewControl(*workbench,"workbench.gain.0"));
+                auto* mute=dynamic_cast<juce::Button*>(reviewControl(*workbench,"workbench.mute"));
+                if(!slider||!mute||!mute->onClick||slider->getMinimum()!=-60.||slider->getMaximum()!=0.
+                    ||std::abs(slider->valueToProportionOfLength(-30.)-.3)>1.e-6
+                    ||slider->getTextFromValue(-60.)!=juce::String::fromUTF8("음소거"))return false;
+                slider->setValue(-23.5,juce::sendNotificationSync);
+                mute->onClick();
+                if(!mute->getToggleState()||playbackOutputs->state().systemDb!=-60.)return false;
+                mute->onClick();
+                if(mute->getToggleState()||std::abs(playbackOutputs->state().systemDb+23.5)>.001)return false;
+                mute->onClick();
+                return mute->getToggleState()&&slider->getValue()==-60.;
+            }
+            if(route=="rev5-routing"&&playbackOutputs->state().systemDb<=-60.)
+            {
+                playbackOutputs->setLevel(0,0.);
+                workbench->refresh();
+            }
+            if(route=="rev5-modal")
+            {
+                if(!showReviewRoute("routing"))return false;
+                auto* modal=ui::StudioModal::showMessage(*workbench,juce::String::fromUTF8("출력 설정 확인"),
+                    juce::String::fromUTF8("현재 프로젝트의 스피커 출력 배정을 적용할까요?"),
+                    {juce::String::fromUTF8("적용"),juce::String::fromUTF8("취소")});
+                return modal&&modal->isVisible()&&!modal->isOnDesktop()
+                    &&modal->getTopLevelComponent()==workbench->getTopLevelComponent();
+            }
             const auto checkFold=[this](const char* id)
             {
                 auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,id));
@@ -1807,10 +1844,9 @@ public:
                 b->setToggleState(false,juce::sendNotificationSync);
                 return open&&!b->getToggleState();
             };
-            if(route=="rev5-xtc"||route=="rev5-xtc-light")
+            if(route=="rev5-xtc"||route=="rev5-xtc-dark")
                 return showReviewRoute("xtc")&&checkFold("studio.xtc.diagnostics")&&checkFold("studio.xtc.expert");
             if(route=="rev5-measurement")return showReviewRoute("binaural")&&checkFold("studio.sweep.expert");
-            if(route=="rev5-light")return showReviewRoute("spatial");
             if(route.startsWith("rev5-spatial"))
             {
                 if(!showReviewRoute("spatial"))return false;
@@ -2044,6 +2080,7 @@ private:
         int originalSection=-1;
         std::uint64_t generation=0,editRevision=0,outputRevision=0,routingRevision=0;
         size_t index=0;bool passed=true;
+        juce::Component::SafePointer<juce::Button> openedSweep;
     };
     void reviewNarrowMeasurementRoutes()
     {
@@ -2084,6 +2121,18 @@ private:
                     else state->passed=false;
                 }
                 workbench->resized();
+                // The full six-control workflow lives behind the Studio fold.
+                // Open it through the user action before probing every control.
+                if(pages[i]==P::binauralMeasurement)
+                {
+                    auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(tabs,"studio.sweep.expert"));
+                    if(!fold||!fold->isEnabled())state->passed=false;
+                    else if(!fold->getToggleState())
+                    {
+                        state->openedSweep=fold;
+                        fold->setToggleState(true,juce::sendNotificationSync);
+                    }
+                }
             }
             // Normal visibility/activation handlers may post the reviewed
             // owner's next coalesced update. Observe after that message turn;
@@ -2200,6 +2249,11 @@ private:
             controls.add(entry);
         }
         for(auto& position:positions)if(position.first)position.first->setViewPosition(position.second);
+        if(auto* fold=state->openedSweep.getComponent())
+        {
+            fold->setToggleState(false,juce::sendNotificationSync);
+            state->openedSweep=nullptr;
+        }
         const bool rowPassed=shellFits&&controlsReachable&&localStatusFits&&headphoneFirstOutputVisible;
         juce::var row(new juce::DynamicObject());auto* object=row.getDynamicObject();
         object->setProperty("page",names[i]);object->setProperty("passed",rowPassed);
@@ -2233,7 +2287,7 @@ private:
         juce::String expectedTitle;for(const auto& destination:ui::workbenchDestinations())if(destination.page==expectedPage)expectedTitle=destination.title;
         if(expectedPage==P::project)expectedTitle=juce::String::fromUTF8("프로젝트");
         if(expectedPage==P::playback)expectedTitle=juce::String::fromUTF8("재생 환경·출력 배정");
-        if(expectedPage==P::subs)expectedTitle=juce::String::fromUTF8(ownerPage==P::outputMatrix?"MIMO 룸 보정":"SUB 통합");
+        if(expectedPage==P::subs)expectedTitle=juce::String::fromUTF8(ownerPage==P::outputMatrix?"MIMO 룸 보정":"저역 보정");
         const auto* title=dynamic_cast<juce::Label*>(reviewControl(*workbench,"workbench.title"));
         auto expectedLeaf=expectedPage;
         switch(expectedPage)
@@ -2293,7 +2347,7 @@ private:
             ?playbackOutputs->state().selected==PlaybackOutputType::speakers&&roomCorrectionPage->tabs.getCurrentTabIndex()==4
             :expectedPage!=P::outputFilters||roomCorrectionPage->tabs.getCurrentTabIndex()==6;
         const bool familyCaptionMatches=expectedLeaf==P::binauralMeasurement
-            ?task&&task->getButtonText()==juce::String::fromUTF8("양이 측정")
+            ?task&&task->getButtonText()==juce::String::fromUTF8("양 귀 측정")
             :expectedLeaf!=P::roomMeasurement||(task&&task->getButtonText()==juce::String::fromUTF8("전지향성 측정"));
         const bool passed=workbench->currentPage()==expectedPage&&familyCaptionMatches
             &&title&&canonical&&title->getText()==expectedTitle
@@ -2628,7 +2682,7 @@ juce::Result ProcessorWindow::checkConstructionUnwind (const juce::File& scratch
 
 ProcessorWindow::ProcessorWindow (AppStateStore& stateStore)
     : juce::DocumentWindow (juce::String(app_identity::processorName)+" "+SPARC_DSP_VERSION_STRING,
-                            juce::Colour (0xff1e1f22),
+                            ui::bodyColour(),
                             juce::DocumentWindow::allButtons),
       appStateStore (stateStore)
 {
@@ -2636,7 +2690,9 @@ ProcessorWindow::ProcessorWindow (AppStateStore& stateStore)
     setResizable (true, true);
     setResizeLimits (860, 620, 16384, 8640);
 
-    setContentOwned (new ui::ResponsiveWindowContent<RootTabbedContent> (appStateStore), true);
+    // The workbench centres its own 960 px canvas. JUCE already handles
+    // native DPI, so a second width-based zoom would stretch every control.
+    setContentOwned (new RootTabbedContent (appStateStore), true);
 
     const auto savedWindowState = appStateStore.loadWindowState();
 
@@ -2672,7 +2728,7 @@ juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rev5-review"))
-        return {"rev5-routing","rev5-spatial","rev5-xtc","rev5-measurement","rev5-devices","rev5-light","rev5-xtc-light","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side"};
+        return {"rev5-routing","rev5-spatial","rev5-xtc","rev5-measurement","rev5-devices","rev5-spatial-dark","rev5-xtc-dark","rev5-modal","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side","rev5-mute"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--studio-review"))
         return {"studio-dark","studio-light","studio-room","studio-source"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--journey-review"))

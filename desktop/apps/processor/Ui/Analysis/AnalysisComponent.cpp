@@ -86,9 +86,6 @@ constexpr int legendRowHeight = 24;
 constexpr int legendColumnWidth = 190;
 constexpr int maximumSummaryTextHeight = 132;
 constexpr double ceilingGuideThickness = 1.6f;
-const auto bodyColour = ui::bodyColour();
-const auto cardColour = ui::cardColour();
-const auto textColour = ui::textColour();
 
 bool shouldUseSingleColumn (int width)
 {
@@ -1500,7 +1497,7 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
     analysisTimeWindowLabel.setText (juce::String::fromUTF8("분석 시간 창"), juce::dontSendNotification);
     for (auto* label : { &canonicalLabel, &outputLabel, &smoothingLabel, &analysisBrirLabel, &analysisFdwCyclesLabel, &analysisTimeWindowLabel })
     {
-        label->setColour (juce::Label::textColourId, textColour);
+        label->setColour (juce::Label::textColourId, ui::textColour());
         label->setFont (juce::FontOptions (18.0f));
     }
 
@@ -1660,7 +1657,7 @@ int AnalysisComponent::getPreferredContentHeight (int width) const
 
 void AnalysisComponent::paint (juce::Graphics& graphics)
 {
-    graphics.fillAll (bodyColour);
+    graphics.fillAll (ui::bodyColour());
     ui::paintCard (graphics, summaryCard);
 }
 

@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "SpatialSession.h"
 #include "ListeningDesignCache.h"
 #include "Audio/Spatial/InstalledHeadphoneExport.h"
@@ -87,22 +88,39 @@ public:
 private:
     std::function<void()> function;
 };
-class SpatialPluginWindow final : public juce::DocumentWindow, private juce::AudioProcessorListener
+class SpatialPluginPanel final : public juce::Component, private juce::AudioProcessorListener
 {
 public:
-    SpatialPluginWindow (std::shared_ptr<spatial::SpatialGraph> value, juce::AudioProcessorEditor* editor)
-        : DocumentWindow ("Upmix plugin", ui::bodyColour(), DocumentWindow::closeButton), graph (std::move (value))
+    SpatialPluginPanel (std::shared_ptr<spatial::SpatialGraph> value, juce::AudioProcessorEditor* editor)
+        : graph(std::move(value)), view(editor)
     {
-        setUsingNativeTitleBar (true); setContentOwned (editor, true);
-        setResizable (editor->isResizable(), false); centreWithSize (getWidth(), getHeight());
+        setName(juce::String::fromUTF8("업믹스 플러그인"));
+        addAndMakeVisible(*view);
+        setSize(view->getWidth(),view->getHeight());
         if (graph && graph->pluginHost()) observe (graph->pluginHost()->instance());
     }
-    ~SpatialPluginWindow() override
+    ~SpatialPluginPanel() override
     {
         if (observed != nullptr) observed->removeListener (this);
-        clearContentComponent();
+        delete modal.getComponent();
+        view.reset(); // The processor/graph must outlive its editor.
     }
-    void closeButtonPressed() override { closeRequested = true; setVisible (false); }
+    void childBoundsChanged(juce::Component* c) override
+    {
+        if(c==view.get())setSize(c->getWidth(),c->getHeight());
+    }
+    void present(juce::Component& owner)
+    {
+        closeRequested=false;
+        if(modal&&modal->isVisible()){modal->toFront(true);return;}
+        const juce::Component::SafePointer<SpatialPluginPanel> safe(this);
+        auto* shown=ui::StudioModal::showBorrowed(owner,getName(),*this,[safe]
+        {
+            if(safe){safe->closeRequested=true;safe->modal=nullptr;}
+        });
+        if(safe)safe->modal=shown;
+        else delete shown;
+    }
     void setDraftPlugin (std::shared_ptr<juce::AudioPluginInstance> value)
     {
         draftPlugin = std::move (value);
@@ -115,6 +133,8 @@ public:
     spatial::SpatialConfiguration draftConfiguration;
     bool closeRequested = false;
 private:
+    std::unique_ptr<juce::AudioProcessorEditor> view;
+    juce::Component::SafePointer<ui::StudioModal> modal;
     void observe (juce::AudioProcessor* processor)
     {
         if (observed != nullptr) observed->removeListener (this);
@@ -227,8 +247,8 @@ struct SpatialSession::Impl
     std::uint64_t preparedBrirRevision=0;
     bool unpreparedSourceDraft=false;
     std::unique_ptr<juce::FileChooser> chooser;
-    std::unique_ptr<SpatialPluginWindow> editor;
-    juce::Component::SafePointer<juce::DialogWindow> reviewWindow;
+    std::unique_ptr<SpatialPluginPanel> editor;
+    juce::Component::SafePointer<ui::StudioModal> reviewWindow;
     juce::TextButton save { "Save installed..." }, open { "Open spatial preset..." }, legacy { "Bypass Renderer" }, review { "BRIR QA / export..." };
     juce::Label status;
     bool startupPending = false, busy = false, persistPending = false;
@@ -1198,17 +1218,17 @@ struct SpatialSession::Impl
             if(!live(safe,self)||!self->current(result->generation))return;
             self->editor.reset();
             if(!live(safe,self)||!self->current(result->generation))return;
-            auto window=std::make_unique<SpatialPluginWindow>(nullptr,view.release());
+            auto window=std::make_unique<SpatialPluginPanel>(nullptr,view.release());
             window->setDraftPlugin (retained);window->draftConfiguration=config;
-            window->setName("Upmix plugin settings - close to install changes");
+            window->setName(juce::String::fromUTF8("업믹스 플러그인 설정 · 닫으면 변경 사항 반영"));
             if(!live(safe,self)||!self->current(result->generation))return;
             self->state.pluginPath=config.pluginPath;self->state.pluginIdentifier=config.pluginIdentifier;
             self->editor=std::move(window);self->previewStateUnapplied=true;self->defer();
             self->editor->setEnabled(!self->projectLoading);
             const auto changed=safe->onConfigurationChanged;if(changed)changed();
             if(!live(safe,self)||!self->current(result->generation))return;
-            const juce::Component::SafePointer<SpatialPluginWindow> shown(self->editor.get());
-            shown->setVisible(true);if(!live(safe,self)||shown==nullptr)return;shown->toFront(true);
+            const juce::Component::SafePointer<SpatialPluginPanel> shown(self->editor.get());
+            if(shown&&safe)shown->present(*safe);
             if(!live(safe,self))return;
             self->report("VST3 draft editor open (prepared "+juce::String(retained->getTotalNumInputChannels())+" inputs / "
                 +juce::String(retained->getTotalNumOutputChannels())+" outputs). Closing captures its settings and prepares the routed graph automatically.");
@@ -1450,7 +1470,7 @@ struct SpatialSession::Impl
         {
             pluginCaptureAfterMs = 0.0;
             const auto token = work->generation.load();
-            const juce::Component::SafePointer<SpatialPluginWindow> activeEditor (editor.get());
+            const juce::Component::SafePointer<SpatialPluginPanel> activeEditor (editor.get());
             const bool draft = editor->draftPlugin != nullptr;
             auto snapshot = state;
             juce::String error;
@@ -1472,7 +1492,7 @@ struct SpatialSession::Impl
             juce::String error;
             bool applyCapturedDraft = false;
             bool closedDraft = false;
-            const juce::Component::SafePointer<SpatialPluginWindow> closing (editor.get());
+            const juce::Component::SafePointer<SpatialPluginPanel> closing (editor.get());
             const auto retained = editor->graph;
             auto snapshot = state;
             const auto token = work->generation.load();
@@ -1862,9 +1882,8 @@ void SpatialSession::openPluginEditor()
             self->state.pluginStateBase64=snapshot.pluginStateBase64;self->defer();self->editor.reset();
             if(Impl::live(safe,self)&&self->current(token))self->scanPreview();return;
         }
-        const juce::Component::SafePointer<SpatialPluginWindow> window(self->editor.get());
-        window->closeRequested=false;window->setVisible(true);
-        if(Impl::live(safe,self)&&window!=nullptr)window->toFront(true);return;
+        const juce::Component::SafePointer<SpatialPluginPanel> window(self->editor.get());
+        window->present(*this);return;
     }
     if (self->previewStateUnapplied || ! host || ! host->instance() || graph->design().configuration.pluginPath!=self->state.pluginPath
         || graph->design().configuration.pluginIdentifier!=self->state.pluginIdentifier
@@ -1873,10 +1892,8 @@ void SpatialSession::openPluginEditor()
     { self->scanPreview(); return; }
     if (self->editor && self->editor->graph == graph)
     {
-        const juce::Component::SafePointer<SpatialPluginWindow> window (self->editor.get());
-        window->closeRequested = false;
-        window->setVisible (true);
-        if (Impl::live (safe, self) && window != nullptr) window->toFront (true);
+        const juce::Component::SafePointer<SpatialPluginPanel> window (self->editor.get());
+        window->present(*this);
         return;
     }
     self->editor.reset();
@@ -1889,13 +1906,12 @@ void SpatialSession::openPluginEditor()
     }
     catch (...) { if (Impl::live (safe, self)) self->report ("The VST3 editor failed to open."); return; }
     if (! Impl::live (safe, self) || ! self->current (token) || self->engine.getSpatialGraph() != graph) return;
-    auto candidate = std::make_unique<SpatialPluginWindow> (graph, editor.release());
+    auto candidate = std::make_unique<SpatialPluginPanel> (graph, editor.release());
     if (! Impl::live (safe, self) || ! self->current (token) || self->engine.getSpatialGraph() != graph) return;
     self->editor = std::move (candidate);
     self->editor->setEnabled(!self->projectLoading);
-    const juce::Component::SafePointer<SpatialPluginWindow> window (self->editor.get());
-    window->setVisible (true);
-    if (Impl::live (safe, self) && window != nullptr) window->toFront (true);
+    const juce::Component::SafePointer<SpatialPluginPanel> window (self->editor.get());
+    window->present(*this);
 }
 juce::StringArray SpatialSession::pluginChannelNames(bool inputs) const
 {
@@ -1927,11 +1943,8 @@ void SpatialSession::showBrirReview()
     auto* panel=new SpatialBrirReviewComponent(snapshot);
     const Impl::SafeOwner safe(this);
     panel->onExport=[safe,snapshot]{if(auto* self=Impl::live(safe))self->chooseBrirExport(snapshot);};
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(panel);
-    options.dialogTitle="BRIR QA and export - generated snapshot";options.dialogBackgroundColour=ui::bodyColour();
-    options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;
-    impl->reviewWindow=options.launchAsync();
-    if(impl->reviewWindow!=nullptr)impl->reviewWindow->setResizeLimits(840,600,2400,1800);
+    impl->reviewWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("BRIR 검토 및 내보내기"),
+        std::unique_ptr<juce::Component>(panel));
 }
 void SpatialSession::exportInstalledHeadphone()
 {

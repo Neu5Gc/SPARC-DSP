@@ -90,13 +90,7 @@ juce::String statusDisplay(const juce::String& raw)
         {"Generation completed with failed acceptance gates. Review available; Apply blocked.",juce::String::fromUTF8("생성 완료 · 수용 기준 미통과. 검토만 가능하며 적용은 차단됩니다.")}};
     const auto found=states.find(raw);return found==states.end()?raw:found->second;
 }
-class MimoWindow final:public juce::DocumentWindow
-{
-public:
-    explicit MimoWindow(std::unique_ptr<MimoDesigner> view):DocumentWindow(juce::String::fromUTF8("SPARC DSP · MIMO 설계"),ui::bodyColour(),allButtons)
-    {setUsingNativeTitleBar(true);setContentOwned(view.release(),true);setResizable(true,true);setResizeLimits(960,640,3840,2160);centreWithSize(1280,850);setVisible(true);}
-    void closeButtonPressed()override{if(auto* c=dynamic_cast<MimoDesigner*>(getContentComponent()))c->cancel();setVisible(false);}
-};
+
 }
 class MimoDesigner::Form final:public juce::Component
 {
@@ -781,5 +775,5 @@ void MimoDesigner::resized()
     else{curves->setBounds(b.removeFromTop(curves->preferredHeight(b.getWidth())).reduced(4));b.removeFromTop(8);report.setBounds(b.reduced(4));}
     requestPreferredSizeUpdate();
 }
-std::unique_ptr<juce::DocumentWindow> makeMimoWindow(std::unique_ptr<MimoDesigner> view){return std::make_unique<MimoWindow>(std::move(view));}
+
 }

@@ -66,8 +66,8 @@ public:
         downmix.setSelectedId(state.stereo?1:2,juce::dontSendNotification);
         downmix.setEnabled(state.editable&&!state.bedDirect&&!state.spatialBypassed&&(state.headphones||state.xtc||state.stereoXtc));
         auto area=getLocalBounds().reduced(18,0);
-        processing.setBounds(area.withY(65).withHeight(32));downmix.setBounds(area.withY(126).withHeight(32));
-        restore.setBounds(0,preferredHeight-42,getWidth(),38);
+        processing.setBounds(area.withY(65).withHeight(34));downmix.setBounds(area.withY(126).withHeight(34));
+        restore.setBounds(0,preferredHeight-41,getWidth(),36);
     }
 };
 void SpatialRendererComponent::setupStudioControls()
@@ -145,7 +145,7 @@ public:
     }
     void resized() override
     {
-        auto row=getLocalBounds().reduced(14,0).withY(getWidth()<550?44:12).withHeight(30);
+        auto row=getLocalBounds().reduced(14,0).withY(getWidth()<550?44:10).withHeight(34);
         if(getWidth()>=550)row.removeFromLeft(100);
         home.setBounds(row.removeFromRight(90));row.removeFromRight(10);
         int w=row.getWidth()/4;
@@ -211,21 +211,16 @@ public:
                          getLocalBounds().removeFromBottom(40).withTrimmedRight(145),juce::Justification::centred,1);
         if(hasKeyboardFocus(false)){g.setColour(ui::focusColour().withAlpha(.45f));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1),9,1);}
         g.reduceClipRegion(room.bounds.toNearestInt());
-        // Keep the scene on a coloured background so translucent shadows and
-        // highlights never cross the legacy neutral-colour inversion threshold.
-        bool dark=false;
-        for(auto* c=getParentComponent();c;c=c->getParentComponent())
-            if(c->getProperties().contains("studioDark")){dark=bool(c->getProperties()["studioDark"]);break;}
-        g.setColour(juce::Colour(dark?0xff202837:0xfff2f6fb));
+        g.setColour(ui::selectionColour());
         g.fillRoundedRectangle(room.bounds,7);
-        g.setColour(juce::Colour(dark?0xffabc2dd:0xff395878));
+        g.setColour(ui::studioDark?ui::textColour():ui::accentColour());
         room.draw(g);
         for(const auto& p:points)
         {
             room.drawDrop(g,p.position,p.id==selectedId);
             if(p.id==selectedId)
             {
-                g.setColour(juce::Colour(0x9940bcff));
+                g.setColour(ui::signalColour());
                 g.drawLine({p.pixel,room.project({0,0,0})},1.5f);
             }
         }
@@ -242,7 +237,7 @@ public:
         {
             // Indicate direction independently of the calibrated speaker geometry.
             const auto p=room.project(*direction);
-            g.setColour(juce::Colour(0xff0ea5cc));
+            g.setColour(ui::signalColour());
             g.drawLine(juce::Line<float>(room.project({0,0,0}),p),1.6f);
             g.drawEllipse(p.x-10,p.y-10,20.f,20.f,2.f);
             g.fillEllipse(p.x-3,p.y-3,6.f,6.f);
@@ -252,9 +247,9 @@ public:
             if(!p.label.isEmpty())
             {
                 const bool selected=p.id==selectedId;
-                g.setColour(juce::Colour(selected?0xf52783d8:0xde304864));
+                g.setColour(selected?ui::signalColour():ui::accentColour());
                 g.fillRoundedRectangle(p.label.toFloat(),9);
-                g.setColour(juce::Colour(0xffeef7ff));g.setFont(juce::FontOptions(13.f,juce::Font::bold));
+                g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(13.f,juce::Font::bold));
                 g.drawText(p.id,p.label,juce::Justification::centred);
 
             }
@@ -739,7 +734,7 @@ void SpatialRendererComponent::openFilterTiming()
 void SpatialRendererComponent::showEditor(std::unique_ptr<juce::Component> content,const juce::String& name)
 {
     if(!content)return;if(workbenchMode){showFeatureEditor(std::move(content),name);return;}if(editorWindow){editorWindow->toFront(true);return;}
-    juce::DialogWindow::LaunchOptions options;options.dialogTitle=name;options.content.setOwned(content.release());options.dialogBackgroundColour=ui::bodyColour();options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;editorWindow=options.launchAsync();
+    editorWindow=ui::StudioModal::show(*this,name,std::move(content));
 }
 
 juce::String SpatialRendererComponent::featureEditorContext() const
@@ -1742,7 +1737,7 @@ void SpatialRendererComponent::resized()
             studioPlayback->setBounds(monitorX,showRoomView?top+242:top+mainHeight-dspHeight,monitorWidth,dspHeight);
             studioPlayback->resized();
         }
-        viewSwitch.setBounds(16+(showRoomView?roomWidth:inner)-132,showRoomView?top+sceneHeight-39:top+8,120,32);
+        viewSwitch.setBounds(16+(showRoomView?roomWidth:inner)-132,showRoomView?top+sceneHeight-40:top+7,120,34);
         viewSwitch.toFront(false);
         spaceExpert.setVisible(true);spaceExpert.setBounds(16,top+mainHeight+10,inner,44);
         if(folded)
@@ -1977,7 +1972,7 @@ std::unique_ptr<juce::Component> SpatialRendererComponent::createVirtualXtcEdito
             preparation.onChange=updatePreparation;generator.onChange=updatePreparation;updatePreparation();
             note.setMinimumHorizontalScale(1.f);note.setJustificationType(juce::Justification::topLeft);
             note.setText(juce::String::fromUTF8("헤드폰 BRIR의 가상 FL/FR로 XTC를 설계합니다. 설계용 응답 추출은 청취 BRIR와 독립적이며, 실제 스피커 XTC는 별도의 측정 응답과 설계를 사용합니다. 편집 후 적용을 누르면 새 필터를 준비하며 기존 적용 필터는 유지합니다."),juce::dontSendNotification);
-            apply.onClick=[this]{if(!generation::publicStereoSupported(generator.getSettings()))return;recipe.generator=generator.getSettings();recipe.designPreparation=preparation.getSelectedId()-1;recipe.designWindowMs=window.getValue();if(accept)accept(recipe);if(auto* host=findParentComponentOfClass<SpatialRendererComponent>()){host->dismissFeatureEditor(*this);return;}if(auto* w=findParentComponentOfClass<juce::DialogWindow>())w->exitModalState(0);};setSize(800,780);
+            apply.onClick=[this]{if(!generation::publicStereoSupported(generator.getSettings()))return;recipe.generator=generator.getSettings();recipe.designPreparation=preparation.getSelectedId()-1;recipe.designWindowMs=window.getValue();if(accept)accept(recipe);if(auto* host=findParentComponentOfClass<SpatialRendererComponent>()){host->dismissFeatureEditor(*this);return;}if(auto* w=findParentComponentOfClass<ui::StudioModal>())w->finish();};setSize(800,780);
         }
         void resized()override{auto a=getLocalBounds().reduced(14);note.setBounds(a.removeFromTop(90));preparation.setBounds(a.removeFromTop(32));window.setBounds(a.removeFromTop(32));apply.setBounds(a.removeFromBottom(36));generator.setBounds(a);}
     };

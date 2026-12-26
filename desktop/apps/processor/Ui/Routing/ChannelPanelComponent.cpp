@@ -12,9 +12,6 @@ namespace
 constexpr int outputPanelHeight = 302;
 
 const auto panelBaseColour = juce::Colour (0xffd9d9d9);
-const auto accentColour = ui::accentColour();
-const auto textColour = ui::textColour();
-const auto controlBackgroundColour = ui::controlBackgroundColour();
 
 const std::array<juce::Colour, 6> linkPalette {
     juce::Colour (0xffe69f00),
@@ -64,8 +61,8 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
     clearConvolutionButton.setButtonText (juce::String::fromUTF8("지우기"));
     ui::styleSecondaryButton (loadConvolutionButton);
     ui::styleDangerButton (clearConvolutionButton);
-    convolutionStatusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.82f));
-    convolutionStatusLabel.setColour (juce::Label::backgroundColourId, controlBackgroundColour);
+    convolutionStatusLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.82f));
+    convolutionStatusLabel.setColour (juce::Label::backgroundColourId, ui::controlBackgroundColour());
     convolutionStatusLabel.setJustificationType (juce::Justification::centredLeft);
     convolutionStatusLabel.setMinimumHorizontalScale (0.8f);
     convolutionStatusLabel.setBorderSize ({ 2, 8, 2, 8 });
@@ -80,16 +77,16 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
         outputProcessingLabel.setFont (juce::FontOptions (13.0f));
         outputProcessingLabel.setJustificationType (juce::Justification::centred);
         outputProcessingLabel.setBorderSize ({});
-        outputProcessingLabel.setColour (juce::Label::textColourId, accentColour);
+        outputProcessingLabel.setColour (juce::Label::textColourId, ui::accentColour());
         addAndMakeVisible(outputTargetLabel);
         outputTargetLabel.setComponentID("outputTargetLabel");
         outputTargetLabel.setFont(juce::FontOptions(18.0f,juce::Font::bold));
-        outputTargetLabel.setColour(juce::Label::textColourId,textColour);
+        outputTargetLabel.setColour(juce::Label::textColourId,ui::textColour());
         outputTargetLabel.setBorderSize({});outputTargetLabel.setInterceptsMouseClicks(false,false);
         addAndMakeVisible (outputPositionLabel);
         outputPositionLabel.setComponentID ("outputPositionRoleLabel");
-        outputPositionLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.82f));
-        outputPositionLabel.setColour (juce::Label::backgroundColourId, controlBackgroundColour);
+        outputPositionLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.82f));
+        outputPositionLabel.setColour (juce::Label::backgroundColourId, ui::controlBackgroundColour());
         outputPositionLabel.setJustificationType (juce::Justification::centred);
         outputPositionLabel.setFont (juce::FontOptions (13.0f));
         outputPositionLabel.setInterceptsMouseClicks (false, false);
@@ -100,7 +97,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
     gainSlider.setRange (-24.0, 24.0, 0.1);
     gainSlider.setTextValueSuffix (" dB");
     gainSlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-    gainSlider.setColour (juce::Slider::trackColourId, accentColour);
+    gainSlider.setColour (juce::Slider::trackColourId, ui::accentColour());
     ui::styleSliderTextBox (gainSlider);
 
     delaySlider.setSliderStyle (juce::Slider::LinearVertical);
@@ -108,7 +105,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
     delaySlider.setRange (0.0, 999.0, 0.1);
     delaySlider.setTextValueSuffix (" ms");
     delaySlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-    delaySlider.setColour (juce::Slider::trackColourId, accentColour);
+    delaySlider.setColour (juce::Slider::trackColourId, ui::accentColour());
     ui::styleSliderTextBox (delaySlider);
 
     if (layer == ChannelLayer::hardwareOutput)
@@ -128,7 +125,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
             label->setFont (juce::FontOptions (14.0f));
             label->setJustificationType (juce::Justification::centred);
             label->setBorderSize ({});
-            label->setColour (juce::Label::textColourId, textColour);
+            label->setColour (juce::Label::textColourId, ui::textColour());
         }
     }
 
@@ -271,7 +268,7 @@ void ChannelPanelComponent::paint (juce::Graphics& g)
     ui::paintRoundedPanel (g,
                            outerBounds,
                            linkBackground,
-                           selectionHighlighted ? accentColour : (hostOutline ? accentColour.withAlpha (0.46f) : textColour.withAlpha (0.28f)),
+                           selectionHighlighted ? ui::accentColour() : (hostOutline ? ui::accentColour().withAlpha (0.46f) : ui::textColour().withAlpha (0.28f)),
                            15.0f,
                            selectionHighlighted ? 3.5f : (hostOutline ? 1.6f : 1.2f));
 

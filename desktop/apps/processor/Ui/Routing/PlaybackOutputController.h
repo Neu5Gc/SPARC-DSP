@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 #include "JuceIncludes.h"
 #include "Routing/PlaybackOutputState.h"
 #include "InlineFeatureHost.h"
@@ -94,7 +95,7 @@ private:
     std::uint64_t editRevision=0,observedRoute=0,observedRoom=0;
     juce::ThreadPool files{1};
     std::unique_ptr<juce::FileChooser> chooser;
-    std::unique_ptr<juce::DocumentWindow> mimoWindow;
+    juce::Component::SafePointer<ui::StudioModal> mimoWindow;
     juce::Component::SafePointer<ui::InlineFeatureHost> mimoHost;
     juce::Component::SafePointer<juce::Component> mimoEditor;
     std::uint64_t mimoEditorGeneration=0;

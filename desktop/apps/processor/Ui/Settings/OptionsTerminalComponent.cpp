@@ -6,7 +6,6 @@ namespace xtc
 {
 namespace
 {
-const auto textColour = ui::textColour();
 }
 
 OptionsTerminalComponent::OptionsTerminalComponent()
@@ -19,7 +18,7 @@ OptionsTerminalComponent::OptionsTerminalComponent()
     ui::applyThemeRecursively (*this);
 
     infoLabel.setText ("Local terminal for maintenance and hidden access commands. Nothing is advertised here on purpose.", juce::dontSendNotification);
-    infoLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.84f));
+    infoLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.84f));
     infoLabel.setFont (juce::FontOptions (16.0f));
 
     outputEditor.setMultiLine (true, true);

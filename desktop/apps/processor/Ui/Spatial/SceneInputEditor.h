@@ -192,12 +192,12 @@ public:
             auto head=col.removeFromTop(36);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
             for(size_t i=0;i<2;++i)
             {
-                col.removeFromTop(12);
-                auto line=col.removeFromTop(32);
+                col.removeFromTop(8);
+                auto line=col.removeFromTop(34);
                 nudge[i*2+1].setBounds(line.removeFromRight(34));
                 auto number=line.removeFromRight(80);
                 nudge[i*2].setBounds(line.removeFromRight(34));labels[i].setBounds(line);
-                auto slider=col.removeFromTop(32);
+                auto slider=col.removeFromTop(34);
                 values[i].setBounds(slider);
                 numbers[i].setBounds(number);
                 numbers[i].setVisible(true);
@@ -342,8 +342,8 @@ private:
             if(!owner.editable){g.drawFittedText(juce::String::fromUTF8("수신 장면 · 메타데이터 읽기 전용\n입력 신호는 모니터에서 확인하세요"),getLocalBounds().reduced(24),juce::Justification::centred,3);return;}
             for(size_t i=0;i<nodes.size();++i)
             {
-                const auto p=nodes[i];const bool selected=(int)i==owner.selected;g.setColour(juce::Colour(selected?0xff006a79:0xff465d67));
-                g.fillEllipse(p.x-8,p.y-8,16,16);if(selected){g.setColour(juce::Colour(0xff006a79));g.drawEllipse(p.x-13,p.y-13,26,26,2);}
+                const auto p=nodes[i];const bool selected=(int)i==owner.selected;g.setColour(selected?ui::signalColour():ui::accentColour());
+                g.fillEllipse(p.x-8,p.y-8,16,16);if(selected){g.setColour(ui::signalColour());g.drawEllipse(p.x-13,p.y-13,26,26,2);}
                 g.setColour(ui::textColour());const auto& s=owner.settings.sources[i];g.drawText(s.id+(s.kind==SceneSourceKind::lfe?" · LFE":s.kind==SceneSourceKind::object?" · Object":" · BED"),(int)p.x-52,(int)p.y+14,104,23,juce::Justification::centred);
             }
             g.setColour(ui::textColour());g.setFont(13);g.drawText(juce::String::fromUTF8("PCM 초기 방향 · LFE는 비방향 · 실시간 객체 수 아님"),8,getHeight()-29,getWidth()-16,24,juce::Justification::centred);

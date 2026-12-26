@@ -6,6 +6,27 @@
 
 namespace xtc
 {
+inline void configurePlaybackLevel(juce::Slider& slider,bool master)
+{
+    slider.setRange(master ? -60. : -100.,0.,.1);
+    if(!master){slider.setTextValueSuffix(" dB");return;}
+    // JUCE maps normalised values to positions as x^skew: -30 dB lands at 30%.
+    slider.setSkewFactor(std::log(.3)/std::log(.5));
+    slider.textFromValueFunction=[](double db){
+        return db<=-60.?juce::String::fromUTF8("음소거"):juce::String(db,1)+" dB";
+    };
+    slider.valueFromTextFunction=[&slider](const juce::String& input){
+        auto text=input.trim().upToFirstOccurrenceOf("dB",false,true).trim();
+        if(text==juce::String::fromUTF8("음소거"))return -60.;
+        // Invalid edits must never turn a muted output into unity gain.
+        if(text.isEmpty()||!text.containsAnyOf("0123456789")||
+           !text.trimCharactersAtStart("-").containsOnly("0123456789.")||
+           text.lastIndexOfChar('.')!=text.indexOfChar('.')||text.startsWith("--"))return slider.getValue();
+        return text.getDoubleValue();
+    };
+    slider.updateText();
+}
+
 class PlaybackOutputControls final:public juce::Component,private juce::ChangeListener
 {
 public:
@@ -22,8 +43,8 @@ public:
         const juce::String names[]={juce::String::fromUTF8("Master 전체 음량"),juce::String::fromUTF8("헤드폰 음량"),juce::String::fromUTF8("TR 전체 음량"),juce::String::fromUTF8("선택 TR 음량")};
         for(int i=0;i<4;++i)
         {
-            labels[(size_t)i].setText(names[i],juce::dontSendNotification);auto& slider=levels[(size_t)i];slider.setRange(-100,0,.1);slider.setTextValueSuffix(" dB");
-            slider.setSliderStyle(juce::Slider::LinearHorizontal);slider.setTextBoxStyle(juce::Slider::TextBoxRight,false,88,28);ui::styleSliderTextBox(slider);
+            labels[(size_t)i].setText(names[i],juce::dontSendNotification);auto& slider=levels[(size_t)i];configurePlaybackLevel(slider,i==0);
+            slider.setSliderStyle(juce::Slider::LinearHorizontal);slider.setTextBoxStyle(juce::Slider::TextBoxRight,false,80,34);ui::styleSliderTextBox(slider);
             slider.setComponentID("playback.level."+juce::String(i));slider.onValueChange=[this,i]{if(!syncing&&!canonicalNavigation)controller.setLevel(i,levels[(size_t)i].getValue(),trOutput.getSelectedId()-1);};
             slider.setTooltip(juce::String::fromUTF8("보정된 출력 레벨(0 dB)에 대한 청취 감쇠량입니다. 보정 게인과 필터는 실내 보정에서 변경하세요."));
             addAndMakeVisible(labels[(size_t)i]);addAndMakeVisible(slider);
