@@ -149,7 +149,8 @@ if(BUILD_TESTING)
                  AnchorXtcRendererTest UnifiedRdPipelineTest
                  NearfieldDistanceProcessorTest BeatBacchXtcRendererTest
                  DynamicVirtualRoomProcessorTest BayesianHrtfSelectorTest
-                 AutoRoomCalibratorTest ReverberantXtcRendererTest)
+                 AutoRoomCalibratorTest ReverberantXtcRendererTest
+                 LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

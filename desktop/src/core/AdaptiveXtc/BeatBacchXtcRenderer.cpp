@@ -23,9 +23,8 @@ constexpr double pi = 3.141592653589793;
 
 // A common delay and independent output delays are unitary at every
 // frequency. Evaluate the compact matrix before applying either delay.
-double driveUpperBound(const float* h) noexcept
+double driveUpperBound(const float* h, int grid = 4096) noexcept
 {
-    constexpr int grid = 4096;
     double curvature = 0;
     for (int k = 0; k < Renderer::activeTaps; ++k)
     {
@@ -35,7 +34,12 @@ double driveUpperBound(const float* h) noexcept
             const double x = h[4 * k + j];
             energy += x * x;
         }
-        curvature += k * k * std::sqrt(energy);
+        const auto* t = h + 4 * k;
+        const double det = double(t[0]) * t[3] - double(t[1]) * t[2];
+        const double half = energy * .5;
+        // Spectral norm per tap, as in the R3 calibration bound.
+        const double norm = std::sqrt(half + std::sqrt((std::max)(0., half * half - det * det)));
+        curvature += k * k * (grid == 4096 ? std::sqrt(energy) : norm);
     }
 
     double peakSquared = 0;
@@ -99,6 +103,35 @@ void convolve32(const float h[][2], const float* const x[2], float* y, int frame
         _mm256_storeu_ps(y + j + 24, d);
     }
 }
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+// R3 shares each input vector between the two speaker accumulators.
+// A partial final vector reads only the unused end of the 128-frame scratch.
+void stereo32(const float h[][Renderer::activeTaps][2], const float* const x[2],
+              float* left, float* right, int frames) noexcept
+{
+    for (int j = 0; j < frames; j += 32)
+    {
+        __m256 l[4] {}, r[4] {};
+        for (int i = 0; i < 2; ++i)
+            for (int k = 0; k < Renderer::activeTaps; ++k)
+            {
+                const auto a = _mm256_set1_ps(h[0][k][i]);
+                const auto b = _mm256_set1_ps(h[1][k][i]);
+                for (int t = 0; t < 4; ++t)
+                {
+                    const auto v = _mm256_loadu_ps(x[i] + j - k + 8 * t);
+                    l[t] = _mm256_fmadd_ps(v, a, l[t]);
+                    r[t] = _mm256_fmadd_ps(v, b, r[t]);
+                }
+            }
+        const auto bytes = (std::min)(32, frames - j) * sizeof(float);
+        std::memcpy(left + j, l, bytes);
+        std::memcpy(right + j, r, bytes);
+    }
+}
 #endif
 } // namespace
 
@@ -130,6 +163,32 @@ Renderer::Bank Renderer::Bank::certify(const float* matrix, std::size_t count,
             for (int i = 0; i < 2; ++i)
                 bank.h[s][k][i] = matrix[4 * (delay + k) + 2 * s + i];
     return bank;
+}
+
+Renderer::Bank Renderer::Bank::certifyR3(const float* matrix, std::size_t count) noexcept
+{
+    if (!matrix || count != 4 * activeTaps) return {};
+    for (int j = 0; j < 4 * activeTaps; ++j)
+    {
+        std::uint32_t bits;
+        std::memcpy(&bits, matrix + j, sizeof bits);
+        if ((bits & 0x7fffffffU) >= 0x7f800000U) return {};
+        const int path = j % 4;
+        if ((path == 0 || path == 3) && std::abs(matrix[j]) > std::abs(matrix[path]))
+            return {};
+    }
+    if (!matrix[0] || !matrix[3]) return {};
+    Bank result;
+    result.upper = driveUpperBound(matrix, 32768);
+    if (!(result.upper > 0 && result.upper <= r3Limit)) return {};
+    for (int s = 0; s < 2; ++s)
+    {
+        result.onset[s] = 0;
+        for (int k = 0; k < activeTaps; ++k)
+            for (int i = 0; i < 2; ++i)
+                result.h[s][k][i] = matrix[4 * k + 2 * s + i];
+    }
+    return result;
 }
 
 bool Renderer::prepare(double sampleRate, int maxBlockSize) noexcept
@@ -189,16 +248,29 @@ bool Renderer::process(const float* left, const float* right, float* outLeft, fl
         const int n = (std::min)({block, frames - pos, interval - phase});
         for (int i = 0; i < 2; ++i)
             std::memcpy(history[i] + historySize, (i ? right : left) + pos, n * sizeof(float));
-        for (int s = 0; s < 2; ++s)
+        auto render = [&](const Bank& bank, float* l, float* r) noexcept
         {
-            float* y = (s ? outRight : outLeft) + pos;
-            convolve(pages[current], s, y, n);
-            if (fading)
+#if (defined(_MSC_VER) && defined(_M_X64)) || (defined(__AVX2__) && defined(__FMA__))
+            if (vectorized && !bank.onset[0] && !bank.onset[1])
             {
-                float destination[block];
-                convolve(pages[next], s, destination, n);
+                const float* x[] {history[0] + historySize, history[1] + historySize};
+                stereo32(bank.h, x, l, r, n);
+                return;
+            }
+#endif
+            convolve(bank, 0, l, n);
+            convolve(bank, 1, r, n);
+        };
+        render(pages[current], outLeft + pos, outRight + pos);
+        if (fading)
+        {
+            float destination[2][block];
+            render(pages[next], destination[0], destination[1]);
+            for (int s = 0; s < 2; ++s)
+            {
+                float* y = (s ? outRight : outLeft) + pos;
                 for (int j = 0; j < n; ++j)
-                    y[j] += fade[phase + j] * (destination[j] - y[j]);
+                    y[j] += fade[phase + j] * (destination[s][j] - y[j]);
             }
         }
         // Advance by the number just consumed, even if the next chunk differs.
@@ -227,9 +299,9 @@ void Renderer::convolve(const Bank& bank, int s, float* output, int frames) cons
         convolve32(bank.h[s], x, output, full);
         if (frames != full)
         {
-            // The delay puts all 32 reads in history. Keep the FMA order
-            // even when the host splits an interval at an odd sample.
-            static_assert(delay >= 32);
+            // The last vector ends at or before the 128-frame scratch
+            // boundary even for zero-onset R3. Ignore unused lanes.
+            static_assert(block % 32 == 0);
             const float* tail[2] {x[0] + full, x[1] + full};
             float last[32];
             convolve32(bank.h[s], tail, last, 32);

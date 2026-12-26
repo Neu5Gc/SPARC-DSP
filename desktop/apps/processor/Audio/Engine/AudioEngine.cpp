@@ -3386,6 +3386,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     for (int channel = 0; channel < programBusWidth; ++channel)
         programBusBlock.applyGain (channel, 0, numSamples, neutralMiddle?1.0f:xtcInputGainLinear.load (std::memory_order_acquire));
     recentProgramBusPeakDb.store (peakDbForBuffer (matScene?programBusBuffer:programBusBlock,numSamples), std::memory_order_release);
+    const bool stereoAllowed = !measurementActive && !unifiedScene && programBusBlock.getNumChannels() >= 2
+        && postXtcBlock.getNumChannels() >= 2 && !outputChainProcessor.matrixCorrection();
+    if (stereoAllowed)
+    {
+        const bool valid = !(callbackPose.flags & head_tracking::PoseUncertaintySnapshot::invalid);
+        stereoPipeline->processSpace(programBusBlock.getWritePointer(0), programBusBlock.getWritePointer(1),
+            numSamples, valid ? callbackPose.pose.yawDegrees : 0., valid ? callbackPose.pose.pitchDegrees : 0.);
+    }
+    else stereoPipeline->reset();
     const auto xtcStarted=juce::Time::getMillisecondCounterHiRes();
     if (!unifiedScene && (isSpeakerModeActive() || staticFilterTransitionActive))
         renderPostXtcBus (programBusBlock, postXtcBlock);
@@ -3398,6 +3407,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if(!anchorAllowed)outputChainProcessor.resetAnchor();
     const bool anchorActive=anchorAllowed&&outputChainProcessor.renderAnchor(programBusBlock,postXtcBlock,
         callbackPose,callbackSettings.anchorXtcRenderer);
+    if (stereoAllowed)
+        stereoPipeline->processBeat(programBusBlock.getReadPointer(0), programBusBlock.getReadPointer(1),
+            postXtcBlock.getWritePointer(0), postXtcBlock.getWritePointer(1), numSamples, anchorAllowed);
     if(!unifiedScene)observeChain(5,postXtcBlock);
     if(spatialGraph&&spatialEnabled.load()&&spatialEnableMix>=1.f)for(int i=0;i<4;++i)
     {const auto& stage=spatialGraph->stageDiagnostics()[(size_t)i];chainPeaks[(size_t)i+1].peak=juce::Decibels::decibelsToGain(stage.peakDb,-160.f);if(stage.state==3)++chainPeaks[(size_t)i+1].nonFiniteSamples;}
@@ -3405,13 +3417,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const bool xtcActive=!unifiedScene&&staticStftProcessor->hasFilters()&&!staticStftProcessor->isDirectBypassActive()&&isSpeakerModeActive();
     const bool includedXtc=unifiedScene&&!spatialGraph->design().configuration.spatialBypassed
         &&(spatial::rendererUsesXtc(spatialGraph->design().configuration)||spatial::isVirtualXtc(spatialGraph->design().configuration));
-    publishedStages[4].state.store(includedXtc?4:(anchorActive||xtcActive)?1:0);
-    publishedStages[4].latencySamples.store(anchorActive?adaptive::AnchorXtcRenderer::dryDelay:xtcActive?staticStftProcessor->getTotalLatencySamples():0);
+    publishedStages[4].state.store(includedXtc?4:(anchorActive||xtcActive||stereoPipeline->beatActive()||stereoPipeline->spaceDelay())?1:0);
+    const int stereoDelay = stereoPipeline->spaceDelay() + (stereoPipeline->beatSelected() ? 0
+        : anchorActive ? adaptive::AnchorXtcRenderer::dryDelay : xtcActive ? staticStftProcessor->getTotalLatencySamples() : 0);
+    publishedStages[4].latencySamples.store(stereoDelay);
     publishedStages[4].peakDb.store(peakDbForBuffer(postXtcBlock));
     if (!unifiedScene && (explicitOutputRouting || (rawSpatial && (spatialEnabled.load() || spatialStart>0.0f || spatialEnableMix>0.0f))))
     {
-        const int delay=anchorActive?adaptive::AnchorXtcRenderer::dryDelay:isSpeakerModeActive() && staticStftProcessor->hasFilters() && !staticStftProcessor->isDirectBypassActive()
-            ? staticStftProcessor->getTotalLatencySamples() : 0;
+        const int delay=stereoDelay;
         const int dryInputBusDelay=explicitOutputRouting && rawSpatial && spatialGraph
             ? spatialGraph->upmixLatencySamples() : 0;
         const int ring=spatialAuxiliaryXtcDelay.getNumSamples();
@@ -3845,6 +3858,7 @@ void AudioEngine::audioDeviceStopped()
 void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockSize)
 {
     cancelSpatialModeForDevice();
+    stereoPipeline->prepare(sampleRate, maximumBlockSize);
     inputPeaks.clear();
     refreshOutputTransport (true);
     currentTrGainLinear = juce::Decibels::decibelsToGain (trGainOffsetDb.load());

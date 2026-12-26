@@ -255,6 +255,8 @@ set(XTC_CORE_SOURCES
 
 add_library(xtc_core STATIC ${XTC_CORE_SOURCES})
 target_sources(xtc_core PRIVATE
+    Convolution/LowLatencyPartitionedConvolver.h Convolution/LowLatencyPartitionedConvolver.cpp
+    Spatialization/NextGenStereoPipeline.h Spatialization/NextGenStereoPipeline.cpp
     HeadTracking/RobustPoseTracker.h HeadTracking/RobustPoseTracker.cpp
     Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
     Spatialization/Fine32DynamicRenderer.h Spatialization/Fine32DynamicRenderer.cpp

@@ -17,6 +17,8 @@
 // Exercise the real device callback without opening hardware or installing a UI.
 #include "Audio/Engine/AudioEngine.h"
 #include "Routing/PlaybackOutputState.h"
+#include "VirtualRoomFixture.h"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -195,7 +197,70 @@ struct AudioEngineTestAccess
         CHECK(e.getNextGenSigma().flags&head_tracking::PoseUncertaintySnapshot::invalid);
         CHECK(e.spatialGraph->upmixOutput().getMagnitude(2,0,128)==0);
         CHECK(std::abs(outL[127]-base)<1.e-6f);
+        static VirtualRoomFixture fixture;
+        CHECK(fixture.setup());
+        float h[4*AudioEngine::StereoPipeline::Beat::activeTaps]{};
+        h[0]=h[3]=.75f;
+        CHECK(e.installNextGenRoom(fixture.bank));
+        CHECK(e.installNextGenBeat(AudioEngine::StereoPipeline::Beat::Bank::certifyR3(h,std::size(h))));
+        using Space = AudioEngine::StereoPipeline::Space;
+        CHECK(e.setNextGenStereo({Space::off,true}));
+        CHECK(std::abs(cycle()-.75f*base)<1.e-5f);
+        CHECK(e.setNextGenStereo({Space::nearfield,true,1.2,.2}));
+        auto nearLevel=cycle();
+        CHECK(std::abs(nearLevel-.75f*base)>.001f);
+        CHECK(e.setNextGenStereo({Space::room,true}));
+        auto roomLevel=cycle();
+        CHECK(std::abs(nearLevel-roomLevel)>.001f);
+        CHECK(e.setNextGenStereo({}));
+        CHECK(std::abs(cycle()-base)<1.e-6f);
+        // Time the actual device callback, including routing, gain and the
+        // already installed graph. Normalize variable sizes per deadline.
+        for (int size : {32, 64, 128, 0})
+        {
+            constexpr int iterations = 4096;
+            static double elapsed[iterations], fraction[iterations];
+            int sampleIndex = 0;
+            double maxStep = 0;
+            float previous[2]{};
+            for (int j=0; j<iterations; ++j)
+            {
+                constexpr int sizes[]{32, 64, 128, 257, 47, 91};
+                const int n = size ? size : sizes[j%6];
+                if (j%64 == 0)
+                {
+                    constexpr Space scenes[]{Space::off,Space::nearfield,Space::room,Space::room};
+                    const int scene=(j/64)%4;
+                    CHECK(e.setNextGenStereo({scenes[scene],scene==1||scene==2,1.9,.1}));
+                }
+                for (int i=0; i<n; ++i,++sampleIndex)
+                {
+                    left[i]=float(.08*std::sin(.013*sampleIndex));
+                    right[i]=float(.07*std::sin(.017*sampleIndex));
+                }
+                const auto start=std::chrono::steady_clock::now();
+                e.audioDeviceIOCallbackWithContext(in,2,out,2,n,{});
+                elapsed[j]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+                fraction[j]=elapsed[j]*48000/(1.e6*n);
+                CHECK(!e.spatialFault.load());
+                for (int i=0; i<n; ++i)
+                    for (int c=0; c<2; ++c)
+                    {
+                        CHECK(std::isfinite(out[c][i]));
+                        if (j) maxStep=(std::max)(maxStep,std::abs(double(out[c][i])-previous[c]));
+                        previous[c]=out[c][i];
+                    }
+            }
+            std::sort(elapsed,elapsed+iterations);
+            std::sort(fraction,fraction+iterations);
+            std::printf("callback block=%d p99.9=%.2fus budget=%.3f max=%.2fus maxStep=%.6f new=%u\n",
+                        size,elapsed[4091],fraction[4091],elapsed[4095],maxStep,allocations);
+            CHECK(fraction[4091]<1 && maxStep<.02 && maxStep>0);
+            CHECK(e.setNextGenStereo({}));
+            cycle();
+        }
         counting=false;
+        std::printf("near=%g room=%g\n",nearLevel,roomLevel);
         std::printf("dual=%g fine=%g wet=%g safe=%g restored=%g sigma=%g->%g flags=%u new=%u\n",
             dual,fine,wet,safe,restored,good.sigma_pos_mm,bad.sigma_pos_mm,bad.flags,allocations);
         CHECK(std::abs(restored-base)<1.e-6f);

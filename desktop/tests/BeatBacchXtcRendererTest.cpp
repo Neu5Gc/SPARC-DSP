@@ -1,72 +1,14 @@
 // Standalone: compile this file and BeatBacchXtcRenderer.cpp with /std:c++17 /O2 /EHsc.
 // Optional parity mode: test.exe input.bin output.bin leftPeak rightPeak actual.bin rt.csv
 // The first two files are the unmodified R2 BENCH input and reference output.
+// For R3, replace leftPeak with R3 and zero-pad the compact bank to packedTaps.
 // No calibration data or research source is required for the default test.
 #include "../src/core/AdaptiveXtc/BeatBacchXtcRenderer.h"
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <fstream>
-#include <limits>
-#include <new>
-#include <random>
-#include <string>
-#include <thread>
-#ifdef _MSC_VER
-#include <malloc.h>
-#endif
+#include "RealtimeTestSupport.h"
 
 namespace
 {
-thread_local bool watching = false;
-std::atomic<unsigned> allocations {0};
-}
-
-void* operator new(std::size_t n)
-{
-    if (watching) ++allocations;
-    if (void* p = std::malloc(n ? n : 1)) return p;
-    throw std::bad_alloc();
-}
-void* operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void* operator new(std::size_t n, std::align_val_t a)
-{
-    if (watching) ++allocations;
-    const auto alignment = std::size_t(a);
-#ifdef _MSC_VER
-    void* p = _aligned_malloc(n ? n : 1, alignment);
-#else
-    void* p = std::aligned_alloc(alignment, ((n ? n : 1) + alignment - 1) / alignment * alignment);
-#endif
-    if (p) return p;
-    throw std::bad_alloc();
-}
-void* operator new[](std::size_t n, std::align_val_t a) { return ::operator new(n, a); }
-void operator delete(void* p, std::align_val_t) noexcept
-{
-#ifdef _MSC_VER
-    _aligned_free(p);
-#else
-    std::free(p);
-#endif
-}
-void operator delete[](void* p, std::align_val_t a) noexcept { ::operator delete(p, a); }
-void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
-void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
-
-namespace
-{
-#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d failed: %s\n", __LINE__, #expr); std::exit(1); } } while (false)
-
 using DSP = xtc::adaptive::BeatBacchXtcRenderer;
 using Bank = DSP::Bank;
 using Matrix = std::array<float, DSP::taps * 4>;
@@ -289,7 +231,10 @@ void checkFragmented(const Bank& bank)
 void benchmark(const Bank& bank, bool switching)
 {
     using Clock = std::chrono::steady_clock;
-    const auto dry = diagonal(1, bank.rightLatency(), bank.leftLatency());
+    float bypass[4 * DSP::activeTaps] {};
+    bypass[0] = bypass[3] = 1;
+    const auto dry = !bank.leftLatency() ? Bank::certifyR3(bypass, std::size(bypass))
+                                         : diagonal(1, bank.rightLatency(), bank.leftLatency());
     DSP dsp;
     watching = true;
     CHECK(dsp.prepare(48000, B) && dsp.setConfig(bank));
@@ -297,6 +242,8 @@ void benchmark(const Bank& bank, bool switching)
     for (int b = 0; b < blocks; ++b)
     {
         const auto count = allocations.load();
+        // The R3 parity stream contains four independent eight-second clips.
+        if (!bank.leftLatency() && b % 3000 == 0) dsp.reset();
         const auto begin = Clock::now();
         if (switching && b && b % 3 == 0) CHECK(dsp.setConfig(b % 6 ? dry : bank));
         CHECK(dsp.process(input[b][0], input[b][1], actual[b][0], actual[b][1]));
@@ -322,6 +269,25 @@ int main(int argc, char** argv)
 {
     CHECK(argc == 1 || argc == 7);
     checkCertification();
+    float compact[4 * DSP::activeTaps] {};
+    compact[0] = compact[3] = 1;
+    compact[5] = .125f;
+    const auto r3 = Bank::certifyR3(compact, std::size(compact));
+    CHECK(r3 && !r3.leftLatency() && !r3.rightLatency());
+    CHECK(!Bank::certifyR3(compact, std::size(compact)-1));
+    DSP zero;
+    float left[129]{}, right[129]{};
+    right[0] = 1;
+    CHECK(zero.prepare(48000, 129) && zero.setConfig(r3));
+    CHECK(zero.process(left, right, left, right, 129));
+    CHECK(right[0] == 1 && left[0] == 0 && left[1] == .125f);
+    compact[0] = 1.33f;
+    CHECK(!Bank::certifyR3(compact, std::size(compact)));
+    compact[0] = 1;
+    compact[4] = 1.1f;
+    CHECK(!Bank::certifyR3(compact, std::size(compact)));
+    compact[4] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!Bank::certifyR3(compact, std::size(compact)));
     checkSwitch();
     checkConcurrent();
     if (argc == 1) generate();
@@ -333,7 +299,9 @@ int main(int argc, char** argv)
         CHECK(ref.read(reinterpret_cast<char*>(reference), sizeof reference));
         CHECK(in.peek() == EOF && ref.peek() == EOF);
     }
-    const auto bank = argc == 1 ? unpack(448, 0) : unpack(std::stoi(argv[3]), std::stoi(argv[4]));
+    const bool causal = argc == 7 && std::string(argv[3]) == "R3";
+    if (causal) std::memcpy(compact, packed, sizeof compact);
+    const auto bank = causal ? Bank::certifyR3(compact, std::size(compact)) : argc == 1 ? unpack(448, 0) : unpack(std::stoi(argv[3]), std::stoi(argv[4]));
     CHECK(bank && bank.driveBound() <= DSP::driveLimit);
     checkImpulse(bank);
     std::printf("onsets=%d,%d pre=0 drive_bound=%.8f\n",
@@ -351,7 +319,7 @@ int main(int argc, char** argv)
             }
     CHECK(signal > 0 && std::isfinite(signal) && std::isfinite(noise));
     const double snr = noise == 0 ? std::numeric_limits<double>::infinity() : 10 * std::log10(signal / noise);
-    std::printf("%s SNR=%.3f dB\n", argc == 1 ? "synthetic double" : "R2", snr);
+    std::printf("%s SNR=%.3f dB\n", argc == 1 ? "synthetic double" : causal ? "R3-C" : "R2", snr);
     CHECK(snr >= 120);
     if (argc == 7)
     {

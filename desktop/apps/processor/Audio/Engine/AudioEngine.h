@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JuceIncludes.h"
+#include "Spatialization/NextGenStereoPipeline.h"
 #include "ChainHeadroomMonitor.h"
 #include "InputPeakBank.h"
 #include "AtmosProgrammeGain.h"
@@ -117,6 +118,12 @@ class AudioEngine : public juce::AudioIODeviceCallback,
                     private juce::Timer
 {
 public:
+    // Install after device preparation with callbacks stopped. Keep room data
+    // alive across device restarts. Config changes can be published live.
+    using StereoPipeline = spatial::NextGenStereoPipeline;
+    bool installNextGenRoom(const spatial::VirtualRoomBank& bank) noexcept {return stereoPipeline->installRoom(bank);}
+    bool installNextGenBeat(const StereoPipeline::Beat::Bank& bank) noexcept {return stereoPipeline->setBeatBank(bank);}
+    bool setNextGenStereo(StereoPipeline::Config c) noexcept {return stereoPipeline->setConfig(c);}
     void setNextGenDspSettings(NextGenDspSettings) noexcept;
     NextGenDspSettings getNextGenDspSettings() const noexcept;
     NextGenSigma getNextGenSigma() const noexcept;
@@ -426,6 +433,7 @@ public:
 
 private:
     static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
+    std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
     std::atomic<unsigned> nextGenBits{NextGenDspSettings{}.bits()};
     std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
     head_tracking::RobustPoseTracker poseTracker;

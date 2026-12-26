@@ -5,7 +5,7 @@
 
 namespace xtc::adaptive
 {
-// R2, 48 kHz planar stereo. The minimum-phase initialization and constrained
+// R2 and R3-C, 48 kHz planar stereo. The minimum-phase initialization and constrained
 // FIR fit belong to offline calibration. No measurement data is embedded here.
 class BeatBacchXtcRenderer final
 {
@@ -23,6 +23,11 @@ public:
         // The result owns its coefficients and does not borrow the input.
         static Bank certify(const float* matrix, std::size_t count,
                             int leftPeak = 0, int rightPeak = 0) noexcept;
+        // Compact causal [192][speaker][input] from tools/beat_bacch_r3.py.
+        // R3 starts at sample zero. Certification checks structure and drive,
+        // not the acoustic result (which requires the calibration scene).
+        static Bank certifyR3(const float* matrix, std::size_t count) noexcept;
+        static constexpr double r3Limit = 1.32;
         explicit operator bool() const noexcept { return upper > 0; }
         double driveBound() const noexcept { return upper; }
         int leftLatency() const noexcept { return onset[0]; }
