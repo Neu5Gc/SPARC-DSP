@@ -1,5 +1,6 @@
 #pragma once
 #include "ContinuousHrtfField.h"
+#include "FftPlanCache.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
 #include <complex>
@@ -71,7 +72,7 @@ public:
             field->finiteSupport=(int)required;
             field->length=2048;while((size_t)field->length<required&&field->length<maximumSupport)field->length*=2;
             require(required<=(size_t)field->length,"Complete sparse Direct exceeds supported capacity; no source samples were cropped.");
-            juce::dsp::FFT fft((int)std::log2(field->length));std::vector<Z> time((size_t)field->length),spectrum(time.size());
+            const FftPlanCache::Lease fftPlan((int)std::log2(field->length));const auto& fft=fftPlan.fft();std::vector<Z> time((size_t)field->length),spectrum(time.size());
             for(size_t i=0;i<retained.size();++i)
             {
                 require(!cancel||!cancel(),"Sparse Direct preparation cancelled.");const auto& h=retained[i];Node node;
@@ -122,7 +123,7 @@ public:
                 {auto& output=result.response.ears[(size_t)ear];output.resize((size_t)finiteSupport);std::copy(node.original[(size_t)ear].begin(),node.original[(size_t)ear].end(),output.begin()+node.commonDelay+128);}
                 return result;
             }
-            juce::dsp::FFT fft((int)std::log2(length));std::vector<Z> spectrum((size_t)length),time(spectrum.size());
+            const FftPlanCache::Lease fftPlan((int)std::log2(length));const auto& fft=fftPlan.fft();std::vector<Z> spectrum((size_t)length),time(spectrum.size());
             for(int ear=0;ear<2;++ear)
             {
                 std::fill(spectrum.begin(),spectrum.end(),Z{});

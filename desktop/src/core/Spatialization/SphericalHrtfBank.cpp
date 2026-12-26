@@ -1,4 +1,5 @@
 #include "SphericalHrtfBank.h"
+#include "FftPlanCache.h"
 #include "CausalTrackingHrtf.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <cmath>
@@ -369,7 +370,7 @@ bool SphericalHrtfBank::prepareAligned(const std::function<bool()>& cancel)
 {
     if(policy==Interpolation::legacyLinear)return true;
     const int nfft=fftCount;using Z=std::complex<float>;
-    juce::dsp::FFT fft((int)std::log2(nfft));std::vector<Z> time(nfft),spectrum(nfft);
+    const FftPlanCache::Lease fftPlan((int)std::log2(nfft));const auto& fft=fftPlan.fft();std::vector<Z> time(nfft),spectrum(nfft);
     aligned.resize(nodes.size());
     for(size_t j=0;j<nodes.size();++j)
     {
@@ -452,7 +453,7 @@ ContinuousHrtfField::Query SphericalHrtfBank::queryImpl(double az,double el,bool
         // A unit phase delay has no fraction-dependent magnitude attenuation.
         const int nfft=fftCount;
         using Z=std::complex<float>;
-        juce::dsp::FFT fft((int)std::log2(nfft));
+        const FftPlanCache::Lease fftPlan((int)std::log2(nfft));const auto& fft=fftPlan.fft();
         std::vector<Z> sum(nfft),output(nfft);
         for(int ear=0;ear<2;++ear)
         {

@@ -302,6 +302,104 @@ void cascadeHeadroom()
         { true, Type::bell, 605., -15., 40. } }, echo, 400., 720.);
 }
 
+// The result has to stay within 1e-6 dB of the true peak and must never fall
+// below it, also with a FIR and for supports longer than the longest cached FFT.
+void peakPrecision()
+{
+    using Type = PeqBandType;
+    struct Tap { size_t index; double value; };
+    const auto verify = [] (const std::string& name, const std::vector<PeqBandConfig>& bands, size_t length,
+                            const std::vector<Tap>& taps, double lo, double hi, double rate = 48000.)
+    {
+        ChannelDspConfig dsp;
+        dsp.peqBands = bands;
+        CorrectionDesignResult design;
+        design.valid = true;
+        design.sampleRate = rate;
+        design.impulseResponse.resize (length);
+        for (const auto& tap : taps) design.impulseResponse[tap.index] = (float) tap.value;
+        std::vector<juce::dsp::IIR::Coefficients<float>::Ptr> sections;
+        for (const auto& band : bands) sections.push_back (correctionEqCoefficients (rate, band));
+        const auto fir = [&] (double hz)
+        {
+            std::complex<double> h {};
+            for (const auto& tap : taps)
+                h += (double) design.impulseResponse[tap.index]
+                   * std::polar (1., -juce::MathConstants<double>::twoPi * hz * (double) tap.index / rate);
+            return h;
+        };
+        const auto level = [&] (double hz)
+        {
+            auto h = fir (hz);
+            const auto z = std::polar (1., -juce::MathConstants<double>::twoPi * hz / rate);
+            for (const auto& section : sections)
+            {
+                const auto* k = section->getRawCoefficients();
+                h *= (double (k[0]) + double (k[1]) * z + double (k[2]) * z * z)
+                   / (1. + double (k[3]) * z + double (k[4]) * z * z);
+            }
+            return 20. * std::log10 (std::abs (h));
+        };
+        design.frequenciesHz = { 20., 6000., 20000. };
+        for (auto hz : design.frequenciesHz) design.filterComplex.push_back (fir (hz));
+
+        // Sample the given band and refine every maximum near the highest.
+        constexpr int count = 40000;
+        std::vector<double> grid;
+        for (int i = 0; i <= count; ++i) grid.push_back (level (lo + (hi - lo) * i / count));
+        auto reference = *std::max_element (grid.begin(), grid.end());
+        const auto threshold = reference - .05;
+        for (int i = 1; i < count; ++i)
+        {
+            const auto value = grid[(size_t) i];
+            if (value < threshold || value < grid[(size_t) i - 1] || value < grid[(size_t) i + 1]) continue;
+            auto a = lo + (hi - lo) * (i - 1) / count, b = lo + (hi - lo) * (i + 1) / count;
+            for (int step = 0; step < 50; ++step)
+            {
+                const auto h = (b - a) * .3819660112501051;
+                const auto left = level (a + h), right = level (b - h);
+                reference = std::max ({ reference, left, right });
+                if (left > right) b -= h;
+                else a += h;
+            }
+        }
+        const auto peak = roomCorrectionPeakDb (design, dsp);
+        check (peak > reference - 1.e-9 && peak < reference + 1.e-6,
+               name + ": error " + juce::String (peak - reference, 12).toStdString() + " dB");
+        const auto limited = reference + roomCorrectionHeadroomGainDb (design, dsp, 3.);
+        const auto wanted = std::min (reference, 3.);
+        check (limited <= wanted + 1.e-9 && limited > wanted - 1.e-6, name + ": limit");
+    };
+
+    std::vector<PeqBandConfig> split (8, { true, Type::notch, 100., 0., 100. });
+    split.push_back ({ true, Type::highPass, 100., 0., 100. });
+    split.push_back ({ true, Type::bell, 6000., 24., 10. });
+    verify ("Split high pass, 4096 taps", split, 4096, { { 0, 1. } }, 96., 104.);
+    const std::vector<PeqBandConfig> room { { true, Type::bell, 42., -6., 4. }, { true, Type::bell, 63., 4., 3. },
+        { true, Type::bell, 118., -5., 5. }, { true, Type::bell, 250., 7., 1.4 }, { true, Type::bell, 1200., -2., 1. },
+        { true, Type::highShelf, 8000., 1.5, .7 }, { true, Type::lowShelf, 90., 3., .7 } };
+    verify ("Room EQ with reflections", room, 16384, { { 40, 1. }, { 400, .2 }, { 1711, -.13 }, { 5003, .09 },
+                                                       { 9001, -.05 }, { 16001, .03 } }, 150., 350.);
+    // A comb has a tooth on either side of the bell, both nearly as high.
+    std::vector<Tap> comb;
+    for (size_t i = 0; i < 32; ++i) comb.push_back ({ 512 * i, .06 * std::pow (.97, (double) i) });
+    verify ("Comb with a bell", { { true, Type::bell, 984.375 + 46.875, 6., 3. } }, 16384, comb, 700., 1400.);
+    // Found by random search: many intervals within 1e-4 dB of the peak, and
+    // teeth of equal height that only the exact interval bound tells apart.
+    verify ("Dense reflections", { { true, Type::notch, 71.6496501, 0., 3.46457163 }, { true, Type::bell, 11825.8917, 2.64561283, 2.45365341 },
+                                   { true, Type::lowPass, 3957.26715, 0., .899157105 }, { true, Type::lowPass, 11856.983, 0., 13.058431 },
+                                   { true, Type::highPass, 4264.70946, 0., .693014063 } }, 283,
+            { { 0, .132248655 }, { 18, .0829394087 }, { 28, .339857996 }, { 60, .493404537 }, { 63, -.397876024 }, { 66, .229168251 },
+              { 80, .00262746797 }, { 104, -.151136607 }, { 105, .216470316 }, { 108, .499523938 }, { 124, -.213493332 },
+              { 144, .214690685 }, { 146, .068693772 }, { 154, -.224805236 }, { 169, -.0508069508 }, { 194, -.161040008 },
+              { 247, -.0191367641 }, { 278, .19257392 }, { 280, .318637222 } }, 20., 20000., 44100.);
+    verify ("Equal teeth", { { true, Type::notch, 37.847422, 0., 5.66822281 } }, 80,
+            { { 0, -.162183717 }, { 74, -.196465611 } }, 20., 20000., 44100.);
+    // 48000 Hz / 2^20 bins; the transform folds these taps.
+    verify ("65536 taps", { { true, Type::bell, 1000., 9., 30. } }, 65536, { { 0, .8 }, { 33000, .3 }, { 65535, -.2 } }, 970., 1030.);
+    verify ("65536 taps without EQ", {}, 65536, { { 0, 1. }, { 1, .9 }, { 33000, .3 }, { 65535, -.2 } }, 20., 60.);
+}
+
 void competingPeaks()
 {
     CorrectionDesignResult design;
@@ -593,6 +691,6 @@ const Suite suite { "roomcorrection", {
     { "stale-subs", staleSubs }, { "one-sided-sub", oneSidedSub },
     { "fractional-delay", fractionalDelay }, { "edge-boost", edgeBoost },
     { "narrow-shelf", narrowShelfPeak }, { "cascade-headroom", cascadeHeadroom },
-    { "competing-peaks", competingPeaks }
+    { "peak-precision", peakPrecision }, { "competing-peaks", competingPeaks }
 } };
 }

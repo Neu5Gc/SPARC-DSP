@@ -26,17 +26,12 @@
 #include <utility>
 #include <vector>
 
-#if JUCE_MAC
- #include <CoreFoundation/CFRunLoop.h>
-#elif JUCE_WINDOWS
- #ifndef NOMINMAX
-  #define NOMINMAX
- #endif
- #ifndef WIN32_LEAN_AND_MEAN
-  #define WIN32_LEAN_AND_MEAN
- #endif
- #include <windows.h>
-#endif
+// Defined in AppTestMain.cpp.
+namespace sparc::test
+{
+void passTime (double milliseconds);
+bool passTimeUntil (const std::function<bool()>& done, double limitMs, const std::function<void()>& between);
+}
 
 using namespace sparc::test;
 using namespace xtc;
@@ -168,18 +163,7 @@ void lacks (const juce::String& text, const char* unwanted, const std::string& w
 void pump (double milliseconds)
 {
     const auto end = juce::Time::getMillisecondCounterHiRes() + milliseconds;
-    do
-    {
-       #if JUCE_MAC
-        CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.002, true);
-       #elif JUCE_WINDOWS
-        MSG message;
-        while (PeekMessage (&message, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage (&message); DispatchMessage (&message); }
-        juce::Thread::sleep (1);
-       #else
-        juce::Thread::sleep (1);
-       #endif
-    }
+    do passTime (10);
     while (juce::Time::getMillisecondCounterHiRes() < end);
 }
 
@@ -187,13 +171,7 @@ void pump (double milliseconds)
 constexpr double defaultWaitMs = 40000;
 bool waitFor (const std::function<bool()>& done, double maximumMilliseconds = defaultWaitMs)
 {
-    const auto end = juce::Time::getMillisecondCounterHiRes() + maximumMilliseconds;
-    while (! done())
-    {
-        if (juce::Time::getMillisecondCounterHiRes() > end) return false;
-        pump (4);
-    }
-    return true;
+    return passTimeUntil (done, maximumMilliseconds, {});
 }
 
 struct SilentDevice final : juce::AudioIODevice
@@ -470,6 +448,13 @@ void saveBundle (Page& page, const HeadTrackedBrirBundle& data)
     check (saved, error.toStdString());
 }
 
+// File identities use whole seconds on some file systems, and pump() moves only the
+// clock of the application. Must follow the save at once, before the page looks at the file.
+void makeNewer (const juce::File& file)
+{
+    check (file.setLastModificationTime (file.getLastModificationTime() + juce::RelativeTime::seconds (2)), "File time");
+}
+
 void newMeasurementAfterProjectOpen()
 {
     Page page;
@@ -481,8 +466,9 @@ void newMeasurementAfterProjectOpen()
     // A second measurement replaces the first one.
     const auto first = page.main->getMeasurement();
     page.main->restoreProjectMeasurement (first, {});
-    pump (1100); // File identities use whole seconds on some file systems.
+    pump (1100);
     saveBrir (page, brir (0.2f));
+    makeNewer (page.store->getBrirCacheFile());
     check (waitFor ([&] { return page.main->getMeasurement() != first; }, 8000), "The second BRIR never reached the XTC page");
 }
 
@@ -1143,8 +1129,9 @@ void savedBankSurvivesAnUnrelatedBrir()
     persistence::SystemPresetXtcState saved;
     restoreSavedBank (page, saved);
     const auto old = Access::filters (*page.main);
-    pump (1100); // File identities use whole seconds on some file systems.
+    pump (1100);
     saveBundle (page, bundle ("next"));
+    makeNewer (page.store->getHeadTrackedBrirCacheFile());
     check (waitFor ([&] { return Access::bankReady (*page.main) && Access::filters (*page.main) != old; }), "The new bundle was ignored");
     check (! page.main->getSessionStatus().restoredArtifacts, "New filters count as restored");
 }

@@ -13,10 +13,30 @@
   #define SPARC_RETARGET_AVX __attribute__((target("avx"),noinline))
   #define SPARC_RETARGET_AVX_INLINE __attribute__((target("avx"),always_inline)) inline
  #endif
+#elif defined(__aarch64__)
+ #include <arm_neon.h>
+#endif
+
+// GCC contracts across statements by default. Clang's pragma is lexical and sits
+// next to the arithmetic it protects; -ffp-contract=fast and -ffast-math ignore it.
+#if defined(__GNUC__) && !defined(__clang__)
+ #pragma GCC push_options
+ #pragma GCC optimize("fp-contract=off")
 #endif
 
 namespace xtc::spatial::retarget_detail
 {
+using Z=std::complex<float>;
+// The bins after the last whole vector (Nyquist). Written out because a pragma
+// here cannot reach the products inside std::complex's operator*.
+inline void tailAdd(Z& output,Z x,Z h)noexcept
+{
+ #if defined(__clang__)
+    #pragma clang fp contract(off)
+ #endif
+    const float real=x.real()*h.real()-x.imag()*h.imag(),imaginary=x.real()*h.imag()+x.imag()*h.real();
+    output={output.real()+real,output.imag()+imaginary};
+}
 inline bool supportsWide()noexcept
 {
  #if defined(_MSC_VER) && defined(_M_X64)
@@ -25,12 +45,13 @@ inline bool supportsWide()noexcept
     return (_xgetbv(0)&6)==6; // OS saves both XMM and YMM state.
  #elif defined(__GNUC__) && defined(__x86_64__)
     return __builtin_cpu_supports("avx");
+ #elif defined(__aarch64__)
+    return true; // Advanced SIMD is part of the AArch64 baseline.
  #else
     return false;
  #endif
 }
 #if defined(_M_X64) || defined(__x86_64__)
-using Z=std::complex<float>;
 SPARC_RETARGET_AVX_INLINE __m256 wideSign()noexcept
 {return _mm256_castsi256_ps(_mm256_setr_epi32(std::numeric_limits<int>::min(),0,std::numeric_limits<int>::min(),0,std::numeric_limits<int>::min(),0,std::numeric_limits<int>::min(),0));}
 SPARC_RETARGET_AVX_INLINE __m256 wideMultiply(__m256 real,__m256 imaginary,__m256 h,__m256 sign)noexcept
@@ -53,7 +74,7 @@ SPARC_RETARGET_AVX inline void stereoWide(Z* left,Z* right,const Z* x,const Z* h
         _mm256_storeu_ps(ro,_mm256_add_ps(_mm256_loadu_ps(ro),rp));
     }
     _mm256_zeroupper();
-    for(;k<count;++k){left[k]+=x[k]*hl[k];right[k]+=x[k]*hr[k];}
+    for(;k<count;++k){tailAdd(left[k],x[k],hl[k]);tailAdd(right[k],x[k],hr[k]);}
 }
 
 template<bool previous>
@@ -81,8 +102,8 @@ SPARC_RETARGET_AVX inline void fadeWide(Z* nl,Z* nr,Z* ol,Z* oright,Z* pl,Z* pr,
     _mm256_zeroupper();
     for(;k<count;++k)
     {
-        nl[k]+=x[k]*hl[k];nr[k]+=x[k]*hr[k];ol[k]+=x[k]*oldl[k];oright[k]+=x[k]*oldr[k];
-        if constexpr(previous){pl[k]+=xp[k]*hl[k];pr[k]+=xp[k]*hr[k];}
+        tailAdd(nl[k],x[k],hl[k]);tailAdd(nr[k],x[k],hr[k]);tailAdd(ol[k],x[k],oldl[k]);tailAdd(oright[k],x[k],oldr[k]);
+        if constexpr(previous){tailAdd(pl[k],xp[k],hl[k]);tailAdd(pr[k],xp[k],hr[k]);}
     }
 }
 
@@ -113,12 +134,66 @@ inline void fadeNarrow(Z* nl,Z* nr,Z* ol,Z* oright,Z* pl,Z* pr,
     }
     for(;k<count;++k)
     {
-        nl[k]+=x[k]*hl[k];nr[k]+=x[k]*hr[k];ol[k]+=x[k]*oldl[k];oright[k]+=x[k]*oldr[k];
-        if constexpr(previous){pl[k]+=xp[k]*hl[k];pr[k]+=xp[k]*hr[k];}
+        tailAdd(nl[k],x[k],hl[k]);tailAdd(nr[k],x[k],hr[k]);tailAdd(ol[k],x[k],oldl[k]);tailAdd(oright[k],x[k],oldr[k]);
+        if constexpr(previous){tailAdd(pl[k],xp[k],hl[k]);tailAdd(pr[k],xp[k],hr[k]);}
+    }
+}
+#elif defined(__aarch64__)
+// One excitation pair, split once and shared by every response it drives.
+// imaginary holds {-im,im} per bin: (-a)*b rounds exactly like -(a*b).
+struct WideInput{float32x4_t real,imaginary;};
+inline float32x4_t wideLoad(const Z* source)noexcept{return vld1q_f32(reinterpret_cast<const float*>(source));}
+inline WideInput wideSplit(const Z* source)noexcept
+{
+    const auto a=wideLoad(source);
+    const auto sign=vreinterpretq_u32_u64(vdupq_n_u64(0x80000000u));
+    return {vtrn1q_f32(a,a),vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(vtrn2q_f32(a,a)),sign))};
+}
+// Vector operators, not vmulq/vaddq: those are functions of arm_neon.h, out of
+// the pragma's reach (they fuse under -ffp-contract=fast-honor-pragmas).
+inline void wideAdd(Z* output,const WideInput& x,float32x4_t h)noexcept
+{
+ #if defined(__clang__)
+    #pragma clang fp contract(off)
+ #endif
+    const float32x4_t product=x.real*h+x.imaginary*vrev64q_f32(h);
+    vst1q_f32(reinterpret_cast<float*>(output),wideLoad(output)+product);
+}
+inline void stereoWide(Z* left,Z* right,const Z* x,const Z* hl,const Z* hr,int count)noexcept
+{
+    int k=0;
+    for(;k+1<count;k+=2)
+    {
+        const auto a=wideSplit(x+k);
+        wideAdd(left+k,a,wideLoad(hl+k));wideAdd(right+k,a,wideLoad(hr+k));
+    }
+    for(;k<count;++k){tailAdd(left[k],x[k],hl[k]);tailAdd(right[k],x[k],hr[k]);}
+}
+
+template<bool previous>
+inline void fadeWide(Z* nl,Z* nr,Z* ol,Z* oright,Z* pl,Z* pr,
+    const Z* x,const Z* xp,const Z* hl,const Z* hr,const Z* oldl,const Z* oldr,int count)noexcept
+{
+    int k=0;
+    for(;k+1<count;k+=2)
+    {
+        const auto a=wideSplit(x+k);
+        const auto l=wideLoad(hl+k),r=wideLoad(hr+k);
+        wideAdd(nl+k,a,l);wideAdd(nr+k,a,r);
+        wideAdd(ol+k,a,wideLoad(oldl+k));wideAdd(oright+k,a,wideLoad(oldr+k));
+        if constexpr(previous){const auto b=wideSplit(xp+k);wideAdd(pl+k,b,l);wideAdd(pr+k,b,r);}
+    }
+    for(;k<count;++k)
+    {
+        tailAdd(nl[k],x[k],hl[k]);tailAdd(nr[k],x[k],hr[k]);tailAdd(ol[k],x[k],oldl[k]);tailAdd(oright[k],x[k],oldr[k]);
+        if constexpr(previous){tailAdd(pl[k],xp[k],hl[k]);tailAdd(pr[k],xp[k],hr[k]);}
     }
 }
 #endif
 }
+#if defined(__GNUC__) && !defined(__clang__)
+ #pragma GCC pop_options
+#endif
 #if defined(SPARC_RETARGET_AVX)
  #undef SPARC_RETARGET_AVX
  #undef SPARC_RETARGET_AVX_INLINE

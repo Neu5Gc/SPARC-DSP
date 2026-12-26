@@ -1,4 +1,5 @@
 #include "FilterLatency.h"
+#include "FftPlanCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -73,7 +74,7 @@ PrefixAssessment assessTargetPrefix(const std::vector<float>& signal,int limit,c
     if(result.trim==0)return result;
     int order=6;while((size_t(1)<<order)<signal.size())++order;
     const size_t size=size_t(1)<<order;
-    juce::dsp::FFT fft(order);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<std::complex<float>> time(size),original(size),prefix(size);
     for(size_t n=0;n<signal.size();++n)time[n]=signal[n];
     fft.perform(time.data(),original.data(),false);checkpoint(cancel);

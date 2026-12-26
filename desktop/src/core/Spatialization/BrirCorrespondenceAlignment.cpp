@@ -1,4 +1,5 @@
 #include "BrirCorrespondenceAlignment.h"
+#include "FftPlanCache.h"
 #include "BrirPeakCorrespondence.h"
 #include <algorithm>
 #include <cmath>
@@ -59,7 +60,7 @@ std::vector<float> place(const std::vector<float>& input,double delay,size_t len
     if(std::abs(fraction)<1e-10){std::copy(input.begin(),input.end(),output.begin()+integer);return output;}
     const size_t convolutionLength=input.size()+1024;
     int order=0;size_t size=1;while(size<convolutionLength){size*=2;++order;}
-    juce::dsp::FFT fft(order);std::vector<std::complex<float>> time(size),a(size),b(size);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();std::vector<std::complex<float>> time(size),a(size),b(size);
     for(size_t n=0;n<input.size();++n)time[n]=input[n];
     fft.perform(time.data(),a.data(),false);check(cancel);
     std::fill(time.begin(),time.end(),std::complex<float>{});

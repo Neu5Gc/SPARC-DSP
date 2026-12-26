@@ -358,6 +358,7 @@ struct MeasurementStereoWorkflowTestAccess
     {
         auto& p = f.page;
         p.changeListenerCallback (&f.manager);
+        p.terminalLines.clear(); // Every new line lays out the whole log again. No check reads the older ones.
         p.measurementSourceBox.setSelectedId (passes.size() == 2 ? 1 : 2 + passes[0].directChannel, juce::dontSendNotification);
         p.beginMeasureSequence();
         for (auto& pass : passes)
@@ -401,6 +402,10 @@ struct MeasurementStereoWorkflowTestAccess
         measure (f, { captured (0, 0) });
         measure (f, { captured (1, 7) });
         checkArrival (p, false, 0, "two separate runs");
+        // The log of a long session keeps its last 400 lines.
+        while (p.terminalLines.size() < 400) p.terminalLines.add ({});
+        p.appendLog ("last");
+        check (p.terminalLines.size() == 400 && p.terminalLines[399].endsWith ("last"), "log not limited");
     }
     static void retakeXtc()
     {

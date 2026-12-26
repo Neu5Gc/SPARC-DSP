@@ -3,6 +3,7 @@
 #include "Measurements/RoomCorrectionDirectSound.h"
 #include "Measurements/RoomCorrectionLogSmoothing.h"
 #include "Routing/CorrectionEq.h"
+#include "Spatialization/FftPlanCache.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -51,7 +52,7 @@ std::vector<Complex> spectrum (const std::vector<float>& impulse, int n, const C
     if (n == 0 || impulse.size() > (size_t) n || stop (cancel)) return {};
     std::vector<std::complex<float>> a ((size_t) n), b ((size_t) n);
     for (size_t i = 0; i < impulse.size(); ++i) a[i] = { impulse[i], 0.0f };
-    juce::dsp::FFT (orderFor (n)).perform (a.data(), b.data(), false);
+    xtc::spatial::FftPlanCache::Lease (orderFor (n)).perform (a.data(), b.data(), false);
     if (stop (cancel)) return {};
     std::vector<Complex> result ((size_t) n / 2 + 1);
     for (size_t i = 0; i < result.size(); ++i) result[i] = { b[i].real(), b[i].imag() };
@@ -78,7 +79,7 @@ std::vector<float> convolve (const std::vector<float>& a, const std::vector<floa
         frequency[i] = { (float) x.real(), (float) x.imag() };
         if (i > 0 && i < (size_t) n / 2) frequency[(size_t) n - i] = std::conj (frequency[i]);
     }
-    juce::dsp::FFT (orderFor (n)).perform (frequency.data(), time.data(), true);
+    xtc::spatial::FftPlanCache::Lease (orderFor (n)).perform (frequency.data(), time.data(), true);
     if (stop (cancel)) return {};
     std::vector<float> result (length);
     for (size_t i = 0; i < length; ++i) { result[i] = time[i].real(); if (! std::isfinite (result[i])) return {}; }
@@ -93,7 +94,9 @@ std::vector<float> minimumPhase (const std::vector<double>& magnitude, int lengt
         a[i] = { (float) std::log (std::max (1.e-6, magnitude[i])), 0.0f };
         if (i > 0 && i < (size_t) n / 2) a[(size_t) n - i] = a[i];
     }
-    juce::dsp::FFT fft (orderFor (n)); fft.perform (a.data(), b.data(), true);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (orderFor (n));
+    const auto& fft = fftPlan.fft();
+    fft.perform (a.data(), b.data(), true);
     if (stop (cancel)) return {};
     std::fill (a.begin(), a.end(), std::complex<float> {});
     a[0] = { b[0].real(), 0 }; a[(size_t) n / 2] = { b[(size_t) n / 2].real(), 0 };

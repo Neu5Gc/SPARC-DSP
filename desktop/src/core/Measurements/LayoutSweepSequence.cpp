@@ -1,6 +1,7 @@
 #include "LayoutSweepSequence.h"
 #include "CommonClockSampler.h"
 #include "Brir/BrirData.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
@@ -174,7 +175,8 @@ std::vector<float> inverse (const std::vector<float>& capture, const std::vector
     int order = 0; size_t n = 1;
     while (n < capture.size() + reference.size() - 1) { n <<= 1; ++order; }
     need (order <= 21, "Deconvolution exceeds the bounded FFT workspace.");
-    juce::dsp::FFT fft (order);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> input (n), observed (n), spectrum (n);
     for (size_t i = 0; i < capture.size(); ++i) input[i] = capture[i];
     fft.perform (input.data(), observed.data(), false);
@@ -224,7 +226,8 @@ std::vector<MarkerCandidate> markerCandidates (const std::vector<float>& recordi
     int order = 0; size_t n = 1;
     while (n < (size_t) count + marker.size() - 1) { n <<= 1; ++order; }
     need (order <= 22, "Timing correlation exceeds the bounded search workspace.");
-    juce::dsp::FFT fft (order);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
     std::vector<std::complex<float>> input (n), observed (n), reference (n);
     for (int i = 0; i < count; ++i) input[(size_t) i] = recording[(size_t) (begin + i)];
     fft.perform (input.data(), observed.data(), false);

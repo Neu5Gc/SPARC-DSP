@@ -1,4 +1,5 @@
 #include "SpatialPreparationAnalysis.h"
+#include "FftPlanCache.h"
 #include "FilterLatency.h"
 #include "ResponseDefaults.h"
 #include "SourceOrirMimoPolicy.h"
@@ -61,7 +62,7 @@ public:
             require(std::isfinite(samples[index]), "Analysis response contains nonfinite samples.");
             workspace[index] = samples[index];
         }
-        transform.performFrequencyOnlyForwardTransform(workspace.data(), true);
+        transform.fft().performFrequencyOnlyForwardTransform(workspace.data(), true);
         checkpoint(cancelled);
         std::vector<float> result;
         result.reserve(grid.size());
@@ -85,7 +86,7 @@ public:
 private:
     const Cancel& cancelled;
     std::vector<double> grid;
-    juce::dsp::FFT transform{fftOrder};
+    FftPlanCache::Lease transform{fftOrder};
     std::vector<float> workspace;
 };
 

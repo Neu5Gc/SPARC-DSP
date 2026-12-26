@@ -2,6 +2,7 @@
 
 #include "Brir/BrirItdAlignment.h"
 #include "Brir/BrirSanityCheck.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -97,7 +98,7 @@ std::vector<double> buildFrequencyAxis (double sampleRate, int fftSize)
 
 std::vector<std::complex<float>> fftMeasurementChannel (
     const std::vector<float>& signal,
-    juce::dsp::FFT& fft,
+    const juce::dsp::FFT& fft,
     int fftSize)
 {
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
@@ -126,7 +127,8 @@ std::vector<xtc::ComplexMatrix2x2> buildExactStaticSystemMatrices (
     if ((1 << fftOrder) != fftSize)
         return matrices;
 
-    juce::dsp::FFT fft (fftOrder);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrder);
+    const auto& fft = fftPlan.fft();
     const auto ll = fftMeasurementChannel (
         design.designMeasurement->getChannel (xtc::ResponseChannel::leftSpeakerToLeftEar),
         fft,

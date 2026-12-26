@@ -1,4 +1,5 @@
 #include "SpatialSharedHrtf.h"
+#include "FftPlanCache.h"
 #include "Xtc/SharedDummyHead/GeometrySharedHrtf.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
 
@@ -104,7 +105,7 @@ PreparedSpatialBrir buildSpatialSharedHrtfs(std::shared_ptr<const shared_dummy_h
         }
         using Key=std::tuple<int,double,double>;
         std::map<Key,std::vector<float>> rendered;
-        juce::dsp::FFT fft(12);
+        const auto& fft=FftPlanCache::get(12);
         std::vector<std::complex<float>> bins((std::size_t)fftSize),time((std::size_t)fftSize);
         result.commonHeadCentreSample=guard;
         for(const auto& point:layout.channels)

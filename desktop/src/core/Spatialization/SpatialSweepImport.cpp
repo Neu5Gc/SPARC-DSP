@@ -1,4 +1,5 @@
 #include "SpatialSweepImport.h"
+#include "FftPlanCache.h"
 #include "DiracMeasurementSequence.h"
 #include "SpatialBrir.h"
 #include "Measurements/ImpulseTailConditioning.h"
@@ -97,7 +98,7 @@ bool readRange (juce::AudioFormatReader& reader, int channel, juce::int64 start,
 std::vector<int> detectSweepStarts(juce::AudioFormatReader& reader,int channel,const SweepImportOptions& options,
                                   const std::function<bool()>& shouldCancel)
 {
-    constexpr int nfft=4096,hop=960;juce::dsp::FFT fft(12);
+    constexpr int nfft=4096,hop=960;const auto& fft=FftPlanCache::get(12);
     std::vector<std::complex<float>> time(nfft),spectrum(nfft);std::vector<float> block;
     struct Point{double start,frequency;};std::vector<Point> points;
     const double fs=48000,logRange=std::log(options.endHz/options.startHz);
@@ -148,7 +149,7 @@ std::vector<float> deconvolve (const std::vector<float>& recorded,
     const auto order = fftOrderFor (recorded.size() + reference.size() - 1);
     if (order < 0) return {};
     const auto n = (size_t) 1 << order;
-    juce::dsp::FFT fft (order);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<std::complex<float>> time (n), capture (n), sweep (n);
     for (size_t i = 0; i < recorded.size(); ++i) time[i] = recorded[i];
     fft.perform (time.data(), capture.data(), false);

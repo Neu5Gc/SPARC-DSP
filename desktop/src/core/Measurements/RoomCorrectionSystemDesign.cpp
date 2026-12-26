@@ -1,6 +1,7 @@
 #include "Measurements/RoomCorrectionSystemDesign.h"
 #include "Measurements/RoomCorrectionPrediction.h"
 #include "Routing/CorrectionEq.h"
+#include "Spatialization/FftPlanCache.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -89,6 +90,8 @@ namespace
 {
 struct ResponsePoint { double hz, fir; };
 struct PowerRatio { double numerator, denominator; };
+double square (double a) { return a * a; }
+double powerDb (double power) { return db (std::sqrt (power)); }
 
 // Multiplication by exp(j*w) preserves magnitude. Use x = 1 - cos(w)
 // so that the real part retains precision at low frequencies.
@@ -98,17 +101,31 @@ double frequencyVariable (double w)
     return 2. * s * s;
 }
 
-double sectionPower (double b0, double b1, double b2, double x)
+// |b0 + b1/z + b2/z^2|^2 as a quadratic in x.
+struct SectionPower
 {
-    const auto re = (b0 + b1 + b2) - (b0 + b2) * x;
-    return re * re + (b0 - b2) * (b0 - b2) * x * (2. - x);
+    double sum, edge, skew, bend;
+
+    SectionPower (double b0, double b1, double b2)
+        : sum (b0 + b1 + b2), edge (b0 + b2), skew ((b0 - b2) * (b0 - b2)), bend (4. * b0 * b2) {}
+
+    double operator() (double x) const
+    {
+        const auto re = sum - edge * x;
+        return re * re + skew * x * (2. - x);
+    }
+};
+struct EqSection { SectionPower numerator, denominator; };
+using EqSections = std::vector<EqSection>;
+
+EqSection eqSection (const juce::dsp::IIR::Coefficients<float>& coefficients)
+{
+    const auto* k = coefficients.getRawCoefficients();
+    return { { k[0], k[1], k[2] }, { 1., k[3], k[4] } };
 }
 
-using EqSections = std::vector<juce::dsp::IIR::Coefficients<float>::Ptr>;
-
 double peakPowerBound (ResponsePoint left, ResponsePoint right, double radiansPerHz,
-                       double secondMoment, const EqSections& sections, std::vector<PowerRatio>& product,
-                       double firLimit, bool screen)
+                       double secondMoment, const EqSections& sections, std::vector<PowerRatio>& product)
 {
     const auto x = frequencyVariable (radiansPerHz * left.hz);
     const auto y = frequencyVariable (radiansPerHz * right.hz);
@@ -121,34 +138,24 @@ double peakPowerBound (ResponsePoint left, ResponsePoint right, double radiansPe
                       + std::abs (right.fir - left.fir) * (y > x ? std::min (1., error / (y - x)) : 1.);
     // For t >= 0, (x + t*y)/(1+t) covers this entire interval. Convexity
     // bounds FIR power by the chord through the padded magnitudes squared.
-    const auto square = [] (double a) { return a * a; };
-    double independent = square (std::min (firLimit, std::max (left.fir, right.fir) + margin));
     product[0] = { square (left.fir + margin), 1. };
     product[1] = { square (right.fir + margin), 1. };
     size_t degree = 1;
     for (const auto& section : sections)
     {
-        const auto* k = section->getRawCoefficients();
-        const auto polynomial = [=] (double b0, double b1, double b2)
+        const auto polynomial = [=] (const SectionPower& power)
         {
             // Clear (1+t)^2 from the quadratic in x.
-            const auto a = sectionPower (b0, b1, b2, x);
-            const auto c = sectionPower (b0, b1, b2, y);
-            return std::array { a, a + c - 4. * b0 * b2 * square (x - y), c };
+            const auto a = power (x);
+            const auto c = power (y);
+            return std::array { a, a + c - power.bend * square (x - y), c };
         };
-        const auto n = polynomial (k[0], k[1], k[2]);
-        const auto d = polynomial (1., k[3], k[4]);
+        const auto n = polynomial (section.numerator);
+        const auto d = polynomial (section.denominator);
         if (d[1] <= 0.) return std::numeric_limits<double>::infinity(); // Subdivide near a pole.
-        // The product of individual maxima is a cheap upper bound. For
-        // competing intervals, multiply the polynomials before taking a max
-        // so that opposing slopes and exact cancellation are preserved.
-        if (screen)
-        {
-            if (d[0] <= 0. || d[2] <= 0.) return std::numeric_limits<double>::infinity();
-            independent *= std::max ({ n[0] / d[0], n[1] / d[1], n[2] / d[2] });
-            continue;
-        }
-        // Normalise each factor to avoid underflow in cascaded low-frequency sections.
+        // Multiply the polynomials before taking a maximum so that opposing
+        // slopes and exact cancellation are preserved. Normalise each factor
+        // to avoid underflow in cascaded low-frequency sections.
         const auto scale = 1. / std::max (d[0], d[2]);
         product[degree + 1] = product[degree + 2] = {};
         for (size_t i = degree + 1; i-- > 0;)
@@ -163,8 +170,6 @@ double peakPowerBound (ResponsePoint left, ResponsePoint right, double radiansPe
         }
         degree += 2;
     }
-    if (screen)
-        return independent > 0. && std::isfinite (independent) ? independent : std::numeric_limits<double>::infinity();
     // The quotient is a weighted average of coefficient ratios, with
     // nonnegative weights d_i * t^i. This also covers multiple local peaks.
     double bound = 0.;
@@ -178,76 +183,266 @@ double peakPowerBound (ResponsePoint left, ResponsePoint right, double radiansPe
 
 struct FirSpectrum
 {
-    std::span<const float> taps, bins;
+    std::span<const float> taps;
     double radiansPerHz, binHz;
+    std::vector<double> power; // Squared magnitude at bins 0..size/2, from a float FFT.
+    double sum = 0., secondMoment = 0., fftError = 0.;
 
+    FirSpectrum (std::span<const float> support, double sampleRate)
+        : taps (support), radiansPerHz (twoPi / sampleRate)
+    {
+        // Use an oversampled FFT to seed the search.
+        int order = 1;
+        while ((size_t (1) << order) < 16 * taps.size()) ++order;
+        binHz = sampleRate / (double) (size_t (1) << order);
+        double moment = 0.;
+        for (size_t i = 0; i < taps.size(); ++i)
+        {
+            const auto a = std::abs ((double) taps[i]);
+            sum += a;
+            moment += a * (double) i;
+        }
+        const auto centre = moment / sum;
+        for (size_t i = 0; i < taps.size(); ++i)
+            secondMoment += std::abs ((double) taps[i]) * square ((double) i - centre);
+        // Allow for single-precision FFT roundoff in the screening pass.
+        fftError = taps.size() == 1 ? 0. : order * (double) std::numeric_limits<float>::epsilon() * sum;
+        transform (order);
+    }
+
+    // Horner's rule on interleaved subsequences, so that no tap waits for the
+    // previous one: H = sum_l z^l P_l(z^lanes).
     double magnitude (double hz) const
     {
-        const auto z = std::polar (1., -radiansPerHz * hz);
+        constexpr size_t lanes = 16;
+        const auto w = -radiansPerHz * hz;
+        const auto z = std::polar (1., w);
         std::complex<double> h {};
-        for (auto it = taps.rbegin(); it != taps.rend(); ++it)
-            h = h * z + (double) *it;
+        const auto whole = taps.size() / lanes * lanes;
+        if (whole < 2 * lanes)
+        {
+            for (auto it = taps.rbegin(); it != taps.rend(); ++it)
+                h = h * z + (double) *it;
+            return std::abs (h);
+        }
+        double re[lanes] {}, im[lanes] {};
+        for (auto i = whole; i < taps.size(); ++i) re[i - whole] = taps[i];
+        const double c = std::cos (w * lanes), s = std::sin (w * lanes);
+        for (auto begin = whole; begin > 0;)
+        {
+            begin -= lanes;
+            const auto* block = taps.data() + begin;
+            for (size_t i = 0; i < lanes; ++i)
+            {
+                const auto real = re[i] * c - im[i] * s + (double) block[i];
+                im[i] = re[i] * s + im[i] * c;
+                re[i] = real;
+            }
+        }
+        for (size_t i = lanes; i-- > 0;)
+            h = h * z + std::complex<double> (re[i], im[i]);
         return std::abs (h);
     }
 
-    double binMagnitude (size_t i) const
+private:
+    // At least 15/16 of the padded input is zero. Bins r, r+parts, r+2*parts...
+    // are a short transform of taps[n]*exp(-2*pi*j*r*n/size), folded to its
+    // length. Those plans are small enough to be reused, while building one
+    // for the padded length costs far more than the entire search.
+    void transform (int order)
     {
-        return std::hypot ((double) bins[2 * i], (double) bins[2 * i + 1]);
+        const auto shortOrder = std::min (order, std::clamp (order - 4, 3, xtc::spatial::FftPlanCache::maximumRetainedOrder));
+        const auto size = size_t (1) << order, count = size_t (1) << shortOrder, parts = size / count;
+        power.resize (size / 2 + 1);
+        std::vector<double> c (taps.size()), s (taps.size()), re (taps.begin(), taps.end()), im (taps.size());
+        for (size_t n = 0; n < taps.size(); ++n)
+        {
+            const auto w = std::polar (1., -twoPi * (double) n / (double) size);
+            c[n] = w.real();
+            s[n] = w.imag();
+        }
+        std::vector<juce::dsp::Complex<float>> input (count), output (count);
+        const xtc::spatial::FftPlanCache::Lease plan (shortOrder);
+        for (size_t r = 0; r <= parts / 2; ++r)
+        {
+            std::fill (input.begin(), input.end(), juce::dsp::Complex<float> {});
+            for (size_t begin = 0; begin < taps.size(); begin += count)
+                for (size_t n = begin; n < std::min (begin + count, taps.size()); ++n)
+                    input[n - begin] += juce::dsp::Complex<float> ((float) re[n], (float) im[n]);
+            plan.perform (input.data(), output.data(), false);
+            for (size_t q = 0; q < count; ++q)
+            {
+                const auto k = parts * q + r;
+                power[std::min (k, size - k)] = square ((double) output[q].real()) + square ((double) output[q].imag());
+            }
+            for (size_t n = 0; n < taps.size(); ++n)
+            {
+                const auto real = re[n] * c[n] - im[n] * s[n];
+                im[n] = re[n] * s[n] + im[n] * c[n];
+                re[n] = real;
+            }
+        }
     }
 };
 
-double cascadePeakDb (const FirSpectrum& fir, const EqSections& coefficients, int order, double high, double peakDb)
+// Points in ascending order: both ends of the passband and the FFT bins between.
+struct ResponseGrid
+{
+    std::vector<double> hz, x, fir;
+
+    ResponseGrid (const FirSpectrum& spectrum, double low, double high)
+    {
+        size_t first = 1, end = 1;
+        while ((double) first * spectrum.binHz <= low) ++first;
+        for (end = first; end < spectrum.power.size() && (double) end * spectrum.binHz < high;) ++end;
+        const auto count = end - first + 2;
+        hz.resize (count);
+        x.resize (count);
+        fir.resize (count);
+        for (size_t i = 1; i + 1 < count; ++i)
+        {
+            hz[i] = (double) (first + i - 1) * spectrum.binHz;
+            fir[i] = std::sqrt (spectrum.power[first + i - 1]);
+        }
+        // sin(a+b) for runs of equally spaced bins. No term is negative up to
+        // Nyquist, so small angles keep their relative precision.
+        constexpr size_t run = 64;
+        const auto step = .5 * spectrum.radiansPerHz * spectrum.binHz;
+        std::array<double, run> c, s;
+        for (size_t i = 0; i < run; ++i)
+        {
+            c[i] = std::cos (step * (double) i);
+            s[i] = std::sin (step * (double) i);
+        }
+        for (size_t begin = 1; begin + 1 < count; begin += run)
+        {
+            const auto angle = step * (double) (first + begin - 1);
+            const auto a = std::sin (angle), b = std::cos (angle);
+            const auto length = std::min (run, count - 1 - begin);
+            for (size_t i = 0; i < length; ++i)
+            {
+                const auto half = a * c[i] + b * s[i];
+                x[begin + i] = 2. * half * half;
+            }
+        }
+        for (auto [i, f] : { std::pair { size_t (0), low }, std::pair { count - 1, high } })
+        {
+            hz[i] = f;
+            x[i] = frequencyVariable (spectrum.radiansPerHz * f);
+            fir[i] = spectrum.magnitude (f);
+        }
+    }
+};
+
+// Evaluates every grid point and bounds every interval between neighbours.
+// Short blocks and one section per loop let the compiler vectorise all of it.
+struct CascadeScan
+{
+    std::vector<double> bound; // Power bound for points [i, i+1], infinite if unknown.
+    double maximum = 0.;       // Largest power at a point.
+    bool finite = true;
+
+    CascadeScan (const FirSpectrum& spectrum, const EqSections& sections, const ResponseGrid& grid)
+        : bound (grid.hz.size() - 1)
+    {
+        constexpr size_t block = 256;
+        constexpr auto infinity = std::numeric_limits<double>::infinity();
+        std::array<double, block + 1> level, ratio, value, upper;
+        for (size_t begin = 0; begin < bound.size(); begin += block)
+        {
+            const auto count = std::min (block, bound.size() - begin);
+            const auto* hz = grid.hz.data() + begin;
+            const auto* x = grid.x.data() + begin;
+            const auto* fir = grid.fir.data() + begin;
+            for (size_t i = 0; i <= count; ++i)
+            {
+                value[i] = fir[i] * fir[i];
+                level[i] = fir[i] + spectrum.fftError;
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                // As in peakPowerBound, but the product of the individual
+                // maxima is a cheaper upper bound than that of polynomials.
+                const auto width = spectrum.radiansPerHz * (hz[i + 1] - hz[i]);
+                const auto error = width * width / 8.;
+                const auto rise = x[i + 1] - x[i];
+                const auto margin = spectrum.secondMoment * error
+                                  + std::abs (level[i + 1] - level[i]) * (rise > error ? error / rise : 1.);
+                const auto top = (level[i] > level[i + 1] ? level[i] : level[i + 1]) + margin;
+                upper[i] = square (top < spectrum.sum ? top : spectrum.sum);
+            }
+            for (const auto& section : sections)
+            {
+                const auto n = section.numerator, d = section.denominator;
+                for (size_t i = 0; i <= count; ++i)
+                {
+                    const auto divisor = d (x[i]);
+                    ratio[i] = divisor > 0. ? n (x[i]) / divisor : infinity;
+                    value[i] *= ratio[i];
+                }
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const auto gap = square (x[i] - x[i + 1]);
+                    const auto divisor = d (x[i]) + d (x[i + 1]) - d.bend * gap;
+                    const auto middle = divisor > 0. ? (n (x[i]) + n (x[i + 1]) - n.bend * gap) / divisor : infinity;
+                    const auto ends = ratio[i] > ratio[i + 1] ? ratio[i] : ratio[i + 1];
+                    upper[i] *= ends > middle ? ends : middle;
+                }
+            }
+            for (size_t i = 0; i < count; ++i)
+                bound[begin + i] = upper[i] > 0. && upper[i] < infinity ? upper[i] : infinity;
+            for (size_t i = 0; i <= count; ++i)
+            {
+                finite &= value[i] < infinity;
+                maximum = value[i] > maximum ? value[i] : maximum;
+            }
+        }
+    }
+};
+
+double cascadePeakDb (const FirSpectrum& fir, const EqSections& sections, double high, double peakDb)
 {
     constexpr double directToleranceDb = 5.e-7;
     // A single nonzero tap has constant magnitude and needs no FFT allowance.
     const auto fftToleranceDb = fir.taps.size() == 1 ? directToleranceDb : 1.e-4;
-    const auto size = size_t (1) << order;
-    const auto taps = fir.taps;
-    double sum = 0., moment = 0., secondMoment = 0.;
-    for (size_t i = 0; i < taps.size(); ++i)
+    if (! std::isfinite (fir.sum)) return std::numeric_limits<double>::quiet_NaN();
+    const ResponseGrid grid (fir, 20., high);
+    const CascadeScan scan (fir, sections, grid);
+    if (! scan.finite) return std::numeric_limits<double>::quiet_NaN();
+
+    // Compare powers. Only a new maximum needs a logarithm.
+    double peak = 0., accepted = 0., screened = 0.;
+    const auto raise = [&] (double level)
     {
-        const auto a = std::abs ((double) taps[i]);
-        sum += a;
-        moment += a * (double) i;
-    }
-    if (! std::isfinite (sum)) return std::numeric_limits<double>::quiet_NaN();
-    const auto centre = moment / sum;
-    for (size_t i = 0; i < taps.size(); ++i)
-    {
-        const auto offset = (double) i - centre;
-        secondMoment += std::abs ((double) taps[i]) * offset * offset;
-    }
+        peakDb = level;
+        peak = std::pow (10., peakDb / 10.);
+        accepted = peak * std::pow (10., directToleranceDb / 10.);
+        screened = peak * std::pow (10., fftToleranceDb / 10.);
+    };
+    raise (std::max (peakDb, powerDb (scan.maximum)));
     const auto inspect = [&] (ResponsePoint point)
     {
         const auto x = frequencyVariable (point.hz * fir.radiansPerHz);
-        auto magnitude = point.fir;
-        for (const auto& c : coefficients)
-        {
-            const auto* k = c->getRawCoefficients();
-            magnitude *= std::sqrt (sectionPower (k[0], k[1], k[2], x) / sectionPower (1., k[3], k[4], x));
-        }
-        if (! std::isfinite (magnitude)) peakDb = std::numeric_limits<double>::quiet_NaN();
-        peakDb = std::max (peakDb, db (magnitude));
+        auto power = square (point.fir);
+        for (const auto& section : sections) power *= section.numerator (x) / section.denominator (x);
+        if (! std::isfinite (power)) peakDb = std::numeric_limits<double>::quiet_NaN();
+        else if (power > peak) raise (std::max (peakDb, powerDb (power)));
     };
-    for (size_t i = 1; i <= size / 2 && (double) i * fir.binHz < high; ++i)
-        if ((double) i * fir.binHz > 20.) inspect ({ (double) i * fir.binHz, fir.binMagnitude (i) });
 
     // A fixed neighbourhood around each pole misses peaks displaced by
     // other sections. Discard an interval only by bounding the full product.
-    std::vector<PowerRatio> product (2 * coefficients.size() + 2);
-    const auto boundDb = [&] (ResponsePoint left, ResponsePoint right, bool screen = false)
+    std::vector<PowerRatio> product (2 * sections.size() + 2);
+    const auto fullBound = [&] (ResponsePoint left, ResponsePoint right)
     {
-        const auto power = peakPowerBound (left, right, fir.radiansPerHz, secondMoment,
-                                           coefficients, product, sum, screen);
-        return db (std::sqrt (power));
+        return peakPowerBound (left, right, fir.radiansPerHz, fir.secondMoment, sections, product);
     };
-    double ceiling = peakDb;
+    double ceiling = peak;
     const auto search = [&] (auto&& self, ResponsePoint left, ResponsePoint right) -> void
     {
         if (! std::isfinite (peakDb)) return;
-        const auto upper = boundDb (left, right);
+        const auto upper = fullBound (left, right);
         const auto hz = .5 * (left.hz + right.hz);
-        if (upper <= peakDb + directToleranceDb || hz <= left.hz || hz >= right.hz)
+        if (upper <= accepted || hz <= left.hz || hz >= right.hz)
         {
             ceiling = std::max (ceiling, upper);
             return;
@@ -257,36 +452,105 @@ double cascadePeakDb (const FirSpectrum& fir, const EqSections& coefficients, in
         self (self, left, mid);
         self (self, mid, right);
     };
-    ResponsePoint left { 20., fir.magnitude (20.) };
-    const ResponsePoint end { high, fir.magnitude (high) };
-    inspect (left);
-    inspect (end);
-    // Allow for single-precision FFT roundoff in the screening pass.
-    // Recompute competitive endpoints from the taps in double precision.
-    const auto fftError = taps.size() == 1 ? 0. : order * (double) std::numeric_limits<float>::epsilon() * sum;
-    for (size_t i = 1; i <= size / 2 && left.hz < high; ++i)
+    const auto approximate = [&] (size_t i)
     {
-        const auto hz = (double) i * fir.binHz;
-        if (hz <= left.hz) continue;
-        auto right = hz < high ? ResponsePoint { hz, fir.binMagnitude (i) + fftError } : end;
-        auto upper = boundDb (left, right, true);
-        if (upper > peakDb + fftToleranceDb) upper = std::min (upper, boundDb (left, right));
-        if (upper > peakDb + fftToleranceDb)
-        {
-            left.fir = fir.magnitude (left.hz);
-            right.fir = fir.magnitude (right.hz);
-            inspect (left);
-            inspect (right);
-            search (search, left, right);
-        }
+        const bool end = i == 0 || i + 1 == grid.hz.size();
+        return ResponsePoint { grid.hz[i], grid.fir[i] + (end ? 0. : fir.fftError) };
+    };
+    struct Candidate { double bound; size_t index; };
+    std::vector<Candidate> candidates;
+    for (size_t i = 0; i < scan.bound.size(); ++i)
+    {
+        auto upper = scan.bound[i];
+        if (upper > accepted) upper = std::min (upper, fullBound (approximate (i), approximate (i + 1)));
+        if (upper > accepted) candidates.push_back ({ upper, i });
         else ceiling = std::max (ceiling, upper);
-        left = right;
+    }
+    // Highest bound first: the peak is found early and rules out the rest.
+    std::sort (candidates.begin(), candidates.end(), [] (const Candidate& a, const Candidate& b)
+        { return a.bound != b.bound ? a.bound > b.bound : a.index < b.index; });
+    for (size_t n = 0; n < candidates.size(); ++n)
+    {
+        const auto [upper, i] = candidates[n];
+        // A nearly flat response has thousands of equivalent intervals.
+        // Do not resolve all of them below the FFT allowance.
+        if (upper <= (n < 64 ? accepted : screened))
+        {
+            ceiling = std::max (ceiling, upper);
+            break;
+        }
+        // Recompute competitive endpoints from the taps in double precision.
+        const ResponsePoint left { grid.hz[i], fir.magnitude (grid.hz[i]) };
+        const ResponsePoint right { grid.hz[i + 1], fir.magnitude (grid.hz[i + 1]) };
+        inspect (left);
+        inspect (right);
+        search (search, left, right);
+        if (! std::isfinite (peakDb)) break;
     }
     // Keep the upper end of the search tolerance to cover rounding when
     // the playback response is evaluated with complex arithmetic.
     if (! std::isfinite (peakDb) || ! std::isfinite (ceiling)) return std::numeric_limits<double>::quiet_NaN();
-    const auto result = std::max (peakDb, ceiling);
+    const auto result = std::max (peakDb, powerDb (ceiling));
     return result > 0. ? result + directToleranceDb : result;
+}
+
+double firPeakDb (const FirSpectrum& fir, double high, double peakDb)
+{
+    const auto& power = fir.power;
+    const auto binHz = fir.binHz;
+    if (! std::isfinite (fir.sum)) return std::numeric_limits<double>::quiet_NaN();
+    size_t first = 1, end = 1;
+    while ((double) first * binHz < 20.) ++first;
+    for (end = first; end < power.size() && (double) end * binHz <= high;) ++end;
+    double maximum = 0.;
+    for (auto i = first; i < end; ++i) maximum = std::max (maximum, power[i]);
+    peakDb = std::max (peakDb, powerDb (maximum));
+    // Long echo trains can have thousands of equal peaks. Once the FFT
+    // reaches the triangle-inequality bound there is no higher FIR peak.
+    if (peakDb >= db (fir.sum) - 1.e-6) return std::max (peakDb, db (fir.sum));
+
+    struct Peak { double hz = 0., magnitude = 0.; };
+    const auto consider = [&] (Peak& best, double hz)
+    {
+        if (hz < 20. || hz > high) return;
+        const auto value = fir.magnitude (hz);
+        if (value > best.magnitude) best = { hz, value };
+    };
+    Peak best;
+    consider (best, 20.);
+    consider (best, high);
+    std::vector<size_t> candidates;
+    const auto threshold = std::pow (10., (peakDb - 3.) / 10.);
+    for (auto i = first; i < end && i + 1 < power.size(); ++i)
+        if (power[i] >= threshold && power[i] >= power[i - 1] && power[i] >= power[i + 1])
+            candidates.push_back (i);
+    // Highest first. Between bins the magnitude exceeds the larger neighbour
+    // by at most the interpolation error, which soon rules out all others.
+    std::sort (candidates.begin(), candidates.end(), [&] (size_t a, size_t b)
+        { return power[a] != power[b] ? power[a] > power[b] : a < b; });
+    const auto margin = fir.fftError + fir.secondMoment * square (fir.radiansPerHz * binHz) / 8.;
+    for (const auto i : candidates)
+    {
+        if (std::sqrt (power[i]) + margin < best.magnitude) break;
+        const auto left = powerDb (power[i - 1]);
+        const auto right = powerDb (power[i + 1]);
+        const auto curvature = 2. * powerDb (power[i]) - left - right;
+        if (curvature <= 0.) continue;
+        // The parabola only locates a candidate. Evaluate the actual DFT.
+        const auto offset = std::clamp (.5 * (right - left) / curvature, -.5, .5);
+        consider (best, ((double) i + offset) * binHz);
+    }
+    peakDb = std::max (peakDb, db (best.magnitude));
+    if (db (best.magnitude) < peakDb - 3.) return peakDb;
+    auto step = binHz;
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto centre = best.hz;
+        step *= .5;
+        consider (best, centre - step);
+        consider (best, centre + step);
+    }
+    return std::max (peakDb, db (best.magnitude));
 }
 }
 
@@ -295,15 +559,15 @@ double roomCorrectionPeakDb (const CorrectionDesignResult& design, const Channel
     if (! design.valid || ! std::isfinite (design.sampleRate) || design.sampleRate <= 0.0
         || design.frequenciesHz.empty() || design.frequenciesHz.size() != design.filterComplex.size())
         return std::numeric_limits<double>::quiet_NaN();
-    EqSections coefficients;
+    EqSections sections;
     for (const auto& band : output.peqBands)
     {
         if (! band.enabled) continue;
         if (! std::isfinite (band.frequencyHz) || ! std::isfinite (band.q) || ! std::isfinite (band.gainDb))
             return std::numeric_limits<double>::quiet_NaN();
-        coefficients.push_back (correctionEqCoefficients (design.sampleRate, band));
+        sections.push_back (eqSection (*correctionEqCoefficients (design.sampleRate, band)));
     }
-    double peakDb = -240.0;
+    double maximum = 0.0;
     bool covered = false;
     for (size_t i = 0; i < design.frequenciesHz.size(); ++i)
     {
@@ -312,89 +576,24 @@ double roomCorrectionPeakDb (const CorrectionDesignResult& design, const Channel
             || ! std::isfinite (design.filterComplex[i].imag())) return std::numeric_limits<double>::quiet_NaN();
         if (f < 20.0 || f > std::min (20000.0, design.sampleRate * 0.5)) continue;
         covered = true;
-        auto magnitude = std::abs (design.filterComplex[i]);
-        for (const auto& coefficient : coefficients)
-            magnitude *= coefficient->getMagnitudeForFrequency (f, design.sampleRate);
-        if (! std::isfinite (magnitude)) return std::numeric_limits<double>::quiet_NaN();
-        peakDb = std::max (peakDb, db (magnitude));
+        const auto x = frequencyVariable (twoPi * f / design.sampleRate);
+        auto power = std::norm (design.filterComplex[i]);
+        for (const auto& section : sections) power *= section.numerator (x) / section.denominator (x);
+        if (! std::isfinite (power)) return std::numeric_limits<double>::quiet_NaN();
+        maximum = std::max (maximum, power);
     }
     if (! covered) return std::numeric_limits<double>::quiet_NaN();
+    const auto peakDb = powerDb (maximum);
     if (design.impulseResponse.empty()) return peakDb;
     const auto high = std::min (20000.0, design.sampleRate * .5);
-    const auto length = design.impulseResponse.size();
-    if (length > 65536) return std::numeric_limits<double>::quiet_NaN();
+    if (design.impulseResponse.size() > 65536) return std::numeric_limits<double>::quiet_NaN();
     // Leading and trailing zeros do not affect the magnitude.
     const auto nonzero = [] (float x) { return x != 0.f; };
     const auto first = std::find_if (design.impulseResponse.begin(), design.impulseResponse.end(), nonzero);
     if (first == design.impulseResponse.end()) return peakDb;
     const auto last = std::find_if (design.impulseResponse.rbegin(), design.impulseResponse.rend(), nonzero).base();
-    // Use an oversampled FFT to seed the search, clipping the first and last
-    // intervals to the same passband as the design samples.
-    int order = 1;
-    while ((size_t (1) << order) < 16 * length) ++order;
-    const auto size = size_t (1) << order;
-    std::vector<float> spectrum (2 * size);
-    std::copy (first, last, spectrum.begin());
-    juce::dsp::FFT (order).performRealOnlyForwardTransform (spectrum.data(), true);
-    const auto binHz = design.sampleRate / (double) size;
-    const FirSpectrum fir { { first, last }, spectrum, twoPi / design.sampleRate, binHz };
-    if (! coefficients.empty()) return cascadePeakDb (fir, coefficients, order, high, peakDb);
-
-    std::vector<double> levels;
-    levels.reserve (size / 2 + 1);
-    for (size_t i = 0; i <= size / 2 && (double) i * binHz <= high + binHz; ++i)
-    {
-        const auto hz = (double) i * binHz;
-        const auto magnitude = hz < 20. - binHz || i == 0 ? 0. : fir.binMagnitude (i);
-        if (! std::isfinite (magnitude)) return std::numeric_limits<double>::quiet_NaN();
-        const auto value = db (magnitude);
-        levels.push_back (value);
-        if (hz >= 20. && hz <= high) peakDb = std::max (peakDb, value);
-    }
-    // Long echo trains can have thousands of equal peaks. Once the FFT
-    // reaches the triangle-inequality bound there is no higher FIR peak.
-    double sum = 0.;
-    for (auto it = first; it != last; ++it) sum += std::abs ((double) *it);
-    if (peakDb >= db (sum) - 1.e-6) return std::max (peakDb, db (sum));
-
-    struct Peak { double hz = 0., level = -std::numeric_limits<double>::infinity(); };
-    const auto consider = [&] (Peak& best, double hz)
-    {
-        if (hz < 20. || hz > high) return;
-        const auto value = db (fir.magnitude (hz));
-        if (! std::isfinite (value)) peakDb = std::numeric_limits<double>::quiet_NaN();
-        if (value > best.level) best = { hz, value };
-        peakDb = std::max (peakDb, value);
-    };
-    const auto refine = [&] (Peak best, double step)
-    {
-        if (best.level < peakDb - 3.) return;
-        for (int i = 0; i < 16; ++i)
-        {
-            const auto centre = best.hz;
-            step *= .5;
-            consider (best, centre - step);
-            consider (best, centre + step);
-        }
-    };
-    Peak grid;
-    consider (grid, 20.);
-    consider (grid, high);
-    const auto threshold = peakDb - 3.;
-    for (size_t i = 1; i + 1 < levels.size(); ++i)
-    {
-        if ((double) i * binHz < 20. || levels[i] < threshold) continue;
-        const auto left = levels[i - 1];
-        const auto right = levels[i + 1];
-        if (levels[i] < left || levels[i] < right) continue;
-        const auto curvature = 2 * levels[i] - left - right;
-        if (curvature <= 0.) continue;
-        // The parabola only locates a candidate. Evaluate the actual DFT.
-        const auto offset = std::clamp (.5 * (right - left) / curvature, -.5, .5);
-        consider (grid, ((double) i + offset) * binHz);
-    }
-    refine (grid, binHz);
-    return peakDb;
+    const FirSpectrum fir ({ first, last }, design.sampleRate);
+    return sections.empty() ? firPeakDb (fir, high, peakDb) : cascadePeakDb (fir, sections, high, peakDb);
 }
 
 double roomCorrectionHeadroomGainDb (const CorrectionDesignResult& design,

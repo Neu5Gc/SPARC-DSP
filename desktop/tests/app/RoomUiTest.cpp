@@ -12,11 +12,13 @@
 #include "Ui/RoomCorrection/DeviceResponsePage.h"
 #include "Routing/CorrectionEq.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <functional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
 #elif JUCE_WINDOWS
@@ -28,6 +30,13 @@
  #endif
  #include <windows.h>
 #endif
+
+// Defined in AppTestMain.cpp.
+namespace sparc::test
+{
+void passTime (double milliseconds);
+bool passTimeUntil (const std::function<bool()>& done, double limitMs, const std::function<void()>& between);
+}
 
 namespace xtc
 {
@@ -167,8 +176,7 @@ struct FilterDesignComponentTestAccess
         c.applyPreviews();
         check (c.feedback.pending() && ! c.applyButton.isEnabled(), "Apply can be repeated while it is pending");
         RoomUiEngineTestAccess::route (c.audioEngine).outputChannels.front().dsp.gainDb = -1;
-        const auto end = juce::Time::getMillisecondCounterHiRes() + 60000;
-        while (c.feedback.pending() && juce::Time::getMillisecondCounterHiRes() < end) pump();
+        passTimeUntil ([&] { return ! c.feedback.pending(); }, 60000, {});
         check (! c.feedback.pending() && c.statusLabel.getText().contains (juce::String::fromUTF8 ("적용 실패")),
                "Rejection never shown: " + c.statusLabel.getText().toStdString());
         c.refreshMetadataFromWorkspace();
@@ -182,11 +190,14 @@ struct FilterDesignComponentTestAccess
     {
         check (c.applyButton.isEnabled(), "Selected SUB ear rejected: " + c.statusLabel.getText().toStdString());
     }
-    static void design (FilterDesignComponent& c, bool recommend)
+    static void design (FilterDesignComponent& c, bool recommend) { designAll ({ &c }, recommend); }
+    // Pages of different desks share nothing, so their workers can compute side by side.
+    static void designAll (const std::vector<FilterDesignComponent*>& pages, bool recommend)
     {
-        c.launchSystemDesign (recommend);
-        for (int i = 0; i < 60000 && c.activePreviewGeneration != 0; ++i) pump();
-        check (c.activePreviewGeneration == 0, "Design did not finish");
+        for (auto* c : pages) c->launchSystemDesign (recommend);
+        const auto idle = [&] { return std::none_of (pages.begin(), pages.end(), [] (auto* c) { return c->activePreviewGeneration != 0; }); };
+        for (int i = 0; i < 60000 && ! idle(); ++i) pump();
+        check (idle(), "Design did not finish");
     }
     static void launch (FilterDesignComponent& c, bool recommend) { c.launchSystemDesign (recommend); }
     static bool designing (FilterDesignComponent& c) { return c.activePreviewGeneration != 0; }
@@ -732,7 +743,6 @@ void trimmedSet()
     // The user matched a hotter output with its gain. The same sound must reach the same target.
     Correction reference (3);
     for (int i : {0,1,2}) reference.d.add (reference.room (i, 0));
-    Individual::design (reference.page, true);
     const double x = 15;
     Correction c (3);
     c.dsp (1).gainDb = -x / 2;
@@ -740,7 +750,7 @@ void trimmedSet()
     c.d.add (c.room (0, 0));
     c.d.add (c.room (1, x / 2));
     c.d.add (c.room (2, x));
-    Individual::design (c.page, true);
+    Individual::designAll ({ &reference.page, &c.page }, true);
     checkNear (c.targetDb(), reference.targetDb(), .02, "Suggested level with matched trims");
     for (int i : {0,1,2})
     {
@@ -798,10 +808,8 @@ void muted()
     Correction pair, c;
     c.dsp (1).gainDb = -120;
     for (auto* x : { &pair, &c })
-    {
         for (int i : {0,1}) x->d.add (x->room (i, 0));
-        Individual::design (x->page, true);
-    }
+    Individual::designAll ({ &pair.page, &c.page }, true);
     checkNear (c.meanDb (0), pair.meanDb (0), .05, "Level beside a muted output");
     checkNear (c.preview (1).appliedGainDb, -120, 0, "Muted output");
     check (c.shortMessage(), "Muted output not reported");
@@ -832,20 +840,24 @@ void repeated()
 {
     // Design and apply again and again, with an output EQ that uses the whole boost limit.
     for (bool recommend : { false, true })
-        for (double gain : { 0., -2., 4. })
+    {
+        struct Run { double gain; double firstGain = 0, firstLevel = 0; Correction c {}; };
+        std::array<Run, 3> runs { Run { 0. }, Run { -2. }, Run { 4. } };
+        for (auto& [gain, firstGain, firstLevel, c] : runs)
         {
-            Correction c;
             c.dsp (1).gainDb = gain;
             c.dsp (1).peqBands.front() = { true, PeqBandType::bell, 90, 6, 1.5 };
             auto narrow = c.room (1, 0);
             c.d.add (c.room (0, 0));
             c.d.add (narrow);
             if (! recommend) c.target (-9);
-            const auto name = std::string (recommend ? " suggested" : " previewed") + " with gain " + std::to_string (gain);
-            double firstGain = 0, firstLevel = 0;
-            for (int round = 0; round < 3; ++round)
+        }
+        for (int round = 0; round < 3; ++round)
+        {
+            Individual::designAll ({ &runs[0].c.page, &runs[1].c.page, &runs[2].c.page }, recommend);
+            for (auto& [gain, firstGain, firstLevel, c] : runs)
             {
-                Individual::design (c.page, recommend);
+                const auto name = std::string (recommend ? " suggested" : " previewed") + " with gain " + std::to_string (gain);
                 const auto applied = c.preview (1).appliedGainDb;
                 check (c.peakDb (1) + applied < 3.05, "Boost limit" + name + ": " + std::to_string (c.peakDb (1) + applied));
                 check (applied <= std::min (0., gain) + 1.e-9, "Gain raised" + name);
@@ -855,6 +867,7 @@ void repeated()
                 c.install();
             }
         }
+    }
 }
 void linkedTarget()
 {
@@ -1031,16 +1044,18 @@ struct Studio
         d.routing->adoptSystemPresetRouting();
         UI::observe (*d.session);
     }
-    void run()
+    void play()
     {
         if (auto* device = dynamic_cast<SilentDevice*> (d.audio->getDeviceManager().getCurrentAudioDevice())) device->block();
-        pump();
+    }
+    void run()
+    {
+        play();
+        passTime (3);
     }
     template <typename Done> void until (Done done, const std::string& what, double seconds = 20)
     {
-        const auto end = juce::Time::getMillisecondCounterHiRes() + seconds * 1000;
-        while (! done() && juce::Time::getMillisecondCounterHiRes() < end) run();
-        check (done(), what);
+        check (passTimeUntil (done, seconds * 1000, [this] { play(); }), what);
     }
     // The engine gives up a device whose callback stops for 2.5 seconds, so it has to play while a design runs.
     void design (FilterDesignComponent& page, bool recommend)

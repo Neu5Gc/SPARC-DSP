@@ -1,4 +1,5 @@
 #include "RigidSphereHrtf.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -148,7 +149,7 @@ TrackingBankBuildResult buildRigidSphereTrackingBank (const TrackingSettings& ge
     const auto maxCoordinate = std::max(1.0, std::max(std::abs(*std::min_element(coordinates.begin(),coordinates.end())),std::abs(*std::max_element(coordinates.begin(),coordinates.end()))));
     result.commonDelaySamples = 256.0 + std::ceil ((radius + maximumDisplacement * maxCoordinate) * sampleRate / speedOfSound);
 
-    juce::dsp::FFT fft (fftOrder);
+    const auto& fft = xtc::spatial::FftPlanCache::get (fftOrder);
     std::vector<std::complex<float>> spectrum ((size_t) fftSize);
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     auto worstEdgeEnergyRatio = 0.0;

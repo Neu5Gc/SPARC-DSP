@@ -1,4 +1,5 @@
 #include "ContinuousHrtfField.h"
+#include "FftPlanCache.h"
 #include "Xtc/SharedDummyHead/RigidSphereHrtf.h"
 #include <algorithm>
 #include <complex>
@@ -25,13 +26,13 @@ double dot(const std::array<double,3>& a,const std::array<double,3>& b)
 {return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 Spectrum transform(const std::vector<float>& input)
 {
-    juce::dsp::FFT fft(11); Spectrum x(N),y(N);
+    const auto& fft=FftPlanCache::get(11); Spectrum x(N),y(N);
     for(size_t i=0;i<input.size()&&i<N;++i)x[i]=input[i];
     fft.perform(x.data(),y.data(),false);return y;
 }
 std::vector<float> inverse(const Spectrum& input)
 {
-    juce::dsp::FFT fft(11);Spectrum y(N);fft.perform(input.data(),y.data(),true);
+    const auto& fft=FftPlanCache::get(11);Spectrum y(N);fft.perform(input.data(),y.data(),true);
     std::vector<float> result(N);for(int n=0;n<N;++n){result[(size_t)n]=y[(size_t)n].real();check(std::isfinite(result[(size_t)n]),"Nonfinite HRTF synthesis.");}return result;
 }
 int peak(const std::vector<float>& x)
@@ -59,10 +60,10 @@ double itdPeak(const StereoBrir& h) {return peak(h.ears[1])-peak(h.ears[0]);}
 // change with direction without representing the binaural timing cue. Keep the
 // complete measured direct response; remove/reapply this phase delay only when
 // interpolating, never replace the measured magnitude or ear level difference.
-double lowBandItd(const StereoBrir& h)
+double lowBandItd(const StereoBrir& h,const juce::dsp::FFT& fine)
 {
     constexpr int analysis=8192,upsampled=131072;
-    juce::dsp::FFT fft(13),fine(17);
+    const auto& fft=FftPlanCache::get(13);
     std::vector<Z> time(analysis),left(analysis),right(analysis),cross(upsampled),correlation(upsampled);
     for(int ear=0;ear<2;++ear)
     {
@@ -158,6 +159,7 @@ ContinuousHrtfField::Build ContinuousHrtfField::create(const std::vector<StereoB
         if(prior)check(prior->config==settings,"HRTF prior settings mismatch.");
         else prior=std::make_shared<Prior>(settings,cancel);
         auto model=std::make_shared<ContinuousHrtfField>();model->config=settings;model->sphere=std::move(prior);
+        const auto& itdPlan=FftPlanCache::get(17); // too large to be retained: one for all directions
         for(const auto& h:measured)
         {
             checkpoint(cancel);if(h.direction.lowFrequencyEffects)continue;
@@ -197,7 +199,7 @@ ContinuousHrtfField::Build ContinuousHrtfField::create(const std::vector<StereoB
                 node->aligned[(size_t)ear]=spectrum;
                 node->direct.ears[(size_t)ear]=place(spectrum,C-A+(ear==0?-1:1)*node->itd*.5);
             }
-            node->itd=lowBandItd(node->direct);
+            node->itd=lowBandItd(node->direct,itdPlan);
             for(int ear=0;ear<2;++ear)
             {
                 auto aligned=transform(node->direct.ears[(size_t)ear]);

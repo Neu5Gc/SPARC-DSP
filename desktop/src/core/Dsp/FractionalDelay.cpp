@@ -1,6 +1,7 @@
 #include "FractionalDelay.h"
 
 #include "JuceIncludes.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 #include <complex>
@@ -18,7 +19,7 @@ int nextPowerOfTwo (int value)
 }
 
 std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal,
-                                                juce::dsp::FFT& fft,
+                                                const juce::dsp::FFT& fft,
                                                 int fftSize,
                                                 int offsetSamples)
 {
@@ -44,7 +45,8 @@ std::vector<float> applyFractionalDelaySamples (const std::vector<float>& signal
 
     const auto guardSamples = juce::jmax (8, (int) std::ceil (std::abs (delaySamples)) + 8);
     const auto fftSize = nextPowerOfTwo ((int) signal.size() + guardSamples * 2);
-    juce::dsp::FFT fft ((int) std::log2 ((double) fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 ((double) fftSize));
+    const auto& fft = fftPlan.fft();
 
     auto spectrum = fftRealSignal (signal, fft, fftSize, guardSamples);
     for (int bin = 0; bin < fftSize; ++bin)

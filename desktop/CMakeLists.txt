@@ -172,15 +172,37 @@ if(BUILD_TESTING)
     target_link_libraries(desktop_app_test PRIVATE sparc_app_test_links)
     set(sparc_app_test_home "${CMAKE_CURRENT_BINARY_DIR}/app-test-home")
     file(MAKE_DIRECTORY "${sparc_app_test_home}")
+    # On macOS the slowest suites are split so that one of them cannot hold up a parallel ctest
+    # run. Shards of a suite run at the same time, so each has its own home. CFFIXED_USER_HOME
+    # does not move %APPDATA%: on Windows the shards would share one profile, so there every
+    # suite stays a single test.
+    set(sparc_app_sharded_suites)
+    if(APPLE)
+        set(sparc_app_sharded_suites roomui xtcpage persistence measureui routingui spatialui spatial)
+    endif()
+    set(sparc_app_shard_total 4)
+    math(EXPR sparc_app_shard_last "${sparc_app_shard_total} - 1")
     foreach(test_source IN LISTS sparc_app_test_sources)
         get_filename_component(suite "${test_source}" NAME_WE)
         string(REGEX REPLACE "Test$" "" suite "${suite}")
         string(TOLOWER "${suite}" suite)
-        file(MAKE_DIRECTORY "${sparc_app_test_home}/${suite}")
-        add_test(NAME desktop_app_${suite} COMMAND desktop_app_test --suite ${suite})
-        set_tests_properties(desktop_app_${suite} PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600
-            ENVIRONMENT "CFFIXED_USER_HOME=${sparc_app_test_home}/${suite}")
+        set(shards none)
+        if(suite IN_LIST sparc_app_sharded_suites)
+            set(shards RANGE ${sparc_app_shard_last})
+        endif()
+        foreach(shard ${shards})
+            set(test_id ${suite})
+            set(shard_arguments)
+            if(NOT shard STREQUAL "none")
+                set(test_id ${suite}_${shard})
+                set(shard_arguments --shard ${shard}/${sparc_app_shard_total})
+            endif()
+            file(MAKE_DIRECTORY "${sparc_app_test_home}/${test_id}")
+            add_test(NAME desktop_app_${test_id} COMMAND desktop_app_test --suite ${suite} ${shard_arguments})
+            set_tests_properties(desktop_app_${test_id} PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600
+                ENVIRONMENT "CFFIXED_USER_HOME=${sparc_app_test_home}/${test_id}")
+        endforeach()
     endforeach()
     if(APPLE)
         add_executable(desktop_macos_port_test

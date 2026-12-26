@@ -1,4 +1,5 @@
 #include "ItdGeometryEstimate.h"
+#include "FftPlanCache.h"
 #include "Xtc/SharedDummyHead/RigidSphereHrtf.h"
 #include <complex>
 
@@ -37,7 +38,7 @@ ItdGeometryEstimate estimateItdGeometry(const std::vector<StereoBrir>& measured,
         struct Row{double cosine,range,itd;};std::vector<Row> rows;
         const auto cancelled=[&]{if(cancel&&cancel())throw std::runtime_error("ITD geometry estimate cancelled.");};
         if(!std::isfinite(window)||window<.5||window>10)throw std::runtime_error("Invalid ITD direct window.");
-        juce::dsp::FFT fft(13);using F=std::complex<float>;std::vector<F> time(8192),left(8192),right(8192);
+        const auto& fft=FftPlanCache::get(13);using F=std::complex<float>;std::vector<F> time(8192),left(8192),right(8192);
         const auto f=frequencies();double minCos=1,maxCos=-1;
         for(const auto& h:measured)
         {

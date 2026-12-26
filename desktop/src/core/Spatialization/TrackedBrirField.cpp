@@ -1,4 +1,5 @@
 #include "TrackedBrirField.h"
+#include "FftPlanCache.h"
 #include "CausalTrackingHrtf.h"
 #include <condition_variable>
 #include <map>
@@ -42,7 +43,7 @@ std::vector<RetargetableBrirConvolver::Response> physicalDecoder(
     size_t longest=0;for(const auto& taps:cell->taps)longest=std::max(longest,taps.size());
     using Z=std::complex<float>;
     int order=0,n=1;while(n<capacity){n*=2;++order;}
-    juce::dsp::FFT fft(order);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::array<std::vector<Z>,4> c;
     std::vector<Z> time((size_t)n),spectrum((size_t)n);
     for(size_t path=0;path<4;++path)

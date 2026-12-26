@@ -1,9 +1,11 @@
 #include "TrackedStereoXtc.h"
 #include "DirectionalField.h"
+#include "FftPlanCache.h"
 #include "Math/PreparedWorkerFft.h"
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <utility>
 
 namespace xtc::spatial
@@ -15,19 +17,20 @@ void check(bool condition,const char* message){if(!condition)throw std::runtime_
 std::array<double,3> vectorFor(double az,double el,double distance)
 {az*=pi/180;el*=pi/180;return {distance*std::cos(az)*std::cos(el),distance*std::sin(az)*std::cos(el),distance*std::sin(el)};}
 double length(const std::array<double,3>& v){return std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);}
-// One pose worker owns these plans and buffers. The two ears share the path
-// spectrum; no cache survives the job or occupies realtime callback storage.
+// One pose worker owns these buffers. The two ears share the path spectrum; no
+// buffer survives the job or occupies realtime callback storage. JUCE plans come
+// from the worker thread's own FftPlanCache.
 class PoseConvolution
 {
     using Z=std::complex<float>;
     struct Workspace
     {
         Workspace(int order,bool fast):input((size_t)1<<order),kernel(input.size()),spectrum(input.size()),output(input.size())
-        {if(fast)prepared=std::make_unique<detail::PreparedWorkerFft>(order);else original=std::make_unique<juce::dsp::FFT>(order);}
+        {if(fast)prepared=std::make_unique<detail::PreparedWorkerFft>(order);else original.emplace(order);}
         void perform(const Z* in,Z* out,bool inverse,int support)
         {if(prepared)prepared->perform(in,out,inverse,support);else original->perform(in,out,inverse);}
         std::unique_ptr<detail::PreparedWorkerFft> prepared;
-        std::unique_ptr<juce::dsp::FFT> original;
+        std::optional<FftPlanCache::Lease> original;
         std::vector<Z> input,kernel,spectrum,output;
     };
     std::map<int,std::unique_ptr<Workspace>> plans;
@@ -68,7 +71,7 @@ std::vector<float> convolution(const std::vector<float>& a,const std::vector<flo
     if(a.size()==1){auto r=b;for(auto& x:r)x*=a[0];return r;}
     int n=1,order=0;const auto full=a.size()+b.size()-1;
     while((size_t)n<full){n*=2;++order;}
-    using Z=std::complex<float>;juce::dsp::FFT fft(order);
+    using Z=std::complex<float>;const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
     std::vector<Z> x((size_t)n),y((size_t)n),z((size_t)n);
     for(size_t i=0;i<a.size();++i)x[i]=a[i];for(size_t i=0;i<b.size();++i)y[i]=b[i];
     fft.perform(x.data(),z.data(),false);fft.perform(y.data(),x.data(),false);
@@ -130,7 +133,7 @@ void TrackedStereoXtcDesign::prepareLateCache()const
         if(support)
         {
             cache->count=1;while((size_t)cache->count<support){cache->count*=2;++cache->order;}
-            juce::dsp::FFT fft(cache->order);std::vector<LateCache::Z> scratch((size_t)cache->count);
+            const FftPlanCache::Lease fftPlan(cache->order);const auto& fft=fftPlan.fft();std::vector<LateCache::Z> scratch((size_t)cache->count);
             for(int speaker=0;speaker<2;++speaker)
             {
                 cache->tails[(size_t)speaker].resize(late[(size_t)speaker].size());
@@ -223,12 +226,12 @@ TrackedStereoXtcDesign::Snapshot TrackedStereoXtcDesign::design(const ListenerPo
         // Both speakers share world arrival directions. Query/transform each
         // HRIR once per pose; prepare the invariant long-tail spectra once.
         using Z=std::complex<float>;
-        std::unique_ptr<juce::dsp::FFT> lateFft;
+        std::optional<FftPlanCache::Lease> lateFft;
         std::vector<std::array<std::vector<Z>,2>> lateHrtf;
         std::vector<Z> lateProduct,lateOutput;
         if(lateCache->count)
         {
-            lateFft=std::make_unique<juce::dsp::FFT>(lateCache->order);
+            lateFft.emplace(lateCache->order);
             const auto ports=std::max(late[0].size(),late[1].size());lateHrtf.resize(ports);
             lateProduct.resize((size_t)lateCache->count);lateOutput.resize((size_t)lateCache->count);
             for(size_t port=0;port<ports;++port)

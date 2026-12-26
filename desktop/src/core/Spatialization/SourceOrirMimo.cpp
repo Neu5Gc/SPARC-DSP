@@ -1,4 +1,5 @@
 #include "SourceOrirMimo.h"
+#include "FftPlanCache.h"
 #include <algorithm>
 #include <complex>
 #include <set>
@@ -103,7 +104,7 @@ SourceOrirMimoDesign designSourceOrirMimo(const std::vector<StereoBrir>& source,
         // Workspaces are bounded before allocating. No N*N*FFT retained tensor.
         require(size*(channels+6)*sizeof(Complex)+size*(channels*(sizeof(double)+sizeof(float))+3*sizeof(double))+channels*channels*SourceOrirMimoSettings::taps*sizeof(float)<384u*1024u*1024u,
             "Source MIMO design exceeds the 384 MiB workspace budget.");
-        juce::dsp::FFT fft(order);
+        const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();
         std::vector<Spectrum> h; h.reserve(channels);
         for(auto index:selected){checkpoint(cancel);h.push_back(transform(source[index].omnidirectionalImpulse,fft,size));}
         std::vector<double> power(size), rowDrive(size*channels,0);
@@ -257,7 +258,7 @@ SourceOrirMimoDesign sourceOrirMimoFromArtifact(const std::vector<StereoBrir>& s
             constexpr size_t support=sourceIirSupport, horizon=support*2;
             requireSourceIirBudget(channels);
             struct State {double z1=0,z2=0;double tick(double x,const LowbandMimoArtifact::Sos& c){const auto y=c[0]*x+z1;z1=c[1]*x-c[4]*y+z2;z2=c[2]*x-c[5]*y;return y;}};
-            const int fftOrder=17;juce::dsp::FFT fft(fftOrder);
+            const int fftOrder=17;const auto& fft=FftPlanCache::get(fftOrder);
             for(size_t out=0;out<channels;++out)for(size_t in=0;in<channels;++in)
             {
                 checkpoint(cancel);if(inputs[in]<0){auto& path=result.paths[out*channels+in];path.assign(support,0);if(out==in)path[0]=1;continue;}
@@ -387,7 +388,7 @@ PreparedSpatialBrir applySourceOrirMimo(const std::vector<StereoBrir>& source,
         require((bool)admission,admission.error);
         const auto& selected=admission.sourceIndices;const size_t channels=selected.size();
         const auto length=admission.samples,size=admission.fftSamples;const int order=admission.fftOrder;
-        juce::dsp::FFT fft(order);result.responses=source;result.timing.resize(source.size());
+        const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();result.responses=source;result.timing.resize(source.size());
         for(int component=0;component<3;++component)
         {
             std::vector<Spectrum> original;original.reserve(channels);

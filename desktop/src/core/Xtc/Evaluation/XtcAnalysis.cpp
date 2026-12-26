@@ -1,5 +1,6 @@
 #include "XtcAnalysis.h"
 
+#include "Spatialization/FftPlanCache.h"
 #include "Xtc/Evaluation/AnalysisDisplayPolicy.h"
 #include "Xtc/Evaluation/CrossDirectMetric.h"
 
@@ -218,7 +219,7 @@ double selectSpeakerMetric (const SpeakerMetrics& metrics, AnalysisCanonicalMode
 }
 
 std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal,
-                                                juce::dsp::FFT& fft,
+                                                const juce::dsp::FFT& fft,
                                                 int fftSize)
 {
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
@@ -238,7 +239,8 @@ std::vector<xtc::ComplexMatrix2x2> extractFilterMatricesFromImpulseResponses (co
     if (filters.fftSize <= 0)
         return matrices;
 
-    juce::dsp::FFT fft ((int) std::log2 ((double) filters.fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 ((double) filters.fftSize));
+    const auto& fft = fftPlan.fft();
     const auto leftFromLeft = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerLeftFromLeft], fft, filters.fftSize);
     const auto leftFromRight = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerLeftFromRight], fft, filters.fftSize);
     const auto rightFromLeft = fftRealSignal (impulseResponses[(size_t) xtc::FilterPath::speakerRightFromLeft], fft, filters.fftSize);

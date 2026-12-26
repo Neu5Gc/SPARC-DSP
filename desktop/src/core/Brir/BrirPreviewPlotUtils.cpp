@@ -1,4 +1,5 @@
 #include "BrirPreviewPlotUtils.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 #include <complex>
@@ -115,7 +116,8 @@ MagnitudePreviewSeries buildMagnitudePreviewSeries (const std::vector<float>& sa
         return result;
 
     const auto fftSize = nextPowerOfTwo (juce::jmax (4096, (int) samples.size()));
-    juce::dsp::FFT fft ((int) std::log2 ((double) fftSize));
+    const xtc::spatial::FftPlanCache::Lease fftPlan ((int) std::log2 ((double) fftSize));
+    const auto& fft = fftPlan.fft();
 
     std::vector<std::complex<float>> timeDomain ((size_t) fftSize);
     std::vector<std::complex<float>> frequencyDomain ((size_t) fftSize);

@@ -32,7 +32,7 @@ thread_local RetargetableBrirConvolver::Stats* offlineStats=nullptr;
 void accumulateStereo(Complex* left, Complex* right, const Complex* x,
                       const Complex* hLeft, const Complex* hRight, int count,bool wide=false) noexcept
 {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)
     if(wide){retarget_detail::stereoWide(left,right,x,hLeft,hRight,count);return;}
 #else
     (void)wide;
@@ -253,25 +253,26 @@ struct RetargetableBrirConvolver::State
                             const auto* xp=sharedPrevious?history.data()+historyOffset(input,previousAt):nullptr;
                             const auto* oldl=coefficients.data()+coefficientOffset(source,currentHead,0,p);
                             const auto* oldr=coefficients.data()+coefficientOffset(source,currentHead,1,p);
-#if defined(_M_X64) || defined(__x86_64__)
                             auto* nl=currentSpectrum[0].data();auto* nr=currentSpectrum[1].data();
                             auto* ol=oldSpectrum[0].data();auto* oright=oldSpectrum[1].data();
                             auto* pl=previousSpectrum[0].data();auto* pr=previousSpectrum[1].data();
+#if defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)
                             if(wide)
                             {
                                 if(sharedPrevious)retarget_detail::fadeWide<true>(nl,nr,ol,oright,pl,pr,x,xp,hl,hr,oldl,oldr,bins);
                                 else retarget_detail::fadeWide<false>(nl,nr,ol,oright,pl,pr,x,nullptr,hl,hr,oldl,oldr,bins);
                             }
                             else
+#endif
                             {
+#if defined(_M_X64) || defined(__x86_64__)
                                 if(sharedPrevious)retarget_detail::fadeNarrow<true>(nl,nr,ol,oright,pl,pr,x,xp,hl,hr,oldl,oldr,bins);
                                 else retarget_detail::fadeNarrow<false>(nl,nr,ol,oright,pl,pr,x,nullptr,hl,hr,oldl,oldr,bins);
-                            }
 #else
-                            accumulateStereo(currentSpectrum[0].data(),currentSpectrum[1].data(),x,hl,hr,bins);
-                            accumulateStereo(oldSpectrum[0].data(),oldSpectrum[1].data(),x,oldl,oldr,bins);
-                            if(sharedPrevious)accumulateStereo(previousSpectrum[0].data(),previousSpectrum[1].data(),xp,hl,hr,bins);
+                                accumulateStereo(nl,nr,x,hl,hr,bins);accumulateStereo(ol,oright,x,oldl,oldr,bins);
+                                if(sharedPrevious)accumulateStereo(pl,pr,xp,hl,hr,bins);
 #endif
+                            }
                             if(sharedPrevious)continue; // Its exact previous product was included above.
                         }
                         else
@@ -438,6 +439,8 @@ bool RetargetableBrirConvolver::prepare(int inputs, int maximumCallback, const B
         next->usage.contiguousBank=optimizeLayout;
 #if defined(_M_X64) || defined(__x86_64__)
         next->usage.complexSimdLanes=next->wide?4:2;
+#elif defined(__aarch64__)
+        next->usage.complexSimdLanes=next->wide?2:1; // 128-bit NEON
 #endif
         next->coefficients.resize(coefficientCount); next->history.resize(historyCount);
         next->historySource.resize((std::size_t)inputs * ring); next->pendingInput.resize((std::size_t)inputs * block);

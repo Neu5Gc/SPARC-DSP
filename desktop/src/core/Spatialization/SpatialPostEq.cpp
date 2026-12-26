@@ -1,4 +1,5 @@
 #include "SpatialPostEq.h"
+#include "FftPlanCache.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -180,7 +181,7 @@ bool readPersonalReference(const juce::File& file, std::array<Curve,2>& curves,
     {error="Could not read the personal reference measurement.";return false;}
     if(reader->numChannels==1)audio.copyFrom(1,0,audio,0,0,audio.getNumSamples());
     int size=65536,order=16;while(size<audio.getNumSamples()*2){size*=2;++order;}
-    juce::dsp::FFT fft(order);std::vector<std::complex<float>> time((size_t)size),bins((size_t)size);
+    const FftPlanCache::Lease fftPlan(order);const auto& fft=fftPlan.fft();std::vector<std::complex<float>> time((size_t)size),bins((size_t)size);
     for(int ear=0;ear<2;++ear)
     {
         if(cancelled(cancel)){error="Personal reference load cancelled.";return false;}
@@ -497,7 +498,7 @@ SpatialPostEqDesign designSpatialPostEq (const SpatialPostEqSettings& settings, 
         if (! reader->read (pointers.data(), (int) pointers.size(), 0, ears.getNumSamples())) return fail ("Could not read headphone IR channels.");
         if (h.leftChannel == h.rightChannel) ears.copyFrom (1, 0, ears, 0, 0, ears.getNumSamples());
         int fftSize = 65536, fftOrder = 16; while (fftSize < ears.getNumSamples()*2) { fftSize *= 2; ++fftOrder; }
-        juce::dsp::FFT fft (fftOrder); std::vector<std::complex<float>> time ((size_t) fftSize), spectrum ((size_t) fftSize);
+        const FftPlanCache::Lease fftPlan(fftOrder);const auto& fft=fftPlan.fft(); std::vector<std::complex<float>> time ((size_t) fftSize), spectrum ((size_t) fftSize);
         for (size_t ear = 0; ear < 2; ++ear)
         {
             if (cancelled (shouldCancel)) return fail ("Post-EQ design cancelled.");

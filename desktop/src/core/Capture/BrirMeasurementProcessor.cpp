@@ -1,9 +1,11 @@
 #include "BrirMeasurementProcessor.h"
 #include "Brir/BrirConditioning.h"
 #include "Measurements/MeasurementResultSet.h"
+#include "Spatialization/FftPlanCache.h"
 
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace xtc::BrirMeasurementProcessor
 {
@@ -303,7 +305,8 @@ CompetingPeakExclusion estimateCompetingPeakExclusion (
 
     const auto fftSize = nextPowerOfTwo (windowLength);
     const auto fftOrder = (int) std::log2 ((double) fftSize);
-    juce::dsp::FFT fft (fftOrder);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (fftOrder);
+    const auto& fft = fftPlan.fft();
     std::vector<juce::dsp::Complex<float>> input ((size_t) fftSize);
     std::vector<juce::dsp::Complex<float>> spectrum ((size_t) fftSize);
 
@@ -479,7 +482,13 @@ std::vector<float> createLogSweepCore (const SweepDefinition& definition)
     return sweep;
 }
 
-std::vector<float> fftConvolve (const std::vector<float>& left, const std::vector<float>& right)
+// Plans of long captures are too large for FftPlanCache to retain. The caller
+// owns this one, so consecutive transforms of the same size can share it. It
+// belongs to the calling thread, like every Lease.
+using ConvolutionPlan = std::optional<xtc::spatial::FftPlanCache::Lease>;
+
+std::vector<float> fftConvolve (const std::vector<float>& left, const std::vector<float>& right,
+                                ConvolutionPlan& plan)
 {
     if (left.empty() || right.empty())
         return {};
@@ -491,8 +500,9 @@ std::vector<float> fftConvolve (const std::vector<float>& left, const std::vecto
     const auto fftSize = nextPowerOfTwo (outputSize);
     if (fftSize <= 0)
         return {};
-    const auto fftOrder = (int) std::log2 ((double) fftSize);
-    juce::dsp::FFT fft (fftOrder);
+    if (! plan || plan->fft().getSize() != fftSize)
+        plan.emplace ((int) std::log2 ((double) fftSize));
+    const auto& fft = plan->fft();
 
     std::vector<juce::dsp::Complex<float>> leftInput ((size_t) fftSize);
     std::vector<juce::dsp::Complex<float>> rightInput ((size_t) fftSize);
@@ -548,12 +558,13 @@ std::vector<float> createInverseSweepFilter (const SweepDefinition& definition, 
     return inverseFilter;
 }
 
-std::vector<float> deconvolveRecording (const std::vector<float>& recording, const PreparedSweep& preparedSweep)
+std::vector<float> deconvolveRecording (const std::vector<float>& recording, const PreparedSweep& preparedSweep,
+                                        ConvolutionPlan& plan)
 {
     if (recording.empty() || preparedSweep.inverseFilter.empty())
         return {};
 
-    const auto fullConvolution = fftConvolve (recording, preparedSweep.inverseFilter);
+    const auto fullConvolution = fftConvolve (recording, preparedSweep.inverseFilter, plan);
     const auto startIndex = juce::jmax (0, ((int) preparedSweep.inverseFilter.size() - 1) / 2);
     std::vector<float> output (recording.size(), 0.0f);
 
@@ -569,6 +580,12 @@ std::vector<float> deconvolveRecording (const std::vector<float>& recording, con
     }
 
     return output;
+}
+
+std::vector<float> deconvolveRecording (const std::vector<float>& recording, const PreparedSweep& preparedSweep)
+{
+    ConvolutionPlan plan;
+    return deconvolveRecording (recording, preparedSweep, plan);
 }
 
 std::vector<float> copyWindowedIr (const std::vector<float>& input, int startSample, int outputLength)
@@ -1028,14 +1045,16 @@ MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 
     result.sweepRangeHz = std::array { preparedSweep.definition.startHz, preparedSweep.definition.endHz };
     result.rawInputs = recordedInputs;
 
+    ConvolutionPlan earPlan; // both ears have the same length
     for (int channel = 0; channel < 2; ++channel)
     {
         result.rawDiagnostics[(size_t) channel] = makeDiagnostics (result.rawInputs[(size_t) channel]);
-        result.deconvolvedResponses[(size_t) channel] = deconvolveRecording (result.rawInputs[(size_t) channel], preparedSweep);
+        result.deconvolvedResponses[(size_t) channel] = deconvolveRecording (result.rawInputs[(size_t) channel], preparedSweep, earPlan);
         for(auto& sample:result.deconvolvedResponses[(size_t)channel])sample/=(float)options.excitationGainLinear;
         result.appliedExcitationGainLinear=options.excitationGainLinear;
         result.deconvolvedDiagnostics[(size_t) channel] = makeDiagnostics (result.deconvolvedResponses[(size_t) channel]);
     }
+    earPlan.reset();
 
     auto directPeakSelection = selectMeasurementDirectPeak (result.deconvolvedResponses[(size_t) directChannel],
                                                              preparedSweep, true);

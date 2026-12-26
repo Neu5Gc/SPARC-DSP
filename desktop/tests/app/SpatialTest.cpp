@@ -4,13 +4,22 @@
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
 #include "Audio/Spatial/RendererPreset.h"
 #include "Audio/Spatial/SpatialGraphArchive.h"
+#include "Math/PreparedFftButterflies.h"
 #include "Spatialization/HeadTurnPlayback.h"
+#include "Spatialization/RetargetableBrirLongTail.h"
+#include "Spatialization/RetargetableBrirSimd.h"
 #include "Spatialization/SpatialSharedHrtf.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <complex>
+#include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -387,6 +396,285 @@ void convolution()
     for(int i=0;i<256;i++)for(auto* ear:out)checkNear(ear[i],1.25*(1.-(i+1)/256.),2e-5,"Listener blend");
 }
 
+#if defined(__aarch64__) || defined(_M_X64) || defined(__x86_64__)
+using Bin=std::complex<float>;
+
+// Independent reference. The volatile products forbid a fused multiply-add
+// here, so fusing in the vector path cannot be hidden by the build flags.
+void multiplyAdd(Bin& output,Bin x,Bin h)
+{
+    const volatile float rr=x.real()*h.real(),ii=x.imag()*h.imag(),ri=x.real()*h.imag(),ir=x.imag()*h.real();
+    const volatile float real=rr-ii,imaginary=ri+ir;
+    output={output.real()+real,output.imag()+imaginary};
+}
+
+struct SimdError
+{
+    double absolute=0;std::int64_t ulp=0;
+    static std::int64_t order(float v)
+    {const auto b=std::bit_cast<std::int32_t>(v);return b<0?std::int64_t{std::numeric_limits<std::int32_t>::min()}-b:b;}
+    void compare(const std::vector<Bin>& actual,const std::vector<Bin>& expected,const std::string& what)
+    {
+        for(size_t i=0;i<actual.size();++i)for(int part=0;part<2;++part)
+        {
+            const float a=part?actual[i].imag():actual[i].real(),e=part?expected[i].imag():expected[i].real();
+            check(std::isfinite(a)&&std::isfinite(e),what+": finite at "+std::to_string(i));
+            absolute=std::max(absolute,std::abs(double(a)-double(e)));
+            ulp=std::max(ulp,std::abs(order(a)-order(e)));
+            check(std::bit_cast<std::uint32_t>(a)==std::bit_cast<std::uint32_t>(e),
+                what+": bin "+std::to_string(i)+" differs, max abs "+std::to_string(absolute)+", max ULP "+std::to_string(ulp));
+        }
+    }
+};
+
+constexpr int simdValueKinds=5;
+float simdValue(std::mt19937& random,int kind)
+{
+    const float v=(float)((double)random()/2147483648.-1.);
+    switch(kind)
+    {
+        case 0:return v;                                         // audio range
+        case 1:return -std::abs(v)-.01f;                         // all negative
+        case 2:return std::ldexp(v,-60-(int)(random()%40));      // products are denormal or vanish
+        case 3:return std::ldexp(v,(int)(random()%81)-40);       // wide finite range, cancellation
+        default:return random()%3?std::copysign(0.f,v):v;        // signed zeros
+    }
+}
+
+// The scalar butterfly of every caller, unfused like multiplyAdd above.
+void butterfly(Bin& first,Bin& second,Bin w,bool inverse)
+{
+    if(inverse)w=std::conj(w);
+    const Bin even=first,value=second;
+    const volatile float rr=w.real()*value.real(),ii=w.imag()*value.imag(),ri=w.real()*value.imag(),ir=w.imag()*value.real();
+    const volatile float real=rr-ii,imaginary=ri+ir;
+    first={even.real()+real,even.imag()+imaginary};second={even.real()-real,even.imag()-imaginary};
+}
+
+// Every stage width, unaligned, with the values around both halves untouched.
+// Then whole transforms, where one wrong bit in any stage would spread.
+void fftButterflies()
+{
+    using xtc::detail::preparedFftButterflies;
+#if defined(__aarch64__)
+    const auto handled=[](int half){return half;};
+#else
+    const auto handled=[](int half){return half&~1;};
+#endif
+    constexpr int guard=5;
+    std::mt19937 random(0x5baf);
+    SimdError error;
+    for(const bool flush:{false,true})
+    {
+        std::optional<juce::ScopedNoDenormals> noDenormals;if(flush)noDenormals.emplace(); // the audio thread's mode
+        for(int kind=0;kind<simdValueKinds;++kind)for(const bool inverse:{false,true})
+        {
+            const auto where=" kind "+std::to_string(kind)+(inverse?" inverse":" forward")+(flush?" flushed":"");
+            const auto make=[&](int count)
+            {std::vector<Bin> v((size_t)count);for(auto& z:v)z={simdValue(random,kind),simdValue(random,kind)};return v;};
+            for(int half:{0,1,2,3,4,5,7,8,9,16,128,256,512})for(int start:{0,1,3})
+            {
+                const auto name="Butterflies half "+std::to_string(half)+" start "+std::to_string(start)+where;
+                const auto before=make(start+2*half+guard),twiddles=make(half+1);
+                auto actual=before,expected=before;
+                check(preparedFftButterflies(actual.data(),start,half,twiddles.data()+1,inverse,false)==0,name+": disabled");
+                error.compare(actual,before,name+" disabled");
+                check(preparedFftButterflies(actual.data(),start,half,twiddles.data()+1,inverse,true)==handled(half),name+": handled count");
+                for(int k=0;k<handled(half);++k)
+                    butterfly(expected[(size_t)(start+k)],expected[(size_t)(start+half+k)],twiddles[(size_t)(k+1)],inverse);
+                error.compare(actual,expected,name);
+            }
+            for(int size:{2,256,512,1024})
+            {
+                auto actual=make(size),expected=actual;
+                for(int half=1;half<size;half*=2)
+                {
+                    std::vector<Bin> w((size_t)half);
+                    for(int k=0;k<half;++k)
+                    {const double a=-3.14159265358979323846*k/half;w[(size_t)k]={(float)std::cos(a),(float)std::sin(a)};}
+                    for(int start=0;start<size;start+=2*half)
+                    {
+                        for(int k=preparedFftButterflies(actual.data(),start,half,w.data(),inverse,true);k<half;++k)
+                            butterfly(actual[(size_t)(start+k)],actual[(size_t)(start+half+k)],w[(size_t)k],inverse);
+                        for(int k=0;k<half;++k)
+                            butterfly(expected[(size_t)(start+k)],expected[(size_t)(start+half+k)],w[(size_t)k],inverse);
+                    }
+                }
+                error.compare(actual,expected,"Transform "+std::to_string(size)+where);
+            }
+        }
+    }
+    checkNear(error.absolute,0,0,"Maximum absolute error");checkNear((double)error.ulp,0,0,"Maximum ULP error");
+}
+
+// Bit-exact against the scalar definition, including the bins around the range:
+// one bin before (an unaligned start) and several after must stay untouched.
+void brirSimd()
+{
+    using namespace retarget_detail;
+#if defined(__aarch64__)
+    check(supportsWide(),"NEON is always available on ARM64");
+#endif
+    if(!supportsWide())return;
+    constexpr int first=1,guard=5;
+    std::mt19937 random(0x5bac);
+    const auto value=[&](int kind){return simdValue(random,kind);};
+    SimdError error;
+    for(const bool flush:{false,true})
+    {
+        std::optional<juce::ScopedNoDenormals> noDenormals;if(flush)noDenormals.emplace(); // the audio thread's mode
+        for(int kind=0;kind<simdValueKinds;++kind)for(int count:{0,1,2,3,4,5,7,8,9,17,129,513})
+        {
+            const auto where=" kind "+std::to_string(kind)+" count "+std::to_string(count)+(flush?" flushed":"");
+            const auto make=[&]{std::vector<Bin> v((size_t)(first+count+guard));for(auto& z:v)z={value(kind),value(kind)};return v;};
+            const auto x=make(),xp=make(),hl=make(),hr=make(),oldl=make(),oldr=make();
+            std::array<std::vector<Bin>,6> start;for(auto& v:start)v=make();
+            const std::array<const std::vector<Bin>*,6> input{&x,&x,&x,&x,&xp,&xp},response{&hl,&hr,&oldl,&oldr,&hl,&hr};
+            const auto verify=[&](const std::array<std::vector<Bin>,6>& actual,int used,const std::string& name)
+            {
+                for(int o=0;o<6;++o)
+                {
+                    auto expected=start[(size_t)o];
+                    if(o<used)for(int k=first;k<first+count;++k)
+                        multiplyAdd(expected[(size_t)k],(*input[(size_t)o])[(size_t)k],(*response[(size_t)o])[(size_t)k]);
+                    error.compare(actual[(size_t)o],expected,name+where+" output "+std::to_string(o));
+                }
+            };
+            auto y=start;const auto at=[&](int o){return y[(size_t)o].data()+first;};
+            stereoWide(at(0),at(1),x.data()+first,hl.data()+first,hr.data()+first,count);
+            verify(y,2,"stereoWide");
+            y=start;
+            fadeWide<false>(at(0),at(1),at(2),at(3),at(4),at(5),x.data()+first,nullptr,
+                hl.data()+first,hr.data()+first,oldl.data()+first,oldr.data()+first,count);
+            verify(y,4,"fadeWide<false>");
+            y=start;
+            fadeWide<true>(at(0),at(1),at(2),at(3),at(4),at(5),x.data()+first,xp.data()+first,
+                hl.data()+first,hr.data()+first,oldl.data()+first,oldr.data()+first,count);
+            verify(y,6,"fadeWide<true>");
+        }
+    }
+    checkNear(error.absolute,0,0,"Maximum absolute error");checkNear((double)error.ulp,0,0,"Maximum ULP error");
+}
+
+std::vector<RetargetableBrirConvolver::Response> randomResponses(std::mt19937& random,int count,int taps)
+{
+    std::vector<RetargetableBrirConvolver::Response> responses((size_t)count);
+    for(auto& response:responses)for(auto& ear:response.ears)
+    {ear.resize((size_t)taps);for(auto& v:ear)v=(float)((double)random()/2147483648.-1.)*.02f;}
+    return responses;
+}
+
+std::string firstDifference(const std::vector<float>& a,const std::vector<float>& b)
+{
+    if(a.size()!=b.size())return "length";
+    for(size_t i=0;i<a.size();++i)if(std::bit_cast<std::uint32_t>(a[i])!=std::bit_cast<std::uint32_t>(b[i]))
+        return "sample "+std::to_string(i)+": "+std::to_string(a[i])+" / "+std::to_string(b[i]);
+    return {};
+}
+
+// The whole convolver, vectorised and not (optimizeLayout=false), through
+// listener fades, source changes, silence and irregular callbacks.
+void brirSimdConvolver()
+{
+    using R=RetargetableBrirConvolver;
+    constexpr int inputs=3,heads=3,total=24000;
+    for(const bool shortPartitions:{false,true})for(int taps:{200,5000})
+    {
+        std::mt19937 random(0x5bad);
+        R::Bank bank;bank.sourceStates=inputs;bank.listenerStates=heads;bank.responses=randomResponses(random,inputs*heads,taps);
+        std::vector<std::vector<float>> x((size_t)inputs,std::vector<float>((size_t)total));
+        for(int c=0;c<inputs;++c)for(int n=0;n<total;++n)
+            x[(size_t)c][(size_t)n]=(n/3000+c)%4==3?0.f:(float)((double)random()/2147483648.-1.)*.5f;
+        const auto run=[&](bool optimized)
+        {
+            R r;std::string error;if(!r.prepare(inputs,512,bank,error,shortPartitions,optimized))throw Failure(error);
+#if defined(__aarch64__)
+            check(r.resources().complexSimdLanes==(optimized?2:1),"Reported NEON lanes");
+#else
+            check(r.resources().complexSimdLanes==(optimized&&retarget_detail::supportsWide()?4:2),"Reported x86 lanes");
+#endif
+            std::vector<float> y((size_t)(2*total));
+            const std::array<int,5> blocks{64,1,257,512,95};
+            for(int n=0,k=0;n<total;++k)
+            {
+                const int count=std::min(total-n,blocks[(size_t)k%blocks.size()]);
+                check(r.setListenerState((k/2)%heads),"Listener state");
+                if(k%7==0)check(r.setSourceState(k%inputs,(k/7)%inputs),"Source state");
+                const std::array<const float*,inputs> in{x[0].data()+n,x[1].data()+n,x[2].data()+n};
+                const std::array<float*,2> out{y.data()+n,y.data()+total+n};
+                check(r.process(in.data(),inputs,out.data(),count),"Convolver process");n+=count;
+            }
+            check(r.stats().listenerTransitions>10,"Exercise listener fades");
+            return y;
+        };
+        const auto wide=run(true),scalar=run(false);
+        check(*std::max_element(wide.begin(),wide.end())>.01f,"Audible convolver output");
+        const auto difference=firstDifference(wide,scalar);
+        check(difference.empty(),"Convolver taps "+std::to_string(taps)+(shortPartitions?" short":" long")+" partitions, "+difference);
+    }
+}
+
+// The 512-sample tail exists only in the vectorised layout, so its scalar
+// counterpart is reached by preparing the decoder itself without vectors.
+void brirSimdTail()
+{
+    using namespace retarget_detail;
+    using R=RetargetableBrirConvolver;
+    if(!supportsWide())return;
+    constexpr int inputs=3,taps=LongTail::offset+5*LongTail::block-7,total=40*LongTail::block;
+    static int accumulated;
+    const LongTail::Accumulate add=[](Bin* l,Bin* r,const Bin* x,const Bin* hl,const Bin* hr,int count,bool wide)noexcept
+    {
+        ++accumulated;
+        if(wide){stereoWide(l,r,x,hl,hr,count);return;}
+        for(int k=0;k<count;++k){multiplyAdd(l[k],x[k],hl[k]);multiplyAdd(r[k],x[k],hr[k]);}
+    };
+    std::mt19937 random(0x5bae);
+    std::vector<std::vector<R::Response>> banks;for(int b=0;b<3;++b)banks.push_back(randomResponses(random,inputs,taps));
+    std::vector<float> x((size_t)(inputs*total));
+    for(int n=0;n<total;++n)for(int c=0;c<inputs;++c) // whole silent blocks: old-only and new-only products
+        x[(size_t)(n*inputs+c)]=(n/LongTail::block+c)%5==4?0.f:(float)((double)random()/2147483648.-1.)*.5f;
+    const auto run=[&](bool wide)
+    {
+        accumulated=0;
+        auto tail=LongTail::create(banks[0],R::maximumBytes,add,wide);check(tail!=nullptr,"Prepare tail");
+        std::vector<float> y((size_t)(2*total));
+        int base=0,jobs=0,accepted=0;
+        for(int n=0;n<total;++n)
+        {
+            if(n%128==0) // the owner's partition boundary
+            {
+                if(tail->hasDecision())
+                {
+                    const int candidate=tail->candidate();const bool accept=candidate>=0&&jobs%4!=3;
+                    tail->decide(accept);if(accept){base=candidate;++accepted;}
+                }
+                if(tail->needsJob())
+                {
+                    const int candidate=++jobs%3?1-base:-1;
+                    if(candidate>=0)check(tail->publish(candidate,banks[(size_t)jobs%banks.size()]),"Publish tail");
+                    tail->begin(base,candidate);
+                }
+            }
+            float out[2]{};check(tail->mix(out),"Tail deadline");
+            y[(size_t)n]=out[0];y[(size_t)(total+n)]=out[1];
+            check(tail->capture(x.data()+n*inputs,1,0),"Tail capture");
+        }
+        check(accepted>10,"Exercise tail fades");
+        check(*std::max_element(y.begin(),y.end())>.01f,"Audible tail output");
+        return y;
+    };
+    const auto wide=run(true);[[maybe_unused]] const int wideCalls=accumulated;
+    const auto scalar=run(false);
+#if defined(__aarch64__)
+    // Identical bits cannot show a disconnected NEON fade; the call count can.
+    check(wideCalls<accumulated,"Tail fades use fadeWide");
+#endif
+    const auto difference=firstDifference(wide,scalar);
+    check(difference.empty(),"Long tail, "+difference);
+}
+#endif
+
 SpatialConfiguration yawTakes(const juce::File& folder)
 {
     auto c=scene();
@@ -699,6 +987,9 @@ const Suite suite {"spatial",{
     {"speaker-trim",speakerTrim},{"stereo-prefix",stereoPrefix},{"ear-pair",earPair},
     {"attachment-geometry",geometry},{"complete-preset",completePreset},{"fir-messages",firMessages},
     {"builtin-latency",builtinLatency},{"receiver-controls",receiverControls},
-    {"ear-controls",earControls},{"convolution",convolution},{"design-messages",designMessages}
+    {"ear-controls",earControls},{"convolution",convolution},{"design-messages",designMessages},
+#if defined(__aarch64__) || defined(_M_X64) || defined(__x86_64__)
+    {"fft-butterflies",fftButterflies},{"brir-simd",brirSimd},{"brir-simd-convolver",brirSimdConvolver},{"brir-simd-tail",brirSimdTail}
+#endif
 }};
 }

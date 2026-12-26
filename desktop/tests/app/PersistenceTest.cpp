@@ -20,17 +20,13 @@
 #include <memory>
 #include <functional>
 #include <utility>
-#if JUCE_MAC
- #include <CoreFoundation/CFRunLoop.h>
-#elif JUCE_WINDOWS
- #ifndef NOMINMAX
-  #define NOMINMAX
- #endif
- #ifndef WIN32_LEAN_AND_MEAN
-  #define WIN32_LEAN_AND_MEAN
- #endif
- #include <windows.h>
-#endif
+
+// Defined in AppTestMain.cpp.
+namespace sparc::test
+{
+void passTime(double milliseconds);
+bool passTimeUntil(const std::function<bool()>& done,double limitMs,const std::function<void()>& between);
+}
 
 namespace xtc
 {
@@ -541,22 +537,7 @@ struct ProjectApp
     // Runs messages and the audio callback. The limit only bounds a failure.
     bool until(const std::function<bool()>& done,double limitMs=20000)
     {
-        const auto end=juce::Time::getMillisecondCounterHiRes()+limitMs;
-        while(!done())
-        {
-            if(juce::Time::getMillisecondCounterHiRes()>end)return false;
-           #if JUCE_MAC
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode,.002,true);
-           #elif JUCE_WINDOWS
-            MSG message;
-            while(PeekMessage(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessage(&message);}
-            juce::Thread::sleep(1);
-           #else
-            juce::Thread::sleep(1);
-           #endif
-            play();
-        }
-        return true;
+        return passTimeUntil(done,limitMs,[this]{play();});
     }
     void play()
     {
@@ -568,7 +549,11 @@ struct ProjectApp
         juce::AudioBuffer<float> out(std::max(1,channels),512);out.clear();
         engine->audioDeviceIOCallbackWithContext(nullptr,0,out.getArrayOfWritePointers(),channels,512,{});
     }
-    void spend(double ms) { until([]{return false;},ms); }
+    void spend(double ms)
+    {
+        const auto end=juce::Time::getMillisecondCounterHiRes()+ms;
+        while(juce::Time::getMillisecondCounterHiRes()<end){passTime(10);play();}
+    }
     void idle(const char* what) { check(until([&]{return !controller->isBusy();}),std::string(what)+": "+page->getStatus().toStdString()); }
     juce::String device() const
     { const auto* d=engine->getDeviceManager().getCurrentAudioDevice();return d?d->getName():juce::String(); }

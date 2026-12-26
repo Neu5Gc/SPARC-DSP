@@ -1,6 +1,7 @@
 #include "Measurements/RoomCorrectionPrediction.h"
 #include "Measurements/RoomCorrectionStages.h"
 #include "Routing/CorrectionEq.h"
+#include "Spatialization/FftPlanCache.h"
 #include "Spatialization/Scene.h"
 #include <algorithm>
 #include <array>
@@ -41,7 +42,9 @@ std::vector<float> convolve (const std::vector<float>& a, const std::vector<floa
     const auto order = orderFor (length); const auto n = (size_t) 1 << order;
     std::vector<Complex> time (n), left (n), right (n);
     for (size_t i = 0; i < a.size(); ++i) time[i] = { a[i], 0 };
-    juce::dsp::FFT fft (order); fft.perform (time.data(), left.data(), false);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
+    fft.perform (time.data(), left.data(), false);
     if (stopped (cancel)) { error = "Prediction cancelled."; return {}; }
     std::fill (time.begin(), time.end(), Complex {});
     for (size_t i = 0; i < b.size(); ++i) time[i] = { b[i], 0 };
@@ -384,7 +387,8 @@ RoomCorrectionPrediction predictRoomCorrectionMeasurement (const RoomCorrectionS
     if (displayBins.back() != n / 2) displayBins.push_back (n / 2);
     result.frequenciesHz.resize (displayBins.size());
     for (size_t i = 0; i < displayBins.size(); ++i) result.frequenciesHz[i] = fs * displayBins[i] / n;
-    juce::dsp::FFT fft (order);
+    const xtc::spatial::FftPlanCache::Lease fftPlan (order);
+    const auto& fft = fftPlan.fft();
     std::vector<Complex> time (n), spectrum (n);
     for (auto& channel : result.channels)
     {
