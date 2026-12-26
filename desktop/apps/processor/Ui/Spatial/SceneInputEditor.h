@@ -1,4 +1,5 @@
 #pragma once
+#include "Ui/MainWindow/StudioTheme.h"
 #include "Spatialization/Scene.h"
 #include "UiTheme.h"
 #include <cmath>
@@ -42,7 +43,10 @@ public:
         {
             labels[i].setText(names[i],juce::dontSendNotification);inspector.addAndMakeVisible(labels[i]);
             auto& slider=values[i];inspector.addAndMakeVisible(slider);slider.setComponentID("scene."+juce::String(ids[i]));
-            slider.setRange(lo[i],hi[i],.01);slider.setSliderStyle(juce::Slider::IncDecButtons);slider.setTextBoxStyle(juce::Slider::TextBoxLeft,false,90,28);
+            slider.setRange(lo[i],hi[i],.01);
+            slider.setSliderStyle(i<2?juce::Slider::LinearHorizontal:juce::Slider::IncDecButtons);
+            slider.setTextBoxStyle(i<2?juce::Slider::TextBoxRight:juce::Slider::TextBoxLeft,false,i<2?68:90,28);
+            if(i<2)slider.setTextValueSuffix(juce::String::fromUTF8("°"));
             slider.setTitle(names[i]);slider.onValueChange=[this]{editSelected();};
         }
         const juce::String bassNames[]{juce::String::fromUTF8("크로스오버\n(Hz)"),juce::String::fromUTF8("LFE 저역통과\n(Hz)"),juce::String::fromUTF8("헤드폰+SUB\n혼합")};
@@ -89,12 +93,26 @@ public:
         selected=std::clamp(selected,0,std::max(0,(int)settings.sources.size()-1));refreshSources();
         status.setText(editable?juce::String():juce::String::fromUTF8("이 입력의 채널·객체 위치는 디코더/메타데이터가 소유합니다. 실제 수신 신호는 현재 입력 모니터에서 확인하세요. 여기서 임의 위치를 만들지 않습니다."),juce::dontSendNotification);
     }
+    std::function<void(const SceneSource*)> selectionChanged;
+    void publishSelection()
+    {
+        if(selectionChanged)selectionChanged(hasSelection()?&settings.sources[(size_t)selected]:nullptr);
+    }
     const SceneSettings& draft() const noexcept{return settings;}
     bool isSceneEditable() const noexcept{return editable;}
     bool keyPressed(const juce::KeyPress& key) override
     {if(key==juce::KeyPress::escapeKey&&dragging){cancelDrag();return true;}return false;}
     void enablementChanged() override { if(!isEnabled())cancelDrag(); }
-    void paint(juce::Graphics& g) override{g.fillAll(ui::cardColour());}
+    void setInspectorOnly(bool value)
+    {
+        if(inspectorOnly==value)return;
+        inspectorOnly=value;resized();
+    }
+    void paint(juce::Graphics& g) override
+    {
+        if(inspectorOnly)ui::StudioTheme::card(g,getLocalBounds(),{});
+        else g.fillAll(ui::cardColour());
+    }
     void resized() override
     {
         const bool stacked=getWidth()<560;
@@ -113,6 +131,13 @@ public:
             const int inspectorWidth=std::min(compact?300:320,std::max(280,a.getWidth()/3));inspectorView.setBounds(a.removeFromRight(inspectorWidth));a.removeFromRight(16);
             const int side=std::min(a.getWidth(),a.getHeight());canvas.setBounds(compact?a.withSizeKeepingCentre(side,side):a);
         }
+        if(inspectorOnly)
+        {
+            for(auto* c:std::initializer_list<juce::Component*>{&canvas,&title,&hint,&add,&remove,&status})c->setBounds({});
+            inspectorView.setBounds(getLocalBounds().reduced(10,8));
+            if(!editable){hint.setBounds(getLocalBounds().reduced(15));}
+        }
+
         // Size to the active purpose, so the default position editor has no
         // unused scroll range. Secondary sections retain vertical scrolling.
         const int contentHeight=inspectorSection==0?206:inspectorSection==1?284:306;
@@ -125,7 +150,7 @@ public:
         auto row=r.removeFromTop(32);
         for(size_t i=0;i<sections.size();++i){const int w=row.getWidth()/(int)(sections.size()-i);sections[i].setBounds(row.removeFromLeft(w).reduced(1,0));}
         r.removeFromTop(4);identity.setBounds(r.removeFromTop(48));
-        const auto placeValue=[&](size_t i){auto line=r.removeFromTop(36);labels[i].setBounds(line.removeFromLeft(112));values[i].setBounds(line);};
+        const auto placeValue=[&](size_t i){auto line=r.removeFromTop(36);labels[i].setBounds(line.removeFromLeft(i<2?74:112));values[i].setBounds(line);};
         if(inspectorSection==0){placeValue(0);placeValue(1);}
         else if(inspectorSection==1)
         {
@@ -187,7 +212,7 @@ private:
         redirect.setToggleState(settings.redirectBass,juce::dontSendNotification);bass[0].setValue(settings.crossoverHz,juce::dontSendNotification);bass[1].setValue(settings.lfeLowpassHz,juce::dontSendNotification);bass[2].setValue(settings.headphoneBassMix,juce::dontSendNotification);
         source.setEnabled(editable);input.setEnabled(editable&&hasSelection());kind.setEnabled(editable&&hasSelection());
         for(auto& value:values)value.setEnabled(editable&&hasSelection());for(auto& value:bass)value.setEnabled(editable);
-        redirect.setEnabled(editable);add.setEnabled(editable&&settings.sources.size()<32);remove.setEnabled(editable&&settings.sources.size()>1);save.setEnabled(editable);syncing=false;
+        redirect.setEnabled(editable);add.setEnabled(editable&&settings.sources.size()<32);remove.setEnabled(editable&&settings.sources.size()>1);save.setEnabled(editable);syncing=false;publishSelection();
     }
     void editSelected()
     {
@@ -196,7 +221,7 @@ private:
         s.pose={values[0].getValue(),values[1].getValue(),values[2].getValue()};s.gain=(float)values[3].getValue();s.spread=(float)values[4].getValue();
         // A manually authored role cannot retain an AVR BED-only direct binding.
         if(s.kind!=SceneSourceKind::bed)s.directPort=-1;
-        canvas.refreshGeometry();canvas.repaint();edited();
+        canvas.refreshGeometry();canvas.repaint();publishSelection();edited();
     }
     void edited(){if(immediate)submit();else status.setText(juce::String::fromUTF8("아직 적용하지 않은 입력 장면입니다. 장면 적용으로 준비를 요청하세요."),juce::dontSendNotification);}
     bool submit()
@@ -261,7 +286,7 @@ private:
         SceneInputEditor& owner;juce::Point<float> centre;float radius=1;std::vector<juce::Point<float>> nodes;
     };
     SceneSettings settings;int inputs;std::function<void(const SceneSettings&)> apply;Canvas canvas;
-    bool compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
+    bool inspectorOnly=false,compact=false,immediate=false,editable=true,syncing=false,dragging=false,dragMoved=false;int selected=0,inspectorSection=0;ScenePose dragStart;
     juce::Component inspector;juce::Viewport inspectorView;juce::ComboBox source,input,kind;std::array<juce::TextButton,3> sections;
     juce::Label title,hint,sourceLabel,identity,status;std::array<juce::Label,5> labels;std::array<juce::Slider,5> values;
     std::array<juce::Label,3> bassLabels;std::array<juce::Slider,3> bass;juce::ToggleButton redirect;

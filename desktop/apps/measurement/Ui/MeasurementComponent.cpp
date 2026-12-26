@@ -600,7 +600,7 @@ public:
 
     bool refresh (bool scanDevices = false)
     {
-        if (ux_lab::isReviewMode()) {statusLabel.setText(ux_lab::disconnectedReason(),juce::dontSendNotification);return false;}
+        if (ux_lab::isReviewMode()) {statusLabel.setText(juce::String::fromUTF8("마이크를 연결한 뒤 좌우 입력을 선택하세요."),juce::dontSendNotification);return false;}
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
         auto setup = manager.getAudioDeviceSetup();
         juce::StringArray inputChannelNames;
@@ -656,7 +656,7 @@ public:
     int getPreferredHeight (int availableWidth) const noexcept
     {
         juce::ignoreUnused (availableWidth);
-        return requiredChannelCount == 1 ? 258 : 392;
+        return requiredChannelCount == 1 ? 258 : 408;
     }
 
     void setRequiredChannelCount (int count)
@@ -685,13 +685,16 @@ public:
                                  (juce::Component*) &leftInputBox, (juce::Component*) &rightInputBox })
             component->setVisible (binaural);
         if (binaural)
-            for (int role = 0; role < 2; ++role)
+        {
+            auto pair=area.removeFromTop(68);
+            for(int role=0;role<2;++role)
             {
-                auto channelRow = area.removeFromTop (32);
-                (role == 0 ? leftInputLabel : rightInputLabel).setBounds (channelRow.removeFromLeft (116));
-                (role == 0 ? leftInputBox : rightInputBox).setBounds (channelRow);
-                area.removeFromTop (8);
+                auto channel=pair.removeFromLeft(pair.getWidth()/(2-role)).reduced(3,0);
+                (role==0?leftInputLabel:rightInputLabel).setBounds(channel.removeFromTop(26));
+                (role==0?leftInputBox:rightInputBox).setBounds(channel.removeFromTop(34));
             }
+            area.removeFromTop(12);
+        }
         auto footer = area;
         swapEarsButton.setVisible (requiredChannelCount == 2);
         if (requiredChannelCount == 2)
@@ -1360,7 +1363,7 @@ int MeasurementComponent::getPreferredContentHeight (int width) const
         : getSidebarPreferredHeight (sidebarWidth);
     const auto bodyHeight = twoColumns ? juce::jmax (workspaceHeight, sidebarHeight)
                                        : workspaceHeight + measurementSectionGap + sidebarHeight;
-    return 24 + 40 + 8 + bodyHeight + 24
+    return 24 + (processorIntegrated?0:48) + bodyHeight + 24
         + (isOmnidirectionalMode() ? 0 : workflowHeader.preferredHeight (contentWidth) + 8 + earSetup.preferredHeight (contentWidth) + 8);
 }
 
@@ -1375,12 +1378,13 @@ int MeasurementComponent::getWorkspacePreferredHeight (int width) const
     const auto resultsHeight =
         measurement_ui::BinauralMeasurementCardLayout::resultsCardHeightFor (
             width, measurementSectionGap, measurementCardMinimumWidth);
-    return (measurementInputSelector != nullptr ? measurementInputSelector->getPreferredHeight (width) + measurementSectionGap : 0)
+    const bool paired=processorIntegrated&&measurementInputSelector&&width>=800;
+    return (measurementInputSelector != nullptr ? measurementInputSelector->getPreferredHeight (paired?(width-measurementSectionGap)/2:width) + measurementSectionGap : 0)
         + measurement_ui::MeasurementWorkspaceLayout::preferredHeight (
         width,
         captureHeight,
         resultsHeight,
-        measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight,
+        paired?0:measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight,
         measurementResultHeight,
         measurementSectionGap,
         measurementCardMinimumWidth);
@@ -1503,7 +1507,7 @@ void MeasurementComponent::resized()
         return;
     }
     auto area = getLocalBounds().reduced (24);
-    auto titleRow = area.removeFromTop (40);
+    auto titleRow = area.removeFromTop (processorIntegrated?0:40);
     auto modeArea = pageMode == PageMode::selectable ? titleRow.removeFromRight (420)
                                                      : juce::Rectangle<int>();
     titleLabel.setBounds (titleRow);
@@ -1517,7 +1521,7 @@ void MeasurementComponent::resized()
         measurementModeLabel.setBounds ({});
         measurementModeBox.setBounds ({});
     }
-    area.removeFromTop (8);
+    if(!processorIntegrated)area.removeFromTop(8);
 
     workflowHeader.setVisible (! isOmnidirectionalMode());
     earSetup.setVisible (! isOmnidirectionalMode());
@@ -1610,10 +1614,14 @@ void MeasurementComponent::resized()
     }
 
     liveMonitor->setVisible (true);
+    const bool paired=processorIntegrated&&measurementInputSelector&&main.getWidth()>=800;
     if (measurementInputSelector != nullptr)
     {
-        measurementInputSelector->setBounds (main.removeFromTop (measurementInputSelector->getPreferredHeight (main.getWidth())));
-        main.removeFromTop (measurementSectionGap);
+        const int cell=paired?(main.getWidth()-measurementSectionGap)/2:main.getWidth();
+        auto setup=main.removeFromTop(measurementInputSelector->getPreferredHeight(cell));
+        measurementInputSelector->setBounds(setup.removeFromLeft(cell));
+        if(paired)liveMonitor->setBounds(setup.withTrimmedLeft(measurementSectionGap));
+        main.removeFromTop(measurementSectionGap);
     }
     const auto captureHeight =
         measurement_ui::BinauralMeasurementCardLayout::captureCardHeightFor (
@@ -1625,13 +1633,13 @@ void MeasurementComponent::resized()
         main,
         captureHeight,
         resultsHeight,
-        measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight,
+        paired?0:measurement_ui::MeasurementWorkspaceLayout::preferredLiveMonitorHeight,
         measurementSectionGap,
         measurementCardMinimumWidth);
     actionsCard = workspace.captureCard;
     resultsCard = workspace.resultsCard;
     previewCard = workspace.previewCard;
-    liveMonitor->setBounds (workspace.liveMonitor);
+    if(!paired)liveMonitor->setBounds (workspace.liveMonitor);
 
     auto a = actionsCard.reduced (18);
     a.setWidth (juce::jmin (a.getWidth(), 960));

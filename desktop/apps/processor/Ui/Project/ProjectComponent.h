@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include <functional>
 #include <cstdint>
 
@@ -58,10 +59,18 @@ public:
     std::function<void()> onShowProject;
     void resized() override;
     void paint(juce::Graphics&) override;
-    static constexpr int height=64;
+    static constexpr int height=42;
+    void setDark(bool dark)
+    {
+        theme.dark=dark;
+        summary.setColour(juce::Label::textColourId,theme.ink());
+        status.setColour(juce::Label::textColourId,theme.secondary());
+        repaint();
+    }
 private:
     void refresh();
     juce::Component::SafePointer<ProjectComponent> project;
+    ui::StudioTheme theme;
     juce::Label summary,status;
     juce::TextButton open{juce::String::fromUTF8("열기...")},save{juce::String::fromUTF8("저장")},saveAs{juce::String::fromUTF8("다른 이름으로 저장...")},details{juce::String::fromUTF8("새 프로젝트")},cancel{juce::String::fromUTF8("열기 취소")};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProjectToolbarComponent)

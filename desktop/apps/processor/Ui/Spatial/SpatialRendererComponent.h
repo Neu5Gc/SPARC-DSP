@@ -10,6 +10,7 @@
 
 #include <atomic>
 
+namespace xtc { class AudioEngine; }
 namespace xtc::ui {class InlineFeatureHost;}
 
 namespace xtc::spatial
@@ -20,6 +21,7 @@ class SceneInputEditor;
 class SpatialRendererComponent final : public juce::Component, public ui::InlineFeaturePresenter, private juce::Timer
 {
 public:
+    void bindStudioEngine(AudioEngine&);
     explicit SpatialRendererComponent(SpatialConfiguration&);
     ~SpatialRendererComponent() override;
     std::function<void(const SpatialConfiguration&)> onApplyPreset;
@@ -173,6 +175,7 @@ private:
     std::unique_ptr<xtc::HeadphonePresetControls> headphonePresets;
     juce::Label assetsTitle, brirAssetLabel{{},"BRIR"}, orirAssetLabel{{},"ORIR"};
     juce::TextEditor brirAssets, orirAssets;
+    std::unique_ptr<juce::Component> studioDsp;
     juce::TextButton viewSwitch;
     std::unique_ptr<SceneView> scene;
     std::unique_ptr<SceneInputEditor> sceneEditor;

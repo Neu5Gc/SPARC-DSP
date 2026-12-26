@@ -1,4 +1,5 @@
 #include "SpatialRendererComponent.h"
+#include "Audio/Engine/AudioEngine.h"
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
 #include "Spatialization/SphericalHrtfBank.h"
 #include "SceneInputEditor.h"
@@ -35,6 +36,69 @@ void syncControl(Control& control,Value value,bool force,Setter setter)
     {setter();properties.set(key,latest);}
 }
 }
+// All polling and control edits stay on the message thread. AudioEngine owns
+// the atomic settings and reports the last callback's uncertainty snapshot.
+class StudioDspPanel final : public juce::Component, private juce::Timer
+{
+    using Flag=bool NextGenDspSettings::*;
+    static constexpr Flag flags[]={&NextGenDspSettings::robustPoseTracker,&NextGenDspSettings::dualPathUpmixer,
+        &NextGenDspSettings::fine32DynamicRenderer,&NextGenDspSettings::anchorXtcRenderer};
+    AudioEngine& engine;
+    juce::ComboBox& processing;
+    std::array<juce::ToggleButton,4> switches;
+    juce::Label sigma;
+public:
+    StudioDspPanel(AudioEngine& owner,juce::ComboBox& mode):engine(owner),processing(mode)
+    {
+        addAndMakeVisible(processing);
+        const char* names[]={"RobustPoseTracker","DualPathUpmixer","Fine32DynamicRenderer","AnchorXtcRenderer"};
+        for(size_t i=0;i<switches.size();++i)
+        {
+            auto& b=switches[i];addAndMakeVisible(b);b.setButtonText(names[i]);b.setComponentID("nextGen."+juce::String(names[i]));
+            b.onClick=[this,i]
+            {
+                auto settings=engine.getNextGenDspSettings();
+                settings.*flags[i]=switches[i].getToggleState();
+                engine.setNextGenDspSettings(settings);timerCallback();
+            };
+        }
+        addAndMakeVisible(sigma);sigma.setFont(juce::FontOptions(14.f));sigma.setComponentID("nextGen.sigma");
+        timerCallback();
+    }
+    void visibilityChanged() override
+    {
+        if(isShowing()){timerCallback();startTimerHz(10);}else stopTimer();
+    }
+    void timerCallback() override
+    {
+        const auto settings=engine.getNextGenDspSettings();
+        for(size_t i=0;i<switches.size();++i)switches[i].setToggleState(settings.*flags[i],juce::dontSendNotification);
+        const auto v=engine.getNextGenSigma();
+        const auto value=!settings.robustPoseTracker?juce::String::fromUTF8("추적 꺼짐"):
+            (v.flags&head_tracking::PoseUncertaintySnapshot::invalid)?juce::String::fromUTF8("추적 입력 대기"):
+            juce::String(v.sigma_pos_mm,2)+" mm   /   "+juce::String(v.sigma_rot_deg,2)+juce::String::fromUTF8("°");
+        sigma.setText("Sigma   "+value,juce::dontSendNotification);
+    }
+    void paint(juce::Graphics& g) override
+    {
+        auto area=getLocalBounds();
+        ui::StudioTheme::card(g,area.removeFromTop(92),juce::String::fromUTF8("공간화 · 업믹스"));
+        ui::StudioTheme::card(g,area.withTrimmedTop(12),juce::String::fromUTF8("차세대 R&D DSP 엔진"));
+    }
+    void resized() override
+    {
+        auto area=getLocalBounds().reduced(16,0);
+        processing.setBounds(area.withY(43).withHeight(34));
+        area.removeFromTop(147);
+        for(auto& b:switches)b.setBounds(area.removeFromTop(30));
+        sigma.setBounds(area.removeFromTop(28));
+    }
+};
+void SpatialRendererComponent::bindStudioEngine(AudioEngine& engine)
+{
+    studioDsp=std::make_unique<StudioDspPanel>(engine,processing);
+    panel.addChildComponent(*studioDsp);
+}
 class SpatialRendererComponent::SceneView final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -55,6 +119,13 @@ public:
         juce::Rectangle<int> label;
     };
     bool compact=false;
+    void selectSource(const SceneSource* source)
+    {
+        direction.reset();
+        if(source&&source->kind!=SceneSourceKind::lfe)
+            direction=ListeningRoomProjection::fromPose(source->pose.azimuth,source->pose.elevation,1.);
+        repaint();
+    }
     void refresh(const SpatialConfiguration& c)
     {
         points.clear();measured=!c.virtualBrirs.empty();room.extent=1.;
@@ -112,9 +183,8 @@ public:
     }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(ui::bodyColour());g.setColour(ui::textColour());g.setFont(16.f);
-        g.drawText(measured?juce::String::fromUTF8("가상 청취실 · BRIR 방향"):juce::String::fromUTF8("가상 청취실 · 스피커 배치"),
-                   getLocalBounds().removeFromTop(28),juce::Justification::centred);
+        ui::StudioTheme::card(g,getLocalBounds(),juce::String::fromUTF8(measured?"3D 청취실 · BRIR 방향":"3D 청취실"));
+        g.setColour(ui::textColour());
         if(room.bounds.isEmpty())return;
         g.setFont(14.f);
         g.setColour(ui::mutedTextColour());
@@ -130,6 +200,15 @@ public:
             room.drawSpeaker(g,p.position,p.azimuth,p.elevation);
         }
         if(!listenerDrawn)room.drawListener(g);
+        if(direction)
+        {
+            // Indicate direction independently of the calibrated speaker geometry.
+            const auto p=room.project(*direction);
+            g.setColour(juce::Colour(0xff0ea5cc));
+            g.drawLine(juce::Line<float>(room.project({0,0,0}),p),1.6f);
+            g.drawEllipse(p.x-10,p.y-10,20.f,20.f,2.f);
+            g.fillEllipse(p.x-3,p.y-3,6.f,6.f);
+        }
         for(const auto& p:points)
         {
             if(!p.label.isEmpty())
@@ -141,13 +220,14 @@ public:
         }
     }
 private:
+    std::optional<ListeningRoomProjection::Position> direction;
     ListeningRoomProjection room;
     std::vector<Point> points;
     bool measured=false;
     double startYaw=0,startPitch=0;
     void updateLayout()
     {
-        room.bounds=getLocalBounds().withTrimmedTop(30).withTrimmedBottom(24).reduced(5).toFloat();
+        room.bounds=getLocalBounds().withTrimmedTop(48).withTrimmedBottom(32).reduced(5).toFloat();
         std::stable_sort(points.begin(),points.end(),[this](const Point& a,const Point& b)
         {return room.depthOf(a.position)<room.depthOf(b.position);});
         for(auto& p:points)
@@ -567,6 +647,7 @@ void SpatialRendererComponent::refreshSceneEditor()
                 safe->sceneEditorIdentity.clear();
                 if(safe->onDraftEdited)safe->onDraftEdited();safe->scheduleApply();
             });
+        sceneEditor->selectionChanged=[this](const SceneSource* selected){scene->selectSource(selected);};
         sceneEditor->setImmediateApply(true);sceneEditor->setCompactLayout(true);panel.addAndMakeVisible(*sceneEditor);
     }
     if(sceneEditorIdentity!=identity)
@@ -574,7 +655,7 @@ void SpatialRendererComponent::refreshSceneEditor()
         sceneEditor->setScene(configuration.scene,configuration.inputCount,configuration.directPcmSideSurround,hardware);
         sceneEditorIdentity=identity;
     }
-    sceneEditor->setVisible(!viewSwitch.isVisible()||viewSwitch.getToggleState());
+    sceneEditor->setVisible(workspaceSurface==WorkspaceSurface::speakerVirtualization);
 }
 bool SpatialRendererComponent::openHeadphoneCorrection(const juce::File& measurement)
 {
@@ -1365,7 +1446,8 @@ void SpatialRendererComponent::resized()
     {
         // Primary actions stay on the visible left edge even when a deep
         // editor requires horizontal overflow in the narrow outer viewport.
-        if(workspaceSurface==WorkspaceSurface::speakerVirtualization){processing.setBounds(header.removeFromLeft(220));header.removeFromLeft(10);}
+
+        if(!studioDsp&&workspaceSurface==WorkspaceSurface::speakerVirtualization){processing.setBounds(header.removeFromLeft(220));header.removeFromLeft(10);}
         if(reportButton.isVisible()){reportButton.setBounds(header.removeFromLeft(165));header.removeFromLeft(12);}
         status.setBounds(header);
     }
@@ -1405,9 +1487,8 @@ void SpatialRendererComponent::resized()
     const bool resolveHrtf=measuredHeadphones&&configuration.learnedHrtfEnabled;
     const bool fieldVisible=spatialMode||trackedStereo||resolveHrtf;
     const bool assets=(spatialMode||virtualStereo)&&!workbenchMode;
-    const int monitorWidth=inner>=1150?340:300,basisSide=360;
-    const bool stackedWorkbench=workbenchMode&&inner<900;
-    const int listeningWidth=workbenchMode?(stackedWorkbench?inner:monitorWidth):leftWidth-36;
+    const int monitorWidth=juce::jlimit(276,410,inner/3);
+    const int listeningWidth=workbenchMode?inner:leftWidth-36;
     const int listeningControlsHeight=listeningControls.getPreferredHeight(listeningWidth);
     const int listeningHeight=listeningControlsHeight;
     const int monitorAllowance=workbenchMode?0:266;
@@ -1420,12 +1501,8 @@ void SpatialRendererComponent::resized()
     const bool showXtc=destination.getSelectedId()==2&&speakerXtc.getToggleState()&&(!workbenchMode||workspaceSurface==WorkspaceSurface::speakerPhysicalXtc);
     const int tools=showXtc&&outputTools&&outputHeight?outputHeight(inner):0;
     const bool editableScene=sceneEditor&&sceneEditor->isSceneEditable();
-    const bool roomIsPrimary=workbenchMode&&!editableScene;
-    const bool wideHierarchy=workbenchMode&&editableScene&&inner>=720+monitorWidth+basisSide+32;
-    const int wideEditorWidth=std::min(820,inner-monitorWidth-basisSide-32);
-    const int wideFieldX=32+wideEditorWidth,wideFieldWidth=inner-wideEditorWidth-16;
-    const int fieldWidth=wideHierarchy?wideFieldWidth:inner;
-    const int gridColumns=wideHierarchy?(fieldWidth>=1200?3:fieldWidth>=762?2:1):width>=1800?3:width>=1100?2:1;
+    const int fieldWidth=inner;
+    const int gridColumns=width>=1800?3:width>=1100?2:1;
     std::array<size_t,12> fieldIndices{};std::array<size_t,17> roomIndices{};int fieldCount=0,roomCount=0;
     for(size_t i=0;i<parameters.size();++i)if(fieldParameterVisible(i))fieldIndices[(size_t)fieldCount++]=i;
     for(size_t i=0;i<roomParameters.size();++i)if(roomParameterVisible(i))roomIndices[(size_t)roomCount++]=i;
@@ -1436,23 +1513,17 @@ void SpatialRendererComponent::resized()
     const bool referenceVisible=fieldVisible||decoderReference.getSelectedId()==2;
     const int referenceHeight=referenceVisible?74:0;
     const int fieldHeight=(fieldVisible?((modelledActive||trackedStereo||resolveHrtf)?164:88)+36*gridRows+(showRoom?38+36*roomRows:0)+78+directionalHeight:referenceVisible?24:0)+referenceHeight;
-    const bool basisColumn=inner>=1280;
+
     const bool sourceActions=workbenchMode&&(spatialMode||virtualStereo);
-    const bool presetChoices=candidates.getNumItems()>1;
-    const bool switchable=workbenchMode&&editableScene&&!basisColumn;
-    const bool showRoomView=switchable&&!viewSwitch.getToggleState();
+
+    const bool switchable=workbenchMode&&editableScene;
+    const bool showRoomView=!switchable||!viewSwitch.getToggleState();
     viewSwitch.setVisible(switchable);
-    viewSwitch.setButtonText(juce::String::fromUTF8(showRoomView?"입력 소스 편집":"3D 청취실 보기"));
-    const int actionHeight=workbenchMode&&spatialMode?(presetChoices&&inner<620?92:40):0;
-    const int switchY=std::max(actionHeight,sourceActions?(spatialMode&&inner<880?(inner<620?120:80):40):0);
-    const int presetHeight=switchable?switchY+40:actionHeight;
-    if(switchable)viewSwitch.setBounds(16,12+switchY,180,34);
-    // Enlarged side-by-side maps belong only to the wide hierarchy. Preserve
-    // the 420px intermediate stack and the compact 396px side-by-side editor,
-    // so its core field controls remain directly after the first work area.
-    const int sceneHeight=roomIsPrimary?juce::jlimit(250,600,viewport.getHeight()/2):sceneEditor&&wideHierarchy?sceneEditor->getPreferredContentHeight(wideEditorWidth)
-        :sceneEditor&&stackedWorkbench&&inner<560?sceneEditor->getPreferredContentHeight(inner):stackedWorkbench?420:396;
-    const int workbenchHeight=workbenchMode?(wideHierarchy?std::max(basisSide,listeningHeight+188):stackedWorkbench?sceneHeight+listeningHeight+180+56:std::max(sceneHeight+24,listeningHeight+212))+presetHeight:0;
+    viewSwitch.setButtonText(juce::String::fromUTF8(showRoomView?"2D 소스 배치":"3D 청취실"));
+    const int presetHeight=workbenchMode&&spatialMode?(inner<620?132:inner<880?92:48):0;
+    const int sceneHeight=std::max(554,viewport.getHeight()-presetHeight-32);
+    const int mainHeight=showRoomView?sceneHeight:std::max(sceneHeight,sceneEditor->getPreferredContentHeight(inner)+354);
+    const int workbenchHeight=workbenchMode?presetHeight+mainHeight+listeningHeight+216:0;
     const int contentHeight=16+topHeight+16+fieldHeight+(tools?tools+42:0)+workbenchHeight+(workbenchMode?208:0);
     if(!workbenchMode)panel.setSize(width,std::max(contentHeight,viewport.getHeight()));
     if(inputMonitor)inputMonitor->setBounds(16,16,leftWidth,254);
@@ -1471,7 +1542,7 @@ void SpatialRendererComponent::resized()
     virtualXtcSettings.setVisible(virtualStereo&&!workbenchMode);
     if(virtualStereo){auto controls=left.removeFromTop(32);if(listeningTracking)trackingButton.setBounds(controls.removeFromRight(150));virtualXtcSettings.setBounds(controls);}
     else left.removeFromTop(8);
-    sourceLabel.setVisible(false);candidates.setVisible(spatialMode&&(!workbenchMode||presetChoices));loadButton.setVisible(spatialMode);
+    sourceLabel.setVisible(false);candidates.setVisible(spatialMode&&(!workbenchMode||candidates.getNumItems()>1));loadButton.setVisible(spatialMode);
     importButton.setVisible((spatialMode||virtualStereo)&&!workbenchMode);
     exportInstalledButton.setVisible(exportAlias&&(spatialMode||virtualStereo)&&headphones);
     if(spatialMode||virtualStereo)
@@ -1502,7 +1573,7 @@ void SpatialRendererComponent::resized()
     }
     panel.cards={sourceCard,fieldHeight>0?juce::Rectangle<int>(16,32+topHeight,inner,fieldHeight):juce::Rectangle<int>{}};
     panel.repaint();
-    auto field=juce::Rectangle<int>(wideHierarchy?wideFieldX:16,32+topHeight,fieldWidth,fieldHeight).reduced(12,6);
+    auto field=juce::Rectangle<int>(16,32+topHeight,fieldWidth,fieldHeight).reduced(12,6);
     decoderReference.setVisible(referenceVisible);decoderReferenceStatus.setVisible(referenceVisible);
     if(referenceVisible)
     {decoderReference.setBounds(field.removeFromTop(32));field.removeFromTop(2);decoderReferenceStatus.setBounds(field.removeFromTop(36));field.removeFromTop(4);}
@@ -1584,14 +1655,14 @@ void SpatialRendererComponent::resized()
             }
         }
         if(!panel.cards[1].isEmpty())panel.cards[1].translate(0,workbenchHeight-topHeight);
-        if(wideHierarchy&&!panel.cards[1].isEmpty())panel.cards[1]={wideFieldX,32+workbenchHeight,wideFieldWidth,fieldHeight};
+
         if(referenceVisible)
         {
             const int referenceY=32+workbenchHeight+fieldHeight-referenceHeight;
-            decoderReference.setBounds(wideHierarchy?wideFieldX+12:28,referenceY,fieldWidth-24,32);
-            decoderReferenceStatus.setBounds(wideHierarchy?wideFieldX+12:28,referenceY+34,fieldWidth-24,36);
+            decoderReference.setBounds(28,referenceY,fieldWidth-24,32);
+            decoderReferenceStatus.setBounds(28,referenceY+34,fieldWidth-24,36);
         }
-        const int editorWidth=wideHierarchy?wideEditorWidth:stackedWorkbench?inner:basisColumn?std::min(780,inner-monitorWidth-272):inner-monitorWidth-16;
+
         if(candidates.isVisible())
         {
             if(inner<620){candidates.setBounds(16,12,inner,34);loadButton.setBounds(16,52,inner,34);}
@@ -1604,21 +1675,29 @@ void SpatialRendererComponent::resized()
             const int x=spatialMode&&inner>=880?630:16;
             importButton.setBounds(x,y,std::min(232,inner-(x-16)),34);
         }
-        if(sceneEditor){sceneEditor->setVisible(editableScene&&!showRoomView);sceneEditor->setBounds(16,16+presetHeight,editorWidth,stackedWorkbench||wideHierarchy?sceneHeight:workbenchHeight-presetHeight-24);}
-        const int monitorX=stackedWorkbench?16:16+inner-monitorWidth;
-        const int listeningY=stackedWorkbench?32+presetHeight+sceneHeight:16+presetHeight;
-        listeningControls.setVisible(true);listeningControls.setBounds(monitorX,listeningY,listeningWidth,listeningControlsHeight);
-
-        if(inputMonitor){inputMonitor->setVisible(true);inputMonitor->setBounds(monitorX,listeningY+8+listeningHeight,listeningWidth,180);}
-        const int coreBottom=std::max(32+workbenchHeight+fieldHeight,wideHierarchy?16+presetHeight+sceneHeight:0);
-        if(wideHierarchy&&tools){outputToolsTitle.setBounds(16,coreBottom+16,inner,34);outputTools->setBounds(16,coreBottom+54,inner,tools);}
+        const int monitorX=16+inner-monitorWidth,top=16+presetHeight;
+        const int roomWidth=inner-monitorWidth-14;
+        scene->setVisible(showRoomView);
+        scene->setBounds(16,top,roomWidth,sceneHeight);
+        if(sceneEditor)
+        {
+            sceneEditor->setInspectorOnly(showRoomView);
+            sceneEditor->setVisible(true);
+            sceneEditor->setBounds(showRoomView?juce::Rectangle<int>(monitorX,top,monitorWidth,230)
+                :juce::Rectangle<int>(16,top+44,inner,mainHeight-354));
+        }
+        if(studioDsp)
+        {
+            studioDsp->setVisible(true);
+            studioDsp->setBounds(monitorX,showRoomView?top+242:top+mainHeight-304,monitorWidth,304);
+        }
+        viewSwitch.setBounds(16+(showRoomView?roomWidth:inner)-132,top+8,120,32);
+        viewSwitch.toFront(false);
+        const int listeningY=top+mainHeight+24;
+        listeningControls.setVisible(true);listeningControls.setBounds(16,listeningY,inner,listeningControlsHeight);
+        if(inputMonitor){inputMonitor->setVisible(true);inputMonitor->setBounds(16,listeningY+8+listeningHeight,inner,180);}
+        const int coreBottom=32+workbenchHeight+fieldHeight;
         int detailY=layoutFieldImpulsePreview(coreBottom+(tools?tools+42:0)+16,inner);
-        scene->setVisible(!switchable||showRoomView);
-        if(showRoomView)scene->setBounds(16,16+presetHeight,editorWidth,sceneHeight);
-        else if(roomIsPrimary)scene->setBounds(16,16+presetHeight,stackedWorkbench?inner:inner-monitorWidth-16,sceneHeight);
-        else if(wideHierarchy)scene->setBounds(wideFieldX,16+presetHeight,basisSide,basisSide);
-        else if(basisColumn)scene->setBounds(32+editorWidth,16+presetHeight,monitorX-editorWidth-32-16,workbenchHeight-presetHeight-24);
-        else scene->setBounds({});
         destination.setVisible(false);outputLabel.setVisible(false);
         sceneButton.setVisible(false);eqButton.setVisible(false);sourceButton.setVisible(false);timingButton.setVisible(false);trackingButton.setVisible(false);panel.repaint();
 

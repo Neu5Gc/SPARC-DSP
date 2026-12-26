@@ -281,6 +281,7 @@ public:
 
         auto rendererToAdd=std::make_unique<spatial::SpatialRendererComponent>(session->configuration());
         renderer=rendererToAdd.get();
+        renderer->bindStudioEngine(engineToUse);
         renderer->onHeadTrackingRequested=[this]{if(!ui::usesCanonicalNavigation(*this))tabs.setCurrentTabIndex(ui::spatial_tabs::headTracking);};
         auto monitor=std::make_unique<LiveInputMonitorComponent>(engineToUse);
         monitor->dockShowsPending=true;
@@ -1453,12 +1454,19 @@ public:
         workbench=std::make_unique<ui::SignalWorkbench>(tabs,*playbackOutputs);
         workbench->themeChanged=[this](bool dark)
         {
-            projectToolbar.setComponentEffect(dark?&toolbarPalette:nullptr);
+            projectToolbar.setDark(dark);
             if(auto* window=findParentComponentOfClass<juce::DocumentWindow>())
                 window->setBackgroundColour(dark?juce::Colour(0xff1e1f22):juce::Colour(0xffe3e5e8));
         };
         workbench->themeChanged(true);
         auto& assignments=roomCorrectionPage->detachOutputAssignments();
+        assignments.hasDevice=[this]{return !ux_lab::isReviewMode()&&audioEngine.getActiveOutputChannelCount()>0;};
+        assignments.onAudioDevicesRequested=[this]{if(workbench)workbench->go(ui::WorkbenchPage::preferences);};
+        workbench->displayMode=[safe=juce::Component::SafePointer<SpeakerLayoutComponent>(&assignments)](const juce::String& label)
+        {
+            if(safe&&safe->modeLabel!=label){safe->modeLabel=label;safe->repaint();}
+        };
+
         const juce::Component::SafePointer<SpeakerLayoutComponent> assignmentOwner(&assignments);
         spatialPage->sweepMeasurement(false).setPlaybackSource([this]() -> const PlaybackOutputState*
         {
@@ -1538,7 +1546,7 @@ public:
         };
         workbench->onReviewOutput=[this]
         {if(workbench)workbench->showPlaybackOutputReview();mixPage->getContent().showOutputReview();};
-        addAndMakeVisible(*workbench);
+        addAndMakeVisible(*workbench);projectToolbar.toFront(false);
         failConstructionAt (ConstructionFailurePoint::afterWorkbenchAttached,
                             dynamic_cast<ProjectComponent*> (tabs.getTabContentComponent (4)));
 
@@ -1711,9 +1719,11 @@ public:
 
     void resized() override
     {
-        auto area=getLocalBounds();projectToolbar.setBounds(area.removeFromTop(ProjectToolbarComponent::height));
+        auto area=getLocalBounds();
+
         if(setupReturnBanner.isVisible())setupReturnBanner.setBounds(area.removeFromTop(setupReturnBanner.getPreferredHeight(getWidth())));
         else setupReturnBanner.setBounds({});
+        projectToolbar.setBounds(area.getX(),area.getY(),std::max(1,area.getWidth()-300),ProjectToolbarComponent::height);
         if(workbench)workbench->setBounds(area);
     }
 
@@ -1753,6 +1763,40 @@ public:
     }
     bool showReviewRoute(const juce::String& route)
     {
+        if(ux_lab::isReviewMode()&&workbench&&route.startsWith("rev5-"))
+        {
+            workbench->setDark(route!="rev5-light");
+            if(route=="rev5-measurement")return showReviewRoute("binaural");
+            if(route=="rev5-light")return showReviewRoute("spatial");
+            if(route=="rev5-spatial")
+            {
+                if(!showReviewRoute("spatial"))return false;
+                auto& renderer=spatialPage->rendererControls();
+                // Exercise the visible controls in the disconnected review process only.
+                const auto bits=[this]
+                {
+                    const auto s=audioEngine.getNextGenDspSettings();
+                    return int(s.robustPoseTracker)+2*int(s.dualPathUpmixer)+4*int(s.fine32DynamicRenderer)+8*int(s.anchorXtcRenderer);
+                };
+                const auto original=audioEngine.getNextGenDspSettings();
+                const int initial=bits();
+                int mask=1;
+                for(auto name:{"RobustPoseTracker","DualPathUpmixer","Fine32DynamicRenderer","AnchorXtcRenderer"})
+                {
+                    auto* b=dynamic_cast<juce::Button*>(reviewVisibleControl(renderer,"nextGen."+juce::String(name)));
+                    if(!b||!b->isEnabled())return false;
+                    const bool before=b->getToggleState();
+                    b->setToggleState(!before,juce::sendNotificationSync);
+                    const bool isolated=bits()==(initial^mask);
+                    b->setToggleState(before,juce::sendNotificationSync);
+                    if(!isolated||bits()!=initial){audioEngine.setNextGenDspSettings(original);return false;}
+                    mask*=2;
+                }
+                return reviewVisibleControl(renderer,"nextGen.sigma")!=nullptr;
+            }
+            if(route=="rev5-devices")return showReviewRoute("options");
+            return showReviewRoute(route.substring(5));
+        }
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("studio-"))
         {
             workbench->setDark(route!="studio-light");
@@ -1874,7 +1918,7 @@ public:
         }
         ++reviewRouteGeneration;
         using P=ui::WorkbenchPage;
-        const std::pair<const char*,P> routes[]={{"home",P::renderer},{"setup",P::setup},{"playback",P::playback},{"input",P::input},{"content-eq",P::inputTone},
+        const std::pair<const char*,P> routes[]={{"binaural",P::binauralMeasurement},{"routing",P::playback},{"home",P::renderer},{"setup",P::setup},{"playback",P::playback},{"input",P::input},{"content-eq",P::inputTone},
             {"spatial",P::renderer},{"xtc",P::xtc},{"xtc-report",P::analysis},{"source-mimo",P::sourceMimo},{"lowband",P::subs},{"crossover",P::crossover},{"output-mimo",P::outputMatrix},{"assignments",P::assignments},{"measurement",P::roomMeasurement},{"tracking",P::tracking},{"rc",P::correction},
             {"project",P::project},{"export",P::exportIr},{"options",P::preferences},{"audio-status",P::audioStatus},
             {"spatial-measurement",P::layoutMeasurement},{"headphone-measurement",P::headphoneMeasurement},{"worn-measurement",P::wornMeasurement}};
@@ -2301,6 +2345,7 @@ private:
             if(audioEngine.takeDockOutputProtection())dockProtectionUntil=now+2500;
             if(d.audioRunning&&d.callbackLateCount>dockLateCallbacks)dockLateUntil=now+2500;
             dockLateCallbacks=d.callbackLateCount;
+            meterPeak=d.audioRunning&&!stale?peak:-160.f;
             dockMeterText=juce::String::fromUTF8("출력 피크 ")+(d.audioRunning&&!stale&&peak>-160.f?juce::String(peak,1)+" dBFS":juce::String::fromUTF8("—"));
             if(d.audioRunning&&!stale&&dockProtectionUntil>now)dockMeterText+=juce::String::fromUTF8(" · 출력 보호 작동");
             if(!transaction&&!makeup&&audioEngine.hasInputCeiling())
@@ -2314,6 +2359,8 @@ private:
                 dockMeterText+=juce::String::fromUTF8(" · 오디오 처리 시간 초과 (허용 ")+juce::String(d.callbackBudgetMs,2)+" ms)";
             nextDockMeterUpdate=now+350;
         }
+        result.connected=!ux_lab::isReviewMode()&&audioEngine.getActiveOutputChannelCount()>0;
+        result.peak=meterPeak;
         result.outputMeter=dockMeterText;
         result.detail=transaction?juce::String::fromUTF8("프로젝트의 필터와 출력 경로 복원 중")
             :d.playbackOutputHeld?juce::String::fromUTF8("선택한 출력 설정 적용 대기")
@@ -2360,10 +2407,11 @@ private:
     PlaybackCallbackProgress dockCallbackProgress;
     double nextDockMeterUpdate=0,dockProtectionUntil=0,dockLateUntil=0;
     std::uint64_t dockLateCallbacks=0;
+    float meterPeak=-160.f;
     juce::String dockMeterText;
     std::unique_ptr<ui::SignalWorkbench> workbench;
     std::unique_ptr<ProjectController> projectController;
-    ui::EditorPalette toolbarPalette{ui::StudioTheme{}};
+
     ProjectToolbarComponent projectToolbar;
     SetupReturnBanner setupReturnBanner;
     ui::TabPageEditLock playbackEditingLock;
@@ -2600,6 +2648,8 @@ juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
 {
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};
+    if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rev5-review"))
+        return {"rev5-routing","rev5-spatial","rev5-xtc","rev5-measurement","rev5-devices","rev5-light"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--studio-review"))
         return {"studio-dark","studio-light","studio-room","studio-source"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--journey-review"))

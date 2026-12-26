@@ -66,7 +66,8 @@ bool ProjectComponent::performAction(Action action)
 juce::String ProjectComponent::getSummary() const
 {
     const auto name=presentedFile==juce::File{}?juce::String(juce::String::fromUTF8("제목 없는 프로젝트")):presentedFile.getFileNameWithoutExtension();
-    return name+" | "+(presentedDirty?juce::String::fromUTF8("수정됨"):presentedFile==juce::File{}?juce::String::fromUTF8("제목 없음"):juce::String::fromUTF8("저장됨"));
+    if(presentedFile==juce::File{}&&!presentedDirty)return name;
+    return name+(presentedDirty?juce::String::fromUTF8(" · 수정됨"):juce::String::fromUTF8(" · 저장됨"));
 }
 void ProjectComponent::setCancellationAvailable(bool available)
 {canCancel=available;cancelButton.setVisible(available&&!toolbarManaged);cancelButton.setEnabled(available&&!confirmationPending);resized();if(onPresentationChanged)onPresentationChanged();}
@@ -123,7 +124,7 @@ void ProjectComponent::resized()
 
 ProjectToolbarComponent::ProjectToolbarComponent()
 {
-    setComponentID("project.toolbar");
+    setComponentID("project.toolbar");setLookAndFeel(&theme);
     for(auto* label:{&summary,&status})
     {addAndMakeVisible(*label);label->setColour(juce::Label::textColourId,ui::textColour());}
     summary.setComponentID("project.toolbar.summary");status.setComponentID("project.toolbar.status");
@@ -131,7 +132,7 @@ ProjectToolbarComponent::ProjectToolbarComponent()
     int index=0;
     for(auto* button:{&open,&save,&saveAs,&details})
     {addAndMakeVisible(*button);ui::styleSecondaryButton(*button);button->setComponentID("project.toolbar.action."+juce::String(index++));}
-    ui::stylePrimaryButton(save);
+    saveAs.setButtonText("...");open.setButtonText(juce::String::fromUTF8("열기"));
     open.setTooltip(juce::String::fromUTF8("프로젝트 열기"));save.setTooltip(juce::String::fromUTF8("프로젝트 저장"));saveAs.setTooltip(juce::String::fromUTF8("프로젝트 다른 이름으로 저장"));
     open.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::open);};
     save.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::save);};
@@ -141,7 +142,7 @@ ProjectToolbarComponent::ProjectToolbarComponent()
     cancel.onClick=[this]{if(project)project->cancelOperation();};
 }
 ProjectToolbarComponent::~ProjectToolbarComponent()
-{if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}}
+{setLookAndFeel(nullptr);if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}}
 void ProjectToolbarComponent::bind(ProjectComponent& page)
 {
     if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}
@@ -158,20 +159,31 @@ void ProjectToolbarComponent::refresh()
     if(summary.getText()!=title)summary.setText(title,juce::dontSendNotification);
     const auto brief=message.upToFirstOccurrenceOf(juce::String::fromUTF8(" (수정됨: "),false,false);
     if(status.getText()!=brief)status.setText(brief,juce::dontSendNotification);
-    summary.setTooltip(title);status.setTooltip(message);
-    summary.setColour(juce::Label::textColourId,ui::textColour());
+    summary.setTooltip(title+"\n"+message);status.setTooltip(message);
+    resized();
+    summary.setColour(juce::Label::textColourId,theme.ink());
     for(auto* button:{&open,&save,&saveAs,&details})button->setEnabled(project->actionsAvailable());
     const bool showCancel=project->cancellationAvailable();
     if(cancel.isVisible()!=showCancel){cancel.setVisible(showCancel);resized();}
 }
-void ProjectToolbarComponent::paint(juce::Graphics& g){g.fillAll(ui::cardColour());}
+void ProjectToolbarComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme.bar());
+    auto tile=getLocalBounds().reduced(10,6).removeFromLeft(30);
+    g.setColour(juce::Colour(0xff5865f2));g.fillRoundedRectangle(tile.toFloat(),7.f);
+    g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(15.f,juce::Font::bold));
+    g.drawText("SP",tile,juce::Justification::centred);
+    g.setColour(theme.ink());g.drawText("SPARC DSP",48,0,94,getHeight(),juce::Justification::centredLeft);
+}
 void ProjectToolbarComponent::resized()
 {
-    auto area=getLocalBounds().reduced(14,4);
-    if(cancel.isVisible()){cancel.setBounds(area.removeFromRight(104).reduced(2,2));area.removeFromRight(6);}
-    saveAs.setBounds(area.removeFromRight(184).reduced(2,2));area.removeFromRight(6);
-    for(auto* button:{&save,&open,&details})
-    {button->setBounds(area.removeFromRight(button==&details?104:76).reduced(2,2));area.removeFromRight(6);}
-    summary.setBounds(area.removeFromTop(20));status.setBounds(area);
+    auto area=getLocalBounds().reduced(6,5).withTrimmedLeft(134);
+    if(cancel.isVisible())cancel.setBounds(area.removeFromRight(86));
+    saveAs.setBounds(area.removeFromRight(52).reduced(2,0));
+    for(auto* button:{&save,&open,&details})button->setBounds(area.removeFromRight(button==&details?102:64).reduced(2,0));
+    summary.setFont(juce::FontOptions(14.f));
+    const bool showStatus=status.getText().isNotEmpty()&&area.getWidth()>210;
+    status.setBounds(showStatus?area.removeFromRight(area.getWidth()/2):juce::Rectangle<int>{});
+    status.setFont(juce::FontOptions(13.f));summary.setBounds(area);
 }
 }

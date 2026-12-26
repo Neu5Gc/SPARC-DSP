@@ -1,4 +1,5 @@
 #pragma once
+#include "Ui/MainWindow/StudioTheme.h"
 
 #include "JuceIncludes.h"
 #include "Audio/Engine/AudioEngine.h"
@@ -31,7 +32,7 @@ public:
             label->setJustificationType (juce::Justification::centredLeft);
         }
         speakerCountLabel.setText (juce::String::fromUTF8("스피커"), juce::dontSendNotification);
-        subCountLabel.setText (juce::String::fromUTF8("SUB 개수"), juce::dontSendNotification);
+        subCountLabel.setText (juce::String::fromUTF8("SUB"), juce::dontSendNotification);
         trCountLabel.setText ("TR", juce::dontSendNotification);
         requiredLabel.setFont (juce::FontOptions (18.0f));
         statusLabel.setFont (juce::FontOptions (18.0f));
@@ -67,8 +68,13 @@ public:
             routing.showSceneEndpoint(-1,editLayout3d);
         };
         addAndMakeVisible(audioDevices);audioDevices.setComponentID("outputAssignments.audioDevices");
-        ui::styleSecondaryButton(audioDevices);
-        audioDevices.onClick=[this]{if(!ui::usesCanonicalNavigation(*this)&&onAudioDevicesRequested)onAudioDevicesRequested();};
+        ui::stylePrimaryButton(audioDevices);
+        for(auto* b:{&audioDevices,&applyButton})
+        {
+            b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff5865f2));
+            b->setColour(juce::TextButton::textColourOffId,juce::Colour(0xfff8f9ff));
+        }
+        audioDevices.onClick=[this]{if(onAudioDevicesRequested)onAudioDevicesRequested();};
         routing.addChangeListener (this);
         audioEngine.addChangeListener (this);
         refreshFromRouting (true);
@@ -95,7 +101,7 @@ public:
     {
         const auto columns = assignmentColumns (width);
         const auto rowCount = juce::jmax (1, ((int) rows.size() + columns - 1) / columns);
-        return assignmentTop (width) + 58 + rowCount * 52 + 154 + statusHeight(width);
+        return online()?144+64+rowCount*52+114+statusHeight(width):470;
     }
 
     static std::vector<juce::String> positionsForSpeakerCount (int count)
@@ -117,80 +123,58 @@ public:
 
     const std::vector<juce::String>& getDraftLayout() const noexcept { return draft; }
 
-    void paint (juce::Graphics& g) override
+    std::function<bool()> hasDevice;
+    juce::String modeLabel;
+    bool online() const {return hasDevice?hasDevice():routing.getHardwareOutputCount()>0;}
+    void paint(juce::Graphics& g) override
     {
-        g.fillAll (ui::bodyColour());
-        g.setColour (ui::textColour());
-        g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
-        xtc::ui::drawText (g, juce::String::fromUTF8("출력 채널 지정"), 28, 18, getWidth() - 56, 42, juce::Justification::left, false);
-        ui::paintCard (g, configurationBounds, 15.0f);
-        ui::paintCard (g, assignmentBounds, 15.0f);
-        g.setColour (ui::textColour());
-        g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-        xtc::ui::drawText (g, juce::String::fromUTF8("장치 출력 배정"), assignmentBounds.reduced (16).removeFromTop (26),
-                    juce::Justification::left, false);
-        if (rows.empty())
+        ui::StudioTheme::card(g,configurationBounds,juce::String::fromUTF8("출력 채널 구성"));
+        ui::StudioTheme::card(g,assignmentBounds,juce::String::fromUTF8("장치 출력 배정"));
+        if(modeLabel.isNotEmpty())
         {
-            g.setFont (juce::FontOptions (18.0f));
-            xtc::ui::drawFittedText (g, juce::String::fromUTF8("스피커를 배정하려면 장치·환경에서 출력을 켜세요."),
-                             assignmentBounds.reduced (18).withTrimmedTop (38),
-                             juce::Justification::centredLeft, 2);
+            g.setColour(juce::Colour(0xff259877));g.setFont(14.f);
+            g.drawText(modeLabel,configurationBounds.reduced(18,10).removeFromTop(26),juce::Justification::centredRight);
+        }
+        if(audioDevices.isVisible())
+        {
+            auto box=assignmentBounds.reduced(20,0).withSizeKeepingCentre(assignmentBounds.getWidth()-40,112);
+            g.setColour(juce::Colour(0xff252525));g.setFont(juce::FontOptions(19.f,juce::Font::bold));
+            g.drawText(juce::String::fromUTF8("출력 채널을 배정하려면 장치를 선택하세요"),box.removeFromTop(32),juce::Justification::centred);
+            g.setFont(15.f);g.setColour(juce::Colour(0xff646464));
+            g.drawText(juce::String::fromUTF8("선택한 장치의 채널 수에 맞춰 스피커를 연결할 수 있습니다."),box.removeFromTop(26),juce::Justification::centred);
         }
     }
-
     void resized() override
     {
-        audioDevices.setVisible(!ui::usesCanonicalNavigation(*this));
-        const auto width = getWidth();
-        configurationBounds = { 24, 74, juce::jmax (0, width - 48), configurationHeight (width) };
-        auto controls = configurationBounds.reduced (16);
-        auto first = controls.removeFromTop (32);
-        if (width >= 760)
+        const bool live=online();
+        const int w=getWidth();
+        configurationBounds={0,0,w,128};
+        auto fields=configurationBounds.reduced(12,0).withTrimmedTop(46);
+        auto field=[&](juce::Label& label,juce::ComboBox& box,int n)
         {
-            speakerCountLabel.setBounds (first.removeFromLeft (64));
-            speakerCountBox.setBounds (first.removeFromLeft (130));
-            first.removeFromLeft (12);
-            subCountLabel.setBounds (first.removeFromLeft (80));
-            subCountBox.setBounds (first.removeFromLeft (72));
-            first.removeFromLeft (12);
-            trCountLabel.setBounds (first.removeFromLeft (36));
-            trCountBox.setBounds (first.removeFromLeft (72));
-        }
-        else
+            auto col=fields.removeFromLeft(fields.getWidth()/n).reduced(6,0);
+            label.setBounds(col.removeFromTop(26));box.setBounds(col.removeFromTop(36));
+        };
+        field(speakerCountLabel,speakerCountBox,3);field(subCountLabel,subCountBox,2);field(trCountLabel,trCountBox,1);
+        const int columns=assignmentColumns(w);
+        assignmentBounds={0,144,w,live?64+52*(((int)rows.size()+columns-1)/columns):std::max(212,getHeight()-206)};
+        audioDevices.setVisible(!live);audioDevices.setButtonText(juce::String::fromUTF8("장치 선택"));
+        audioDevices.setBounds(assignmentBounds.withSizeKeepingCentre(132,36).translated(0,38));
+        const int cell=(w-24)/columns;
+        for(int i=0;i<(int)rows.size();++i)
         {
-            speakerCountLabel.setBounds (first.removeFromLeft (100));
-            speakerCountBox.setBounds (first);
-            controls.removeFromTop (8);
-            auto second = controls.removeFromTop (32);
-            subCountLabel.setBounds (second.removeFromLeft (100));
-            subCountBox.setBounds (second);
-            controls.removeFromTop (8);
-            auto third = controls.removeFromTop (32);
-            trCountLabel.setBounds (third.removeFromLeft (100));
-            trCountBox.setBounds (third);
+            auto& r=*rows[(size_t)i];
+            auto area=juce::Rectangle<int>(12+i%columns*cell,194+i/columns*52,cell,38).reduced(6,0);
+            r.label.setVisible(live);r.geometry.setVisible(live);r.assignment.setVisible(live);
+            r.label.setBounds(area.removeFromLeft(74));r.geometry.setBounds(area.removeFromRight(72).reduced(3,0));r.assignment.setBounds(area);
         }
-        controls.removeFromTop (12);
-        requiredLabel.setBounds (controls);
-        const auto columns = assignmentColumns (width);
-        const auto rowCount = juce::jmax (1, ((int) rows.size() + columns - 1) / columns);
-        assignmentBounds = { 24, assignmentTop (width), juce::jmax (0, width - 48), 58 + rowCount * 52 };
-        const auto cellWidth = juce::jmax (0, (assignmentBounds.getWidth() - 32 - (columns - 1) * 18) / columns);
-        for (size_t index = 0; index < rows.size(); ++index)
-        {
-            auto area = juce::Rectangle<int> (assignmentBounds.getX() + 16 + ((int) index % columns) * (cellWidth + 18),
-                assignmentBounds.getY() + 48 + ((int) index / columns) * 52, cellWidth, 34);
-            rows[index]->label.setBounds (area.removeFromLeft (82));
-            rows[index]->geometry.setBounds(area.removeFromRight(88));
-            rows[index]->assignment.setBounds (area);
-        }
-        auto footer = juce::Rectangle<int> (24, assignmentBounds.getBottom() + 14, juce::jmax (0, width - 48), 34);
-        applyButton.setBounds (footer.removeFromLeft (132));
-        footer.removeFromLeft (10);
-        reloadButton.setBounds ({});
-        if(audioDevices.isVisible())audioDevices.setBounds(footer.removeFromRight(170));else audioDevices.setBounds({});
-        importGeometry.setBounds(24,assignmentBounds.getBottom()+54,juce::jmax(0,width-48),36);
-        editLayout3d.setBounds(24,assignmentBounds.getBottom()+96,juce::jmax(0,width-48),36);
-        statusLabel.setBounds (24, assignmentBounds.getBottom() + 142, juce::jmax (0, width - 48), statusHeight(width));
+        auto foot=juce::Rectangle<int>(0,assignmentBounds.getBottom()+14,w,36);
+        applyButton.setBounds(foot.removeFromRight(130));
+        reloadButton.setBounds({});requiredLabel.setBounds(foot);
+        importGeometry.setVisible(live);editLayout3d.setVisible(live);statusLabel.setVisible(live);
+        auto tools=foot.withWidth(w).translated(0,48);
+        importGeometry.setBounds(tools.removeFromLeft(w/2).reduced(4,0));editLayout3d.setBounds(tools.reduced(4,0));
+        statusLabel.setBounds(0,foot.getY()+94,w,statusHeight(w));
     }
 
 private:
@@ -204,9 +188,7 @@ private:
         std::vector<juce::String> values;
     };
 
-    static int configurationHeight (int width) noexcept { return width < 760 ? 192 : 112; }
-    static int assignmentTop (int width) noexcept { return 74 + configurationHeight (width) + 18; }
-    static int assignmentColumns (int width) noexcept { return juce::jlimit (1, 3, (width - 62) / 390); }
+    static int assignmentColumns(int width) noexcept {return width>=600?2:1;}
     int statusHeight(int width) const
     {
         if(width<=64)return 50;
@@ -379,10 +361,10 @@ private:
         if (required.isEmpty())
             required.add (juce::String::fromUTF8 ("스피커·SUB 없음"));
         const auto tactileCount = juce::jmax (0, trCountBox.getSelectedId() - 1);
-        requiredLabel.setText (juce::String::fromUTF8 ("목표 배치 · ") + required.joinIntoString ("  ")
+        requiredLabel.setText (juce::String::fromUTF8 ("총 ") + juce::String((int)requiredPositions().size()+tactileCount) + juce::String::fromUTF8("개 채널 · ") + required.joinIntoString ("  ")
             + " · TR " + juce::String (tactileCount) + juce::String::fromUTF8 ("개"), juce::dontSendNotification);
         const auto error = validationError();
-        applyButton.setEnabled (dirty&&error.isEmpty());
+        applyButton.setEnabled (online()&&dirty&&error.isEmpty());
         importGeometry.setEnabled(!geometryImporting&&!geometryChooser&&!dirty&&!externalChange&&routing.playbackOutputs&&!routing.playbackOutputs->busy()&&!routing.playbackOutputs->editsLocked());
         editLayout3d.setEnabled(!geometryImporting&&!geometryChooser&&!dirty&&!externalChange
             &&(!routing.playbackOutputs||(!routing.playbackOutputs->busy()&&!routing.playbackOutputs->editsLocked()))

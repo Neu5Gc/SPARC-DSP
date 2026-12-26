@@ -17,17 +17,27 @@ struct StudioTheme final : juce::LookAndFeel_V4
     juce::Colour secondary() const { return juce::Colour(dark ? 0xffb5bac1 : 0xff4e5058); }
     juce::Colour focus() const { return juce::Colour(dark ? 0xff38bdf8 : 0xff0284c7); }
 
+    // Neutral surfaces use the same contrast ramp as the host's EditorPalette.
+    static void card(juce::Graphics& g,juce::Rectangle<int> bounds,const juce::String& label)
+    {
+        auto rect=bounds.toFloat().reduced(1.f);
+        g.setColour(juce::Colour(0xfffafafa));g.fillRoundedRectangle(rect,9.f);
+        g.setColour(juce::Colour(0xffdedede));g.drawRoundedRectangle(rect,9.f,1.f);
+        g.setColour(juce::Colour(0xff202020));g.setFont(juce::FontOptions(17.f,juce::Font::bold));
+        g.drawFittedText(label,bounds.reduced(17,10).removeFromTop(26),juce::Justification::centredLeft,1);
+    }
     StudioTheme() { setDefaultSansSerifTypefaceName("Malgun Gothic"); }
     void drawButtonBackground(juce::Graphics& g,juce::Button& b,const juce::Colour&,bool over,bool down) override
     {
         auto box=b.getLocalBounds().toFloat().reduced(1.f);
+        if(b.getComponentID().startsWith("project.toolbar.")&&!over&&!down&&!b.hasKeyboardFocus(true))return;
         g.setColour(b.getToggleState()?juce::Colour(0xff5865f2):over||down?choice():background());
         g.fillRoundedRectangle(box,6.f);
         if(b.hasKeyboardFocus(true)){g.setColour(focus());g.drawRoundedRectangle(box,6.f,2.f);}
     }
     void drawButtonText(juce::Graphics& g,juce::TextButton& b,bool,bool) override
     {
-        g.setFont(juce::FontOptions(16.f,juce::Font::bold));
+        g.setFont(juce::FontOptions(14.f,juce::Font::bold));
         g.setColour((b.getToggleState()?juce::Colours::white:ink()).withAlpha(b.isEnabled()?1.f:.65f));
         g.drawFittedText(b.getButtonText(),b.getLocalBounds().reduced(4,0),juce::Justification::centred,1);
     }

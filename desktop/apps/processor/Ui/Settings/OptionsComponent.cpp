@@ -7,7 +7,7 @@ namespace xtc
 {
 namespace
 {
-constexpr int pageMargin = 24;
+constexpr int pageMargin = 4;
 constexpr int maximumFormWidth = 1280;
 const auto bodyColour = ui::bodyColour();
 }

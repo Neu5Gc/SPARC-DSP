@@ -1,4 +1,5 @@
 #include "Persistence/UxLabProfile.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include "AudioDevicePanelComponent.h"
 #include "AsioAttributionComponent.h"
 
@@ -295,7 +296,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        ui::paintCard (g, getLocalBounds());
+        ui::StudioTheme::card(g,getLocalBounds(),{});
     }
 
     void resized() override
@@ -709,7 +710,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     };
     inputSettingsCard.setComponentID ("preferences-input-card");
     addAndMakeVisible (inputSettingsCard);
-    inputSettingsTitle.setText (juce::String::fromUTF8 ("재생 입력 · 측정 입력"), juce::dontSendNotification);
+    inputSettingsTitle.setText (juce::String::fromUTF8 ("재생 입력"), juce::dontSendNotification);
     inputSettingsTitle.setFont (juce::FontOptions (17.0f, juce::Font::bold));
     inputSettingsTitle.setColour (juce::Label::textColourId, ui::textColour());
     inputSettingsCard.addAndMakeVisible (inputSettingsTitle);
@@ -884,9 +885,16 @@ AudioDevicePanelComponent::~AudioDevicePanelComponent()
 
 void AudioDevicePanelComponent::paint (juce::Graphics& g)
 {
-    ui::paintCard (g, rightSettingsCard);
-    ui::paintCard (g, addOutputCard);
-    ui::paintCard (g, outputSettingsCard);
+    if(!rightSettingsCard.isEmpty())
+    {
+        auto source=rightSettingsCard;
+        auto mic=source.removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight+62);
+        ui::StudioTheme::card(g,source.withTrimmedBottom(14),{});
+        ui::StudioTheme::card(g,mic,juce::String::fromUTF8("측정 마이크"));
+    }
+    if(!addOutputCard.isEmpty())ui::StudioTheme::card(g,addOutputCard,juce::String::fromUTF8("추가 출력 장치"));
+    if(layoutMode==LayoutMode::measurementSidebar)ui::paintCard(g,outputSettingsCard);
+    else ui::StudioTheme::card(g,outputSettingsCard,juce::String::fromUTF8("샘플링 · 버퍼"));
 }
 
 void AudioDevicePanelComponent::resized()
@@ -957,9 +965,9 @@ void AudioDevicePanelComponent::resized()
             outputColumn.removeFromTop (14);
         }
 
-        addOutputCard = outputColumn.removeFromTop (78);
+        addOutputCard = outputColumn.removeFromTop (62);
         addOutputDeviceButton.setVisible (true);
-        addOutputDeviceButton.setBounds (addOutputCard.reduced (18).withSizeKeepingCentre (juce::jmin (220, addOutputCard.getWidth() - 36), 42));
+        addOutputDeviceButton.setBounds(addOutputCard.reduced(16,12).removeFromRight(juce::jmin(198,addOutputCard.getWidth()/2)));
 
         outputColumn.removeFromTop (14);
         outputSettingsCard = outputColumn.removeFromTop (492);
@@ -999,17 +1007,14 @@ void AudioDevicePanelComponent::resized()
         if (physicalHeight > 0) inputArea.removeFromTop (8);
         loopbackStatusLabel.setBounds (inputArea.removeFromTop (112));
         inputArea.removeFromTop (12);
-        measurementMic.setBounds (inputArea.removeFromTop (measurement_ui::MeasurementMicrophoneSelector::preferredHeight));
+        measurementMic.setBounds(inputSettingsCard.getLocalBounds().reduced(16).removeFromBottom(measurement_ui::MeasurementMicrophoneSelector::preferredHeight));
 
-        auto rightColumn = outputSettingsCard.reduced (16);
-        row = rightColumn.removeFromTop (30);
-        commonSampleRateLabel.setBounds (row.removeFromLeft (150));
-        commonSampleRateCombo.setBounds (row);
-        rightColumn.removeFromTop (8);
+        auto rightColumn=outputSettingsCard.reduced(16).withTrimmedTop(30);
+        auto clock=rightColumn.removeFromTop(60);
+        auto rate=clock.removeFromLeft(clock.getWidth()/2).reduced(4,0);
+        commonSampleRateLabel.setBounds(rate.removeFromTop(24));commonSampleRateCombo.setBounds(rate);
+        clock.reduce(4,0);commonBufferSizeLabel.setBounds(clock.removeFromTop(24));commonBufferSizeCombo.setBounds(clock);
 
-        row = rightColumn.removeFromTop (30);
-        commonBufferSizeLabel.setBounds (row.removeFromLeft (150));
-        commonBufferSizeCombo.setBounds (row);
         rightColumn.removeFromTop (6);
         commonOutputTimingStatusLabel.setBounds (rightColumn.removeFromTop (42));
         rightColumn.removeFromTop (8);
@@ -1031,7 +1036,7 @@ int AudioDevicePanelComponent::getInputSettingsHeight (int width) const
         ? physicalInputChannels->getPreferredHeight (juce::jmax (0, width - 32)) : 0;
     // Reserve the endpoint row even when automatic input is connected.
     return 32 + 28 + 8 + 30 + 8 + 30 + 8 + (width < 460 ? 44 : 0)
-        + channelHeight + (channelHeight > 0 ? 8 : 0) + 112 + 12
+        + channelHeight + (channelHeight > 0 ? 8 : 0) + 112 + 72
         + measurement_ui::MeasurementMicrophoneSelector::preferredHeight;
 }
 
@@ -1040,7 +1045,7 @@ int AudioDevicePanelComponent::getPreferredHeight (int width) const
     const auto columns = preferences_layout::calculateOptionsColumns ({ 0, 0, width, 1 });
     const auto outputWidth = layoutMode == LayoutMode::measurementSidebar ? width : columns.output.getWidth();
     auto outputCardHeight = (audioSelector != nullptr ? audioSelector->getPreferredHeight (outputWidth) : 316)
-                            + 14 + 78;
+                            + 14 + 62;
     for (const auto& selector : auxOutputSelectors)
         if (selector) outputCardHeight += selector->getPreferredHeight (outputWidth) + 6 + 42 + 14;
     if (layoutMode == LayoutMode::measurementSidebar)

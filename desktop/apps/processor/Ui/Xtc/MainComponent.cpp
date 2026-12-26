@@ -15,6 +15,7 @@
 #include "UiTheme.h"
 #include "InlineFeatureHost.h"
 #include "ResponsiveCardLayout.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include "Persistence/XtcPresetSerializer.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadBrirBuilder.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
@@ -1035,6 +1036,24 @@ MainComponent::~MainComponent()
     designPool.removeAllJobs (true, 2000);
 }
 
+// Keep the embedded spatializer's spanning header contract. In the independent
+// XTC editor, pair source with meters, then stack the design controls below.
+static ui::CardLayout<7> xtcCards(int width,const std::array<int,7>& heights)
+{
+    if(heights[0]>0||width<820)return ui::layoutCards(width,heights);
+    ui::CardLayout<7> result;
+    result.columns=2;
+    const int gap=14,cell=(width-gap)/2;
+    int bottom[2]={0,0};
+    for(int i=1;i<7;++i)
+    {
+        const int col=(i-1)%2;
+        result.cards[i]={col*(cell+gap),bottom[col],cell,heights[i]};
+        bottom[col]+=heights[i]+gap;
+    }
+    result.contentHeight=std::max(bottom[0],bottom[1]);
+    return result;
+}
 std::array<int, 7> MainComponent::getCardHeights (int width) const
 {
     return { spatializerHeaderHeight, getMeasurementCardHeight (width), 210,
@@ -1044,7 +1063,7 @@ std::array<int, 7> MainComponent::getCardHeights (int width) const
 
 int MainComponent::getPreferredContentHeight (int width) const
 {
-    return ui::layoutCards (width, getCardHeights (width)).contentHeight;
+    return xtcCards (width, getCardHeights (width)).contentHeight;
 }
 
 bool MainComponent::usesSharedSource() const
@@ -1078,7 +1097,7 @@ void MainComponent::setSpatializerHeaderHeight (int height)
 
 juce::Rectangle<int> MainComponent::getSpatializerHeaderBounds (int width) const
 {
-    return ui::layoutCards (width, getCardHeights (width)).cards[0];
+    return xtcCards (width, getCardHeights (width)).cards[0];
 }
 
 bool MainComponent::hitTest (int x, int y)
@@ -1325,9 +1344,7 @@ void MainComponent::paint (juce::Graphics& g)
     if (spatializerHeaderHeight == 0) g.fillAll (bodyColour);
     const auto heading = [&] (juce::Rectangle<int> card, const juce::String& title)
     {
-        ui::paintCard (g, card);
-        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-        ui::drawText (g, title, card.reduced (14, 10).removeFromTop (28), juce::Justification::centredLeft);
+        ui::StudioTheme::card(g,card,title);
     };
     heading (levelsCard, juce::String::fromUTF8("음량·실시간 피크"));
     heading (measurementCard, juce::String::fromUTF8("BRIR 소스"));
@@ -1339,7 +1356,7 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    const auto cards = ui::layoutCards (getWidth(), getCardHeights (getWidth()));
+    const auto cards = xtcCards (getWidth(), getCardHeights (getWidth()));
     measurementCard = cards.cards[1]; levelsCard = cards.cards[2]; correctionCard = cards.cards[3];
     settingsCard = cards.cards[4]; latencyCard = cards.cards[5]; actionsCard = cards.cards[6];
     const auto body = [] (juce::Rectangle<int> card)
@@ -1351,14 +1368,14 @@ void MainComponent::resized()
     const auto row = [] (juce::Rectangle<int>& area, juce::Label& label, juce::Component& control)
     {
         auto bounds = area.removeFromTop (36);
-        label.setBounds (bounds.removeFromLeft (190));
+        label.setBounds (bounds.removeFromLeft (juce::jmin(190,bounds.getWidth()/3)));
         bounds.removeFromLeft (8); control.setBounds (bounds);
     };
     auto levels = body (levelsCard);
     const auto gainRow = [&] (juce::Label& label, juce::Slider& slider)
     {
         auto bounds = levels.removeFromTop (36);
-        label.setBounds (bounds.removeFromLeft (190));
+        label.setBounds (bounds.removeFromLeft (juce::jmin(190,bounds.getWidth()/3)));
         bounds.removeFromLeft (8); slider.setBounds (bounds.removeFromLeft (210));
     };
     preampLabel.setVisible(false);preampSlider.setVisible(false);
@@ -1433,10 +1450,10 @@ void MainComponent::resized()
 
     auto actions = body (actionsCard);
     auto files = actions.removeFromTop (32); actions.removeFromTop (6);
-    clearFiltersButton.setBounds (files.removeFromLeft (120)); files.removeFromLeft (8);
+    clearFiltersButton.setBounds (files.removeFromLeft (juce::jmin(120,files.getWidth()/4))); files.removeFromLeft (8);
     bypassXtcFilterButton.setBounds ({});
     if (bypassXtcFilterButton.isVisible())
-    { bypassXtcFilterButton.setBounds (files.removeFromLeft (150)); files.removeFromLeft (8); }
+    { bypassXtcFilterButton.setBounds (files.removeFromLeft (juce::jmin(150,files.getWidth()/2))); files.removeFromLeft (8); }
     exportFiltersButton.setBounds (files.removeFromLeft (230));
     headTrackingMonitorButton.setBounds (headTrackingMonitorButton.isVisible() ? actions.removeFromTop (32) : juce::Rectangle<int>());
 }
@@ -4707,8 +4724,8 @@ int MainComponent::getSourceActionsHeight (int availableWidth) const
 
 int MainComponent::getMeasurementCardHeight (int width) const
 {
-    std::array<int,7> widthProbe; widthProbe.fill(1);
-    const int sourceWidth=std::max(1,ui::layoutCards(width,widthProbe).cards[1].getWidth()-28);
+    std::array<int,7> widthProbe; widthProbe.fill(1);widthProbe[0]=spatializerHeaderHeight;
+    const int sourceWidth=std::max(1,xtcCards(width,widthProbe).cards[1].getWidth()-28);
     return 206 + (spatializerHeaderHeight == 0 ? 42 : 0) + getSourceActionsHeight(sourceWidth)-40;
 }
 
@@ -4716,8 +4733,8 @@ int MainComponent::getSettingsCardHeight (int width) const
 {
     // Card widths do not depend on their heights. Query the requested future
     // width rather than the child's bounds from the preceding layout.
-    std::array<int,7> widthProbe; widthProbe.fill(1);
-    const int generatorWidth=std::max(1,ui::layoutCards(width,widthProbe).cards[4].getWidth()-28);
+    std::array<int,7> widthProbe; widthProbe.fill(1);widthProbe[0]=spatializerHeaderHeight;
+    const int generatorWidth=std::max(1,xtcCards(width,widthProbe).cards[4].getWidth()-28);
     return 20 + 28 + generatorControls.getPreferredHeight(generatorWidth) + 8 + 66;
 }
 
