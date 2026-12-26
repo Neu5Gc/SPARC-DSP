@@ -161,10 +161,14 @@ public:
     void paint(juce::Graphics& g) override
     {
         const int n=ready?selector.completed():0;
-        const auto heading=!ready?tr("비교 준비"):finished?tr("비교 완료"):tr("소리 비교");
+        const auto heading=!ready?tr("준비"):finished?tr("비교 완료"):tr("소리 비교");
         text(g,heading,{8,0,280,30},17,true);
-        text(g,juce::String(!ready||finished?n:n+1)+" / 8",{300,0,272,30},16,true,juce::Justification::centredRight);
-        for(int i=0;i<8;++i)
+        const bool headphonesReady=headphones&&headphones();
+        const bool deviceReady=connected&&connected();
+        const auto progress=ready?juce::String(finished?n:n+1)+" / 8"
+                                 :juce::String(int(headphonesReady)+int(deviceReady))+" / 2";
+        text(g,progress,{300,0,272,30},16,true,juce::Justification::centredRight);
+        for(int i=0;ready&&!finished&&i<8;++i)
         {
             g.setColour(i<n?ui::signalColour():ready&&i==n&&!finished?ui::accentColour():ui::subtleColour());
             g.fillRoundedRectangle(float(8+i*71),38.f,66.f,6.f,3.f);
@@ -174,7 +178,7 @@ public:
             text(g,tr("두 가지 준비를 마치면 소리 비교가 시작됩니다."),{8,60,564,32},16,true);
             for(int i=0;i<2;++i)
             {
-                const bool ok=i?(connected&&connected()):(headphones&&headphones());
+                const bool ok=i?deviceReady:headphonesReady;
                 const int top=114+82*i;
                 card(g,{8,top,564,70});
                 const float y=float(top+35);
@@ -210,7 +214,7 @@ public:
                 g.drawRoundedRectangle(float(x+1),95.f,272.f,150.f,10.f,2.f);
             }
             text(g,i?"B":"A",{x+16,101,32,32},17,true);
-            text(g,playing==i?tr("듣는 중"):heard[i]?tr("비교 완료"):juce::String(),
+            text(g,playing==i?tr("듣는 중"):heard[i]?tr("들어봄"):juce::String(),
                  {x+64,101,194,32},15,false,juce::Justification::centredRight);
         }
     }

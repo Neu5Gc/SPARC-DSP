@@ -150,7 +150,8 @@ if(BUILD_TESTING)
                  NearfieldDistanceProcessorTest BeatBacchXtcRendererTest
                  DynamicVirtualRoomProcessorTest BayesianHrtfSelectorTest
                  AutoRoomCalibratorTest ReverberantXtcRendererTest
-                 LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest)
+                 LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest
+                 SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

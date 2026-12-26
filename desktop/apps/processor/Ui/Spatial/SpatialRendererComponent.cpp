@@ -91,7 +91,7 @@ public:
     SceneView()
     {
         setComponentID("renderer.responseDirections.readOnly");
-        const char* names[]={"자유 3D","위 (Top)","정면 (Front)","측면 (Side)"};
+        const char* names[]={"자유 3D","위","정면","측면"};
         for(int i=0;i<4;++i){
             auto& b=views[i];addAndMakeVisible(b);b.setButtonText(studio::tr(names[i]));
             b.onClick=[this,i]{room.yaw=i==0?room.initialYaw:i==3?juce::MathConstants<double>::halfPi:0;

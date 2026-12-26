@@ -1016,6 +1016,11 @@ public:
     void showCorrection() { tabs.setCurrentTabIndex (playbackOutputs&&playbackOutputs->state().selected==PlaybackOutputType::headphones?6:4); }
     void cancelOutputWork(){stageSession->cancel();}
     void showOutputAssignments() { tabs.setCurrentTabIndex(0); }
+    void setDeviceAction (const std::function<void()>& action)
+    {
+        for (auto* page : {crossoverPage, subPage, correctionPage})
+            page->getContent().setDeviceAction (action);
+    }
     SpeakerLayoutComponent& detachOutputAssignments()
     {return layoutPage->detachContentForExternalHost();}
     PlaybackMeasurementOwner activeMeasurementOwner() const
@@ -1538,6 +1543,7 @@ public:
         auto& assignments=roomCorrectionPage->detachOutputAssignments();
         assignments.hasDevice=[this]{return !ux_lab::isReviewMode()&&audioEngine.getActiveOutputChannelCount()>0;};
         assignments.onAudioDevicesRequested=[this]{if(workbench)workbench->go(ui::WorkbenchPage::preferences);};
+        roomCorrectionPage->setDeviceAction(assignments.onAudioDevicesRequested);
         workbench->displayMode=[safe=juce::Component::SafePointer<SpeakerLayoutComponent>(&assignments)](const juce::String& label)
         {
             if(safe&&safe->modeLabel!=label){safe->modeLabel=label;safe->repaint();}

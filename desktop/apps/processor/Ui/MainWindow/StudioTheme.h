@@ -112,16 +112,17 @@ struct StudioTheme final : public SparcLookAndFeel
             return;
         }
         if(flat&&!active(b)&&!over&&!down&&!b.hasKeyboardFocus(true))return;
-        const auto fill=active(b)?(over||down?hoverColour():accentColour()):over||down?choice():rail();
+        const bool selected=b.getToggleState()&&buttonRole(b)!=ButtonRole::primary;
+        const auto fill=selected?rail().interpolatedWith(accentColour(),over||down?.22f:.12f):active(b)?(over||down?hoverColour():accentColour()):over||down?choice():rail();
         g.setColour(fill.withAlpha(b.isEnabled()?1.f:.5f));g.fillRoundedRectangle(box,controlRadius);
-        g.setColour(b.hasKeyboardFocus(true)?focus():active(b)?fill:over?strongBorderColour():line());
+        g.setColour(b.hasKeyboardFocus(true)?focus():selected?accentColour():active(b)?fill:over?strongBorderColour():line());
         g.drawRoundedRectangle(box,controlRadius,1.f);
     }
     void drawButtonText(juce::Graphics& g,juce::TextButton& b,bool,bool) override
     {
         const bool tab=b.getComponentID().startsWith("workbench.");
         g.setFont(font(tab?14.f:bodyFontSize,active(b)?"SemiBold":"Medium"));
-        const auto textInk=active(b)?juce::Colours::white:buttonRole(b)==ButtonRole::danger?dangerColour():ink();
+        const auto textInk=buttonRole(b)==ButtonRole::primary?juce::Colours::white:b.getToggleState()?(studioDark?ink():accentColour()):buttonRole(b)==ButtonRole::danger?dangerColour():ink();
         g.setColour(!b.isEnabled()&&buttonRole(b)==ButtonRole::primary?metaColour():textInk.withAlpha(b.isEnabled()?1.f:.6f));
         auto bounds=b.getLocalBounds().reduced(3,0);
         if(b.getComponentID()=="workbench.connection")

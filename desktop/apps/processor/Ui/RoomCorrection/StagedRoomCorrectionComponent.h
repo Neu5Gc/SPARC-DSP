@@ -65,6 +65,7 @@ class StagedRoomCorrectionComponent final : public juce::Component, private juce
 public:
     StagedRoomCorrectionComponent(std::shared_ptr<RoomCorrectionStageSession>, RoomCorrectionStage);
     ~StagedRoomCorrectionComponent() override;
+    void setDeviceAction (std::function<void()> action) { hardware.setDeviceAction (std::move (action)); }
     void activatePage();
     void visibilityChanged() override;
     void parentHierarchyChanged() override { resized(); }

@@ -640,7 +640,7 @@ public:
         if(withTracker)
         {
             auto chips=heading.withTrimmedLeft(xtcPage?189:112).reduced(0,5);
-            trackingChip.setBounds(chips.removeFromLeft(158));chips.removeFromLeft(8);
+            trackingChip.setBounds(chips.removeFromLeft(184));chips.removeFromLeft(8);
             if(xtcPage)
             {
                 xtcMode.setBounds(chips.removeFromLeft(178));
@@ -867,7 +867,7 @@ public:
                 repaint();
             }
             xtcBadge.setText(juce::String::fromUTF8(health.xtcLive?(health.stereoXtc?"스테레오 XTC 적용 중":"공간음향 XTC 적용 중"):"XTC 미적용"),juce::dontSendNotification);
-            trackingChip.setButtonText(juce::String::fromUTF8(health.trackerReceiving?"머리 추적: 수신 중 · 보기":health.trackerEnabled?"머리 추적: 대기 · 확인":"머리 추적: 꺼짐 · 연결"));
+            trackingChip.setButtonText(juce::String::fromUTF8(health.trackerReceiving?"머리 추적: 수신 중 · 보기":health.trackerEnabled?"머리 추적: 대기 · 확인":"머리 추적 꺼짐 — 연결하기"));
             connection.getProperties().set("connected",health.connected);
             peaks[0]=-160.f;
             for(const auto& ch:health.input.signals)peaks[0]=std::max(peaks[0],float(ch.db));

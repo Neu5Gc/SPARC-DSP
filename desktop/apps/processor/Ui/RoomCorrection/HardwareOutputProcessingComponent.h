@@ -35,6 +35,7 @@ public:
     void setEligibleOutputIndices (const std::vector<int>& outputIndices);
     void clearOutputFilter();
     const std::vector<int>& getDisplayedOutputIndices() const noexcept { return displayedOutputIndices; }
+    void setDeviceAction (std::function<void()> action) { deviceSettings.onClick = std::move (action); resized(); }
     std::function<void(int)> onOutputSelected;
     std::function<void()> onPreferredHeightChanged;
 
@@ -45,6 +46,7 @@ private:
     [[nodiscard]] bool rebuildRowsIfNeeded();
     void refreshHighlights();
 
+    juce::TextButton deviceSettings { juce::String::fromUTF8 ("장치 설정") };
     RoutingComponent& routing;
     AudioEngine& audioEngine;
     std::vector<std::unique_ptr<ChannelPanelComponent>> rows;

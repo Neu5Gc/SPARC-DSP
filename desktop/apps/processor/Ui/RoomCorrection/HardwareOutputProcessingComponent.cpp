@@ -36,6 +36,8 @@ HardwareOutputProcessingComponent::HardwareOutputProcessingComponent (RoutingCom
                                                                       AudioEngine& engineToUse)
     : routing (routingToUse), audioEngine (engineToUse)
 {
+    deviceSettings.setComponentID ("stageDeviceSettings");
+    addChildComponent (deviceSettings);
     audioEngine.addChangeListener (this);
     routing.addChangeListener (this);
     static_cast<void> (rebuildRowsIfNeeded());
@@ -81,6 +83,8 @@ void HardwareOutputProcessingComponent::paint (juce::Graphics& g)
 
 void HardwareOutputProcessingComponent::resized()
 {
+    deviceSettings.setVisible (rows.empty() && !eligibleOutputIndices && bool (deviceSettings.onClick));
+    deviceSettings.setBounds (horizontalInset + 254, 36, 108, 34);
     const auto columns = columnCount (getWidth());
     for (size_t index = 0; index < rows.size(); ++index)
     {
