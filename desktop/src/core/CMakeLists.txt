@@ -254,6 +254,15 @@ set(XTC_CORE_SOURCES
 )
 
 add_library(xtc_core STATIC ${XTC_CORE_SOURCES})
+target_sources(xtc_core PRIVATE
+    HeadTracking/RobustPoseTracker.h HeadTracking/RobustPoseTracker.cpp
+    Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
+    Spatialization/Fine32DynamicRenderer.h Spatialization/Fine32DynamicRenderer.cpp
+    Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set_property(SOURCE Spatialization/Fine32DynamicRenderer.cpp Xtc/Adaptive/AnchorXtcRenderer.cpp
+        APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+endif()
 
 target_include_directories(xtc_core
     PUBLIC
