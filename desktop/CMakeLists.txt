@@ -151,7 +151,8 @@ if(BUILD_TESTING)
                  DynamicVirtualRoomProcessorTest BayesianHrtfSelectorTest
                  AutoRoomCalibratorTest ReverberantXtcRendererTest
                  LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest
-                 SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest)
+                 SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest
+                 MasterFlagshipXtcRendererTest BrirQualityVerifierTest FrontalExternalizationProcessorTest)
     foreach(test IN LISTS rd_tests)
         add_executable(${test} tests/${test}.cpp)
         set_target_properties(${test} PROPERTIES CXX_STANDARD 17)

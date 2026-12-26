@@ -1,4 +1,7 @@
 #include "ProcessorApplication.h"
+#include "AdaptiveXtc/MasterFlagshipXtcRenderer.h"
+#include "Spatialization/FrontalExternalizationProcessor.h"
+#include "Diagnostics/BrirQualityVerifier.h"
 #include "AdaptiveXtc/BeatBacchXtcRenderer.h"
 #include "AdaptiveXtc/ReverberantXtcRenderer.h"
 #include "RoomCorrection/AutoRoomCalibrator.h"
@@ -73,6 +76,24 @@ juce::StringArray checkDspModules()
     if (! catalog.prepare (features, 2, &pair, 1, likelihood, entropy, 2)
         || ! selector.prepare (catalog, posterior, 2) || selector.ask() != 0 || ! selector.answer (true))
         failures.add ("BayesianHrtfSelector");
+    using Master = adaptive::MasterFlagshipXtcRenderer;
+    static const Master::Bank bank {};
+    Master master;
+    spatial::FrontalExternalizationProcessor frontal;
+    spatial::FrontalExternalizationProcessor::Hrir ir {};
+    ir[0] = ir[280] = 1;
+    float mono[block] {}, stereo[2 * block] {};
+    if (! master.prepare (bank, false)
+        || master.process (mono, mono, stereo, stereo + block, block, nullptr) != 1)
+        failures.add ("MasterFlagshipXtcRenderer");
+    if (! frontal.prepare (ir) || ! frontal.setConfig ({})
+        || ! frontal.process (mono, mono, stereo, block))
+        failures.add ("FrontalExternalizationProcessor");
+    double probe[2 * block] {};
+    probe[4] = probe[9] = 0.5;
+    using Verifier = diagnostics::BrirQualityVerifier;
+    if (Verifier::verify (probe, block, probe, block).issue != Verifier::Clean)
+        failures.add ("BrirQualityVerifier");
     return failures;
 }
 
