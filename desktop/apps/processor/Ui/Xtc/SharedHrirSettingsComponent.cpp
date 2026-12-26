@@ -204,7 +204,16 @@ void SharedHrirSettingsComponent::pushSettingsFromControls()
 
 void SharedHrirSettingsComponent::refreshTimingLabels()
 {
-    const auto timing = shared_dummy_head::describeSharedDummyHeadTiming (currentSettings);
+    juce::String loadError;
+    if (timingSource == nullptr)
+    {
+        auto loaded = shared_dummy_head::loadBuiltInSofaSource();
+        timingSource = std::move (loaded.source);
+        loadError = std::move (loaded.error);
+    }
+    const auto timing = timingSource != nullptr
+        ? shared_dummy_head::describeSharedDummyHeadTiming (timingSource, currentSettings)
+        : shared_dummy_head::TimingInfo { 0.0, 0.0, loadError };
     itdOriginalLabel.setTooltip(timing.error);
     itdAdjustedLabel.setTooltip(timing.error);
     if (! timing)

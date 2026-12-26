@@ -108,6 +108,11 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
     const std::vector<RoomCorrectionApplyCandidate>&,
     const RoomCorrectionTargetSnapshot&);
 
+// Only for the verified worn-ear catalog. No headphone FIR is installed.
+RoomCorrectionApplyValidation validateWornSubApplyCandidates (
+    const std::vector<RoomCorrectionApplyCandidate>&,
+    const RoomCorrectionTargetSnapshot&);
+
 /** Revalidates the exact processor topology immediately before Routing
     consumes a file-backed Apply request. */
 bool roomCorrectionApplyRequestMatchesTopology (

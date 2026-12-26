@@ -698,10 +698,11 @@ void StaticStftProcessor::process (const juce::AudioBuffer<float>& input,
 
     const auto effectivelyBypassed = requestedBypassMix >= 0.999f
                                   && bypassMixCurrent >= 0.999f
-                                  && bypassFadeRemainingSamples <= 0
-                                  && ! filterWarmupActive;
+                                  && bypassFadeRemainingSamples <= 0;
     if (effectivelyBypassed)
     {
+        // A fully dry warm-up can be abandoned without fading any wet sample.
+        filterWarmupActive = false;
         renderDirectBypassedBlock (input, output, bypassGainLinear);
         processingSuspendedForDirectBypass = true;
         directBypassActive.store (true, std::memory_order_release);

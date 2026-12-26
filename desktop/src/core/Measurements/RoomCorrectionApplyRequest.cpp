@@ -1,14 +1,81 @@
 #include "RoomCorrectionApplyRequest.h"
+#include "Measurements/RoomCorrectionPrediction.h"
 
 #include "Measurements/OmnidirectionalMeasurementPolicy.h"
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace xtc::measurements
 {
 namespace
 {
+// JUCE can turn a malformed number (e.g. -.5) into a valid-looking gain.
+// Check the original tokens before conversion, leaving structure to JUCE.
+bool isJsonNumber (std::string_view token)
+{
+    const auto take = [&] (char c)
+    {
+        if (! token.starts_with (c)) return false;
+        token.remove_prefix (1);
+        return true;
+    };
+    const auto digits = [&]
+    {
+        const auto before = token.size();
+        while (! token.empty() && token.front() >= '0' && token.front() <= '9')
+            token.remove_prefix (1);
+        return token.size() != before;
+    };
+
+    take ('-');
+    if (! take ('0') && ! digits()) return false;
+    if (take ('.') && ! digits()) return false;
+    if (take ('e') || take ('E'))
+    {
+        if (! take ('+')) take ('-');
+        if (! digits()) return false;
+    }
+    return token.empty();
+}
+
+bool hasValidRequestTokens (const juce::String& json)
+{
+    const std::string_view text (json.toRawUTF8());
+    constexpr auto whitespace = " \t\r\n";
+    auto i = text.find_first_not_of (whitespace);
+    if (i == text.npos || text[i] != '{') return false;
+
+    int depth = 0;
+    while (i < text.size())
+    {
+        const auto c = text[i++];
+        if (c == '"')
+        {
+            while (i < text.size() && text[i] != '"')
+                if (text[i++] == '\\') ++i;
+            if (i >= text.size()) return false;
+            ++i;
+        }
+        else if (c == '{' || c == '[') ++depth;
+        else if (c == '}' || c == ']')
+        {
+            if (--depth == 0) return text.find_first_not_of (whitespace, i) == text.npos;
+        }
+        else if (c != ',' && c != ':' && c != ' ' && c != '\t' && c != '\r' && c != '\n')
+        {
+            const auto end = text.find_first_of (" \t\r\n,]}", i);
+            if (end == text.npos) return false;
+            const auto token = text.substr (i - 1, end - (i - 1));
+            if (token != "true" && token != "false" && token != "null" && ! isJsonNumber (token))
+                return false;
+            i = end;
+        }
+    }
+    return false;
+}
+
 bool publishJsonAtomically (const juce::File& target,
                             const juce::String& json,
                             const juce::String& description,
@@ -59,21 +126,21 @@ bool isKnownOutputRole (OutputRole role) noexcept
 }
 } // namespace
 
-RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
+static RoomCorrectionApplyValidation validateCandidates (
     const std::vector<RoomCorrectionApplyCandidate>& candidates,
-    const RoomCorrectionTargetSnapshot& topology)
+    const RoomCorrectionTargetSnapshot& topology, bool worn)
 {
     RoomCorrectionApplyValidation result;
     if (candidates.empty())
     {
-        result.error = "No included filter previews are available to apply.";
+        result.error = juce::String::fromUTF8 ("적용할 미리 보기가 없습니다. 출력을 포함하고 미리 보기를 생성하세요.");
         return result;
     }
     if (! std::isfinite (topology.sampleRate) || topology.sampleRate <= 0.0
         || topology.outputChannelCount <= 0
         || (int) topology.outputRoles.size() != topology.outputChannelCount)
     {
-        result.error = "Current output topology is unavailable or incomplete.";
+        result.error = juce::String::fromUTF8 ("현재 출력 구성을 확인할 수 없습니다. 재생 구성에서 출력을 확인하세요.");
         return result;
     }
 
@@ -84,7 +151,7 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
             || candidate.measurementRevision != candidate.previewSourceRevision)
         {
             result.error =
-                "Generate a current valid preview for every included response before Apply.";
+                juce::String::fromUTF8 ("포함한 모든 응답의 미리 보기를 다시 생성하세요.");
             return result;
         }
         if (candidate.capturedOutputChannelCount != topology.outputChannelCount
@@ -93,7 +160,7 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
             || candidate.capturedOutputRoles != topology.outputRoles)
         {
             result.error =
-                "The output count or role topology changed after the measurement was captured.";
+                juce::String::fromUTF8 ("측정한 뒤 출력 수나 역할이 바뀌었습니다. 다시 측정하세요.");
             return result;
         }
         if (! std::isfinite (candidate.measurementSampleRate)
@@ -102,10 +169,11 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
             || std::abs (candidate.previewSampleRate - topology.sampleRate) > 0.5)
         {
             result.error =
-                "Measurement and active output sample rates do not match.";
+                juce::String::fromUTF8 ("측정과 현재 출력의 표본화율이 다릅니다. 48 kHz로 맞추고 다시 측정하세요.");
             return result;
         }
         if (! isUsableAcousticTiming (candidate.acousticTiming)
+            || ! hasConsistentRelativeDelay (candidate.acousticTiming, candidate.measurementSampleRate)
             || (candidate.acousticTiming.status == AcousticTimingStatus::referenceAligned
                 && candidate.measuredOutputRole != OutputRole::lfe)
             || ! std::isfinite (candidate.acousticTiming.relativeDelayMs)
@@ -114,24 +182,25 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
                 topology.outputChannelCount))
         {
             result.error =
-                "Apply requires measurements with a valid shared timing reference.";
+                juce::String::fromUTF8 ("공통 타이밍 기준이 없는 측정이 있습니다. 같은 기준으로 다시 측정하세요.");
             return result;
         }
 
         const auto referenceOutput =
             candidate.acousticTiming.referenceOutputIndex;
-        if (! omnidirectionalPolicyForRole (
-                 topology.outputRoles[(size_t) referenceOutput]).allowTimingReference)
+        const auto referenceRole = topology.outputRoles[(size_t) referenceOutput];
+        if (worn ? candidate.measuredOutputRole != OutputRole::lfe || referenceRole != OutputRole::headphone
+                 : ! omnidirectionalPolicyForRole (referenceRole).allowTimingReference)
         {
             result.error =
-                "The active timing-reference output role is not eligible as an acoustic reference.";
+                juce::String::fromUTF8 ("타이밍 기준 출력의 역할을 기준으로 쓸 수 없습니다. 스피커를 기준으로 다시 측정하세요.");
             return result;
         }
         if (result.sharedTimingReferenceOutput >= 0
             && result.sharedTimingReferenceOutput != referenceOutput)
         {
             result.error =
-                "Included measurements do not share the same timing reference.";
+                juce::String::fromUTF8 ("포함한 측정의 타이밍 기준이 서로 다릅니다. 같은 기준으로 다시 측정하세요.");
             return result;
         }
         result.sharedTimingReferenceOutput = referenceOutput;
@@ -147,7 +216,7 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
                        candidate.outputChannel) != assignedOutputs.end())
         {
             result.error =
-                "More than one included response targets the same output.";
+                juce::String::fromUTF8 ("같은 출력의 응답이 둘 이상 포함되었습니다. 하나만 포함하세요.");
             return result;
         }
         assignedOutputs.push_back (candidate.outputChannel);
@@ -157,14 +226,14 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
         if (activeRole != candidate.measuredOutputRole)
         {
             result.error =
-                "An output role changed after the measurement was captured.";
+                juce::String::fromUTF8 ("측정한 뒤 출력 역할이 바뀌었습니다. 다시 측정하세요.");
             return result;
         }
         const auto& rolePolicy = omnidirectionalPolicyForRole (activeRole);
         if (! rolePolicy.allowCorrection)
         {
             result.error =
-                "An included output role is not eligible for room correction.";
+                juce::String::fromUTF8 ("룸 보정을 적용할 수 없는 역할의 출력이 포함되었습니다. 포함을 해제하세요.");
             return result;
         }
         if (rolePolicy.requireExplicitConfirmation
@@ -187,6 +256,18 @@ RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
     return result;
 }
 
+RoomCorrectionApplyValidation validateRoomCorrectionApplyCandidates (
+    const std::vector<RoomCorrectionApplyCandidate>& candidates, const RoomCorrectionTargetSnapshot& topology)
+{
+    return validateCandidates (candidates, topology, false);
+}
+
+RoomCorrectionApplyValidation validateWornSubApplyCandidates (
+    const std::vector<RoomCorrectionApplyCandidate>& candidates, const RoomCorrectionTargetSnapshot& topology)
+{
+    return validateCandidates (candidates, topology, true);
+}
+
 bool roomCorrectionApplyRequestMatchesTopology (
     const RoomCorrectionApplyRequest& request,
     const RoomCorrectionTargetSnapshot& topology,
@@ -206,7 +287,7 @@ bool roomCorrectionApplyRequestMatchesTopology (
         || topology.topologyIdentifier.isEmpty()
         || request.expectedTopologyIdentifier != topology.topologyIdentifier)
     {
-        error = "The processor output topology changed before the correction request was applied.";
+        error = juce::String::fromUTF8 ("적용하기 전에 출력 구성이 바뀌었습니다. 보정을 다시 생성하세요.");
         return false;
     }
 
@@ -406,7 +487,13 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
         return false;
     }
 
-    const auto parsed = juce::JSON::parse (source.loadFileAsString());
+    const auto text = source.loadFileAsString();
+    if (! hasValidRequestTokens (text))
+    {
+        error = "Room-correction apply request contains invalid JSON.";
+        return false;
+    }
+    const auto parsed = juce::JSON::parse (text);
     const auto* root = parsed.getDynamicObject();
     const auto schema = root != nullptr ? root->getProperty ("schema").toString() : juce::String();
     const auto isV3 = schema == "sparc-room-correction-apply-v3";
@@ -467,13 +554,27 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
             return false;
         }
         RoomCorrectionChannelRequest channel;
-        channel.outputChannel = (int) object->getProperty ("outputChannel");
+        const auto& index = object->getProperty ("outputChannel");
+        if ((! index.isInt() && ! index.isInt64()) || (juce::int64) index < 0
+            || (juce::int64) index >= request.expectedOutputChannelCount)
+        {
+            error = juce::String::fromUTF8 ("보정 요청의 출력 번호가 잘못되었습니다. 다시 적용하세요.");
+            request = {};
+            return false;
+        }
+        channel.outputChannel = (int) index;
         channel.filterFilePath = object->getProperty ("filterFilePath").toString();
         channel.delayMs = (double) object->getProperty ("delayMs");
-        channel.gainDb = (double) object->getProperty ("gainDb");
+        const auto& gain = object->getProperty ("gainDb");
+        if (! object->hasProperty ("gainDb") || ! (gain.isInt() || gain.isInt64() || gain.isDouble())
+            || ! std::isfinite ((double) gain))
+        {
+            error = "Room-correction apply request requires a finite numeric gainDb for every channel.";
+            request = {};
+            return false;
+        }
+        channel.gainDb = (double) gain;
         channel.description = object->getProperty ("description").toString();
-        channel.allowTrOutput = object->hasProperty ("allowTrOutput")
-                                    && (bool) object->getProperty ("allowTrOutput");
         channel.measurementStableId = object->getProperty ("measurementStableId").toString();
         channel.measurementDisplayName = object->getProperty ("measurementDisplayName").toString();
         const auto measurementRevision =
@@ -501,15 +602,16 @@ bool readRoomCorrectionApplyRequest (const juce::File& source,
             request = {};
             return false;
         }
-        if (! object->hasProperty ("restrictedRoleExplicitlyAuthorised"))
+        const auto& authorised = object->getProperty ("restrictedRoleExplicitlyAuthorised");
+        const auto& allowTr = object->getProperty ("allowTrOutput");
+        if (! authorised.isBool() || (object->hasProperty ("allowTrOutput") && ! allowTr.isBool()))
         {
-            error = "Room-correction apply request is missing explicit restricted-role authorization metadata.";
+            error = "Room-correction apply request requires boolean output authorization metadata.";
             request = {};
             return false;
         }
-        channel.restrictedRoleExplicitlyAuthorised =
-            (bool) object->getProperty (
-                "restrictedRoleExplicitlyAuthorised");
+        channel.restrictedRoleExplicitlyAuthorised = (bool) authorised;
+        channel.allowTrOutput = allowTr.isBool() && (bool) allowTr;
         if (! juce::isPositiveAndBelow (
                 channel.outputChannel, request.expectedOutputChannelCount)
             || channel.expectedOutputRole
@@ -620,7 +722,14 @@ bool readRoomCorrectionTargetSnapshot (const juce::File& source,
         return false;
     }
     snapshot.sampleRate = (double) root->getProperty ("sampleRate");
-    snapshot.outputChannelCount = (int) root->getProperty ("outputChannelCount");
+    const auto& count = root->getProperty ("outputChannelCount");
+    if ((! count.isInt() && ! count.isInt64()) || (juce::int64) count <= 0 || (juce::int64) count > 65536)
+    {
+        snapshot = {};
+        error = juce::String::fromUTF8 ("출력 개수가 잘못되었습니다. 장치 구성을 확인하세요.");
+        return false;
+    }
+    snapshot.outputChannelCount = (int) count;
     snapshot.responseCalibrationIdentity = root->getProperty ("responseCalibrationIdentity").toString();
     snapshot.topologyIdentifier =
         root->getProperty ("topologyIdentifier").toString();

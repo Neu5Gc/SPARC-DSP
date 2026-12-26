@@ -23,20 +23,4 @@ inline void pairAsioOutputAndInput (juce::AudioDeviceManager::AudioDeviceSetup& 
             setup.inputChannels.setRange (0, 2, true);
     }
 }
-
-inline juce::BigInteger measurementSelection (const juce::BigInteger& previous,
-                                             const juce::BigInteger& opened,
-                                             int required)
-{
-    juce::BigInteger selected;
-    for (auto channel = previous.findNextSetBit (0);
-         channel >= 0 && selected.countNumberOfSetBits() < required;
-         channel = previous.findNextSetBit (channel + 1))
-        if (opened[channel]) selected.setBit (channel);
-    for (auto channel = opened.findNextSetBit (0);
-         channel >= 0 && selected.countNumberOfSetBits() < required;
-         channel = opened.findNextSetBit (channel + 1))
-        selected.setBit (channel);
-    return selected;
-}
 }

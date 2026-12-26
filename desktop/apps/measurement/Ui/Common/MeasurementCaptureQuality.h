@@ -1,8 +1,22 @@
 #pragma once
 #include "../../Audio/MeasurementAudioEngine.h"
+#include "Measurements/AcousticTimingAnalysis.h"
+#include <cmath>
 
 namespace xtc::measurement_ui
 {
+inline void addClockRecoveryDiagnostics (BrirMeasurementProcessor::MeasurementPassResult& pass,
+                                         const measurements::AcousticTimingResult& timing)
+{
+    // Recovery always appends an informational summary to timing.warning.
+    if (timing.warning.isNotEmpty())
+        pass.notes.add (timing.warning);
+    if (std::abs (timing.clockDriftPpm) > measurements::AcousticTimingSettings {}.driftWarningPpm)
+        pass.warnings.add (juce::String::fromUTF8 ("마이크와 출력의 시간 차이가 큽니다. 장치를 확인하고 다시 측정하세요."));
+    if (timing.target.ambiguousPeak)
+        pass.warnings.add (juce::String::fromUTF8 ("비슷한 크기의 신호가 여러 개입니다. 반사음과 직접음을 확인하세요."));
+}
+
 // Keep capture diagnostics at the acceptance boundary: non-finite input may
 // already have been replaced by zero in the recorded buffers for callback safety.
 inline juce::String captureQualityProblem (const MeasurementCaptureResult& result)

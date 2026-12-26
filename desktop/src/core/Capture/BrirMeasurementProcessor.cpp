@@ -1,5 +1,6 @@
 #include "BrirMeasurementProcessor.h"
 #include "Brir/BrirConditioning.h"
+#include "Measurements/MeasurementResultSet.h"
 
 #include <cmath>
 #include <limits>
@@ -352,8 +353,17 @@ CompetingPeakExclusion estimateCompetingPeakExclusion (
     return result;
 }
 
+double arrivalThreshold (const std::vector<float>& response, double sampleRate, int expectedSample) noexcept
+{
+    const auto end = juce::jmax (0, expectedSample - (int) std::round (0.005 * sampleRate));
+    const auto start = juce::jmax (0, end - (int) std::round (0.050 * sampleRate));
+    // Compare peak and noise in the same deconvolved units, independently for each ear.
+    return 10.0 * computeRmsInRange (response, start, end);
+}
+
 DirectPeakSelection selectMeasurementDirectPeak (const std::vector<float>& deconvolvedResponse,
-                                                 const PreparedSweep& preparedSweep)
+                                                 const PreparedSweep& preparedSweep,
+                                                 bool binaural = false)
 {
     DirectPeakSelection selection;
     const auto globalPeak = findPeakInfo (deconvolvedResponse);
@@ -380,13 +390,17 @@ DirectPeakSelection selectMeasurementDirectPeak (const std::vector<float>& decon
 
     const auto radiusSamples = juce::jmax (256, (int) std::round (preparedSweep.definition.sampleRate * 0.050));
     const auto searchStart = expectedPeak - juce::jmin (32, radiusSamples / 8);
-    const auto searchEnd = expectedPeak + radiusSamples;
+    const auto span = binaural ? juce::jmax (radiusSamples, preparedSweep.definition.tailSamples) : radiusSamples;
+    const auto searchEnd = expectedPeak + juce::jmin (span, (int) deconvolvedResponse.size() - 1 - expectedPeak);
     const auto windowPeak = findPeakInfoInRange (deconvolvedResponse, searchStart, searchEnd);
     const auto minimumUsablePeak = globalPeak.absValue * (float) std::pow (10.0, minimumExpectedDirectWindowRelativeDb / 20.0);
     // Measurement capture searches a broad latency window, so prefer the first
     // plausible direct arrival over a stronger stale/late sweep copy.
-    const auto earliestCandidateThreshold = juce::jmax (minimumUsablePeak,
-                                                        windowPeak.absValue * (float) std::pow (10.0, earliestDirectCandidateRelativeDb / 20.0));
+    auto earliestCandidateThreshold = juce::jmax (minimumUsablePeak,
+        windowPeak.absValue * (float) std::pow (10.0, earliestDirectCandidateRelativeDb / 20.0));
+    if (binaural)
+        earliestCandidateThreshold = juce::jmax (earliestCandidateThreshold,
+            (float) arrivalThreshold (deconvolvedResponse, preparedSweep.definition.sampleRate, expectedPeak));
     const auto earliestPeak = findEarliestLocalPeakInRangeAbove (deconvolvedResponse,
                                                                  searchStart,
                                                                  searchEnd,
@@ -394,9 +408,14 @@ DirectPeakSelection selectMeasurementDirectPeak (const std::vector<float>& decon
 
     if (earliestPeak.valid)
     {
-        selection.expectedWindowPeak = earliestPeak;
-        selection.expectedWindowRelativeDb = magnitudeRatioToDb (earliestPeak.absValue, globalPeak.absValue);
-        selection.selectedSample = earliestPeak.sample;
+        // Keep a distinct early arrival, but anchor its main lobe rather than pre-ringing.
+        const auto direct = binaural
+            ? findPeakInfoInRange (deconvolvedResponse, earliestPeak.sample,
+                                   earliestPeak.sample + (int) std::ceil (0.002 * preparedSweep.definition.sampleRate))
+            : earliestPeak;
+        selection.expectedWindowPeak = direct;
+        selection.expectedWindowRelativeDb = magnitudeRatioToDb (direct.absValue, globalPeak.absValue);
+        selection.selectedSample = direct.sample;
         selection.usedExpectedWindow = true;
         return selection;
     }
@@ -513,25 +532,17 @@ std::vector<float> createInverseSweepFilter (const SweepDefinition& definition, 
         return {};
 
     const auto sampleCount = (int) sweepCore.size();
-    const auto octaveSpan = std::log2 (definition.endHz / definition.startHz);
-    const auto decayRate = std::log (definition.endHz / definition.startHz) / (double) juce::jmax (1, sampleCount);
-    const auto gainFactor = octaveSpan * std::log (2.0) / juce::jmax (epsilon, 1.0 - std::pow (2.0, -octaveSpan));
+    // For a log sweep with rate k per sample, |X(f)|^2 is approximately
+    // fs / (4*k*f). Weighting the reversed sweep by f/endHz cancels that slope.
+    const auto decayRate = std::log (definition.endHz / definition.startHz) / (double) sampleCount;
+    const auto gainFactor = 4.0 * decayRate * definition.endHz / definition.sampleRate;
     std::vector<float> inverseFilter ((size_t) sampleCount, 0.0f);
 
     for (int index = 0; index < sampleCount; ++index)
     {
         const auto reversedSample = sweepCore[(size_t) (sampleCount - 1 - index)];
-        const auto envelope = std::exp (-decayRate * (double) index);
+        const auto envelope = std::exp (-decayRate * (double) (index + 1));
         inverseFilter[(size_t) index] = (float) (reversedSample * envelope * gainFactor);
-    }
-
-    const auto selfResponse = fftConvolve (inverseFilter, sweepCore);
-    const auto selfPeak = computePeakAbs (selfResponse);
-
-    if (selfPeak > 0.0f)
-    {
-        for (auto& sample : inverseFilter)
-            sample /= selfPeak;
     }
 
     return inverseFilter;
@@ -578,6 +589,7 @@ std::vector<float> copyWindowedIr (const std::vector<float>& input, int startSam
 std::array<std::vector<float>, 2> finalisePassResponses (const std::array<std::vector<float>, 2>& deconvolvedResponses,
                                                          double sampleRate,
                                                          int directPeakSample,
+                                                         int speakerDelaySamples,
                                                          const ProcessingOptions& options,
                                                          int& cropStartSample,
                                                          std::array<int, 2>& finalWindowCenterSamples)
@@ -589,15 +601,20 @@ std::array<std::vector<float>, 2> finalisePassResponses (const std::array<std::v
         return {};
     }
 
-    cropStartSample = juce::jmax (0, directPeakSample - options.preRollSamples);
+    cropStartSample = juce::jmax (0, directPeakSample - speakerDelaySamples - options.preRollSamples);
     std::array<std::vector<float>, 2> finalResponses
     {
         copyWindowedIr (deconvolvedResponses[0], cropStartSample, options.outputLength),
         copyWindowedIr (deconvolvedResponses[1], cropStartSample, options.outputLength)
     };
 
-    for (int channel = 0; channel < 2; ++channel)
-        finalWindowCenterSamples[(size_t) channel] = findPeakIndex (finalResponses[(size_t) channel]);
+    const auto anchor = directPeakSample - cropStartSample;
+    const auto radius = (int) std::ceil (0.002 * sampleRate);
+    for (size_t ear = 0; ear < finalResponses.size(); ++ear)
+    {
+        const auto peak = findPeakInfoInRange (finalResponses[ear], anchor - radius, anchor + radius);
+        finalWindowCenterSamples[ear] = peak.valid ? peak.sample : findPeakIndex (finalResponses[ear]);
+    }
 
     if (options.fdwEnabled)
     {
@@ -616,6 +633,23 @@ std::array<std::vector<float>, 2> finalisePassResponses (const std::array<std::v
     return finalResponses;
 }
 } // namespace
+
+bool haveComparableSweepLevels (const measurements::MeasurementPath& a, const measurements::MeasurementPath& b,
+                                std::optional<double> frequencyHz) noexcept
+{
+    if (a.sampleRate != b.sampleRate || ! std::isfinite (a.sampleRate))
+        return false;
+    for (const auto* path : { &a, &b })
+    {
+        if (! path->sweepRangeHz)
+            return false;
+        const auto [low, high] = *path->sweepRangeHz;
+        if (! (0.0 < low && low < high && high <= 0.5 * path->sampleRate)
+            || (frequencyHz && ! (low < *frequencyHz && *frequencyHz < high)))
+            return false;
+    }
+    return frequencyHz.has_value() || a.sweepRangeHz == b.sweepRangeHz;
+}
 
 PreparedSweep prepareSweep (const SweepDefinition& definition)
 {
@@ -926,6 +960,19 @@ std::vector<float> createBandPassedPinkNoise (double sampleRate,
     return output;
 }
 
+bool hasUsableDirectArrival (const std::vector<float>& response, double sampleRate,
+                             int expectedSample, int directSample) noexcept
+{
+    if (! std::isfinite (sampleRate) || sampleRate <= 0.0 || sampleRate > 1000000.0
+        || ! juce::isPositiveAndBelow (expectedSample, (int) response.size())
+        || ! juce::isPositiveAndBelow (directSample, (int) response.size()))
+        return false;
+
+    const auto radius = (int) std::ceil (0.002 * sampleRate);
+    const auto peak = findPeakInfoInRange (response, directSample - radius, directSample + radius);
+    return peak.valid && peak.absValue >= arrivalThreshold (response, sampleRate, expectedSample);
+}
+
 MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 2>& recordedInputs,
                                            double sampleRate,
                                            int directChannel,
@@ -978,6 +1025,7 @@ MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 
 
     result.sampleRate = sampleRate;
     result.directChannel = directChannel;
+    result.sweepRangeHz = std::array { preparedSweep.definition.startHz, preparedSweep.definition.endHz };
     result.rawInputs = recordedInputs;
 
     for (int channel = 0; channel < 2; ++channel)
@@ -990,7 +1038,9 @@ MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 
     }
 
     auto directPeakSelection = selectMeasurementDirectPeak (result.deconvolvedResponses[(size_t) directChannel],
-                                                             preparedSweep);
+                                                             preparedSweep, true);
+    if (options.directPeakHintSample < 0)
+        result.sweepOriginSample = preparedSweep.definition.preRollSamples + (int) preparedSweep.inverseFilter.size() / 2;
     if (options.directPeakHintSample >= 0)
     {
         if (! juce::isPositiveAndBelow (options.directPeakHintSample,
@@ -1022,39 +1072,39 @@ MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 
     result.expectedWindowDirectPeakRelativeDb = directPeakSelection.expectedWindowRelativeDb;
     result.directPeakUsedExpectedWindow = directPeakSelection.usedExpectedWindow;
 
-    if (directPeakSelection.globalPeak.valid
-        && directPeakSelection.expectedWindowPeak.valid
-        && directPeakSelection.globalPeak.sample != directPeakSelection.expectedWindowPeak.sample
-        && directPeakSelection.usedExpectedWindow
-        && directPeakSelection.expectedWindowRelativeDb < suspiciousExpectedDirectWindowRelativeDb)
+    for (int ear = 0; ear < 2; ++ear)
     {
-        result.warnings.add ("Expected direct-arrival peak was "
-                             + juce::String (directPeakSelection.expectedWindowRelativeDb, 1)
-                             + " dB below a stronger later/global peak. "
-                             + "The pass was cropped from expected direct timing, but the capture may contain a late echo, stale buffer, clipping, or routing feedback.");
-    }
-    else if (directPeakSelection.globalPeak.valid
-             && directPeakSelection.expectedWindowPeak.valid
-             && ! directPeakSelection.usedExpectedWindow)
-    {
-        result.warnings.add ("Expected direct-arrival peak was too weak relative to the global peak; crop fell back to the global peak. "
-                             "Inspect the pass for missing direct sound, stale capture data, or a bad output/input route.");
+        if (! hasUsableDirectArrival (result.deconvolvedResponses[(size_t) ear], sampleRate,
+                                      directPeakSelection.expectedSample, result.directPeakSample))
+        {
+            result.missingDirectArrival = true;
+            result.error = juce::String::fromUTF8 (ear == 0
+                ? "왼쪽 귀에서 직접음을 찾지 못했습니다. 마이크 연결과 입력을 확인하고 다시 측정하세요."
+                : "오른쪽 귀에서 직접음을 찾지 못했습니다. 마이크 연결과 입력을 확인하고 다시 측정하세요.");
+            return result;
+        }
+        if (options.directPeakHintSample < 0 && result.rawDiagnostics[(size_t) ear].peakAbs >= 0.99995f)
+            result.warnings.add (juce::String::fromUTF8 ("마이크 입력이 한계에 도달했습니다. 게인을 낮추고 다시 측정하세요."));
     }
 
+    if (options.directPeakHintSample < 0 && result.directPeakSample > result.sweepOriginSample)
+        result.notes.add ("Route delay (samples): " + juce::String (result.directPeakSample - result.sweepOriginSample));
+
+    // A sweep's leading lobes and its main peak belong to one arrival.
+    const auto radius = (int) std::ceil (0.002 * sampleRate);
+    const auto direct = findPeakInfoInRange (result.deconvolvedResponses[(size_t) directChannel],
+                                              result.directPeakSample - radius, result.directPeakSample + radius);
     if (directPeakSelection.usedExpectedWindow
-        && std::isfinite (sampleRate)
-        && sampleRate > 0.0
-        && directPeakSelection.selectedSample - directPeakSelection.expectedSample > (int) std::round (suspiciousDirectPeakOffsetSeconds * sampleRate))
-    {
-        result.warnings.add ("Selected direct-arrival peak is "
-                             + juce::String (directPeakSelection.selectedSample - directPeakSelection.expectedSample)
-                             + " samples later than the expected sweep timing. "
-                             + "This may be normal route latency, but automatic processor handoff should be treated cautiously if the capture sounds wrong.");
-    }
+        && std::abs (result.globalDirectPeakSample - result.directPeakSample) > radius
+        && magnitudeRatioToDb (direct.absValue, directPeakSelection.globalPeak.absValue)
+              < suspiciousExpectedDirectWindowRelativeDb)
+        result.warnings.add (juce::String::fromUTF8 ("직접음보다 강한 별도 신호가 있습니다. 반사음과 연결을 확인하고 다시 측정하세요."));
+    else if (! directPeakSelection.usedExpectedWindow)
+        result.warnings.add (juce::String::fromUTF8 ("예상 구간에서 직접음을 찾지 못했습니다. 출력 지연과 연결을 확인하세요."));
 
     result.finalResponses = finalisePassResponses (result.deconvolvedResponses,
                                                    sampleRate,
-                                                   result.directPeakSample,
+                                                   result.directPeakSample, 0,
                                                    options,
                                                    result.cropStartSample,
                                                    result.finalWindowCenterSamples);
@@ -1118,6 +1168,7 @@ MeasurementPassResult processCapturedMonoPass (const std::vector<float>& recorde
 
     result.sampleRate = sampleRate;
     result.directChannel = 0;
+    result.sweepRangeHz = std::array { preparedSweep.definition.startHz, preparedSweep.definition.endHz };
     result.rawInputs[0] = recordedInput;
     result.rawInputs[1] = result.rawInputs[0];
     result.rawDiagnostics[0] = makeDiagnostics (result.rawInputs[0]);
@@ -1229,12 +1280,27 @@ MeasurementPassResult processCapturedMonoPass (const std::vector<float>& recorde
     return result;
 }
 
-MeasurementPassResult rebuildPassFinalStage (const MeasurementPassResult& existing, const ProcessingOptions& options)
+namespace
+{
+bool shareTimeBase (const MeasurementPassResult& left, const MeasurementPassResult& right)
+{
+    return left.available && right.available && left.measurementRun && left.measurementRun == right.measurementRun
+        && left.sweepOriginSample >= 0 && right.sweepOriginSample >= 0 && left.sampleRate == right.sampleRate;
+}
+
+MeasurementPassResult rebuildWithDelay (const MeasurementPassResult& existing, const ProcessingOptions& options,
+                                         int delay)
 {
     if (! existing.available)
         return existing;
 
+    // A stored final impulse has no deconvolution from which to rebuild a crop.
+    if (existing.deconvolvedResponses[0].empty() && existing.deconvolvedResponses[1].empty()
+        && finalResponsesLookStructurallyValid (existing.finalResponses))
+        return existing;
+
     MeasurementPassResult result = existing;
+    result.speakerDelaySamples = delay;
     result.anyFinalNearZero = false;
     if (! processingOptionsLookUsable (options))
     {
@@ -1246,7 +1312,7 @@ MeasurementPassResult rebuildPassFinalStage (const MeasurementPassResult& existi
 
     result.finalResponses = finalisePassResponses (existing.deconvolvedResponses,
                                                    existing.sampleRate,
-                                                   existing.directPeakSample,
+                                                   existing.directPeakSample, delay,
                                                    options,
                                                    result.cropStartSample,
                                                    result.finalWindowCenterSamples);
@@ -1265,6 +1331,24 @@ MeasurementPassResult rebuildPassFinalStage (const MeasurementPassResult& existi
     }
 
     return result;
+}
+
+} // namespace
+
+MeasurementPassResult rebuildPassFinalStage (const MeasurementPassResult& existing, const ProcessingOptions& options)
+{
+    return rebuildWithDelay (existing, options, existing.speakerDelaySamples);
+}
+
+std::array<MeasurementPassResult, 2> rebuildBinauralPair (
+    const MeasurementPassResult& left, const MeasurementPassResult& right, const ProcessingOptions& options)
+{
+    // Different sweep lengths add different inverse-filter offsets, even on one clock.
+    const auto delta = shareTimeBase (left, right)
+        ? (right.directPeakSample - right.sweepOriginSample) - (left.directPeakSample - left.sweepOriginSample)
+        : 0;
+    return { rebuildWithDelay (left, options, juce::jmax (0, -delta)),
+             rebuildWithDelay (right, options, juce::jmax (0, delta)) };
 }
 
 MeasurementProcessingResult assembleMeasurement (const MeasurementPassResult* leftPass,
@@ -1295,6 +1379,18 @@ MeasurementProcessingResult assembleMeasurement (const MeasurementPassResult* le
                 return result;
     }
 
+    result.directPeakSamples = { leftPass->directPeakSample - leftPass->cropStartSample,
+                                 rightPass->directPeakSample - rightPass->cropStartSample };
+    if (shareTimeBase (*leftPass, *rightPass))
+    {
+        if (leftPass->cropStartSample - leftPass->sweepOriginSample
+              != rightPass->cropStartSample - rightPass->sweepOriginSample)
+            return result;
+        for (const auto sample : result.directPeakSamples)
+            if (! juce::isPositiveAndBelow (sample, (int) expectedLength))
+                return result;
+        result.speakerArrivalDifferenceMeasured = true;
+    }
     result.ready = true;
     result.sampleRate = leftPass->sampleRate;
     result.finalChannels[0] = leftPass->finalResponses[0];

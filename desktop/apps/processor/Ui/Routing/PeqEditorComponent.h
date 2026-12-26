@@ -60,6 +60,7 @@ private:
 
     bool handleClipboardKey (const juce::KeyPress&, juce::Component* focused);
     void rebuildBandControls();
+    void showBandValues();
     void layoutBandRows();
     void updateBandRowState (size_t index);
     void commit (bool notifyChange = true);

@@ -32,6 +32,7 @@ private:
     ApplyCallback applyCallback;
 
     juce::Label explanation;
+    juce::Label referenceNotice;
     juce::Label typeLabel;
     juce::Label referenceModeLabel;
     juce::Label referenceTimeLabel;

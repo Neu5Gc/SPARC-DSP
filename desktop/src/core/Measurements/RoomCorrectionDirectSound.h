@@ -100,7 +100,7 @@ inline RoomCorrectionDirectSoundResult analyseRoomCorrectionDirectSound (
     }
     if (cancelled()) return fail ("Direct-sound conditioning cancelled.");
     if (result.windowClipped)
-        result.warning = "Direct-sound window touches the retained IR boundary; missing samples are not normalised or reconstructed.";
+        result.warning = juce::String::fromUTF8 ("직접음 창이 응답 끝에 닿았습니다. 누락 샘플은 복원되지 않습니다.");
     result.valid = true;
     return result;
 }

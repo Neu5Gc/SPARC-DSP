@@ -232,10 +232,18 @@ inline bool isVirtualStereoXtc(const SpatialConfiguration& c) noexcept
 inline bool isVirtualXtc(const SpatialConfiguration& c) noexcept
 {return c.rendererMode==RendererMode::spatial&&c.destination==RenderDestination::headphones
     &&c.headphoneRoom.mode==1&&c.headphoneRoom.useSpeakerGenerator;}
+// A head-turn set keeps the ear timing of every take. The stored preference
+// stays untouched, so that a later single-take BRIR uses it again.
+inline BrirSourcePreparationSettings effectiveBrirPreparation(const SpatialConfiguration& c)
+{
+    auto settings=c.brirPreparation;
+    if(!c.measuredYawPoses.empty())settings.alignDirectSound=false;
+    return settings;
+}
 inline bool usesPreparedHeadphoneRoom(const SpatialConfiguration& c)
 {
     return c.rawBrirPlayback&&c.destination==RenderDestination::headphones
-        &&(c.headphoneRoom.mode!=0||c.headphoneRoom.decayEnabled||c.brirPreparation.bassEnabled||c.brirPreparation.alignDirectSound||c.brirPreparation.binauralMimo);
+        &&(c.headphoneRoom.mode!=0||c.headphoneRoom.decayEnabled||c.brirPreparation.bassEnabled||effectiveBrirPreparation(c).alignDirectSound||c.brirPreparation.binauralMimo);
 }
 inline juce::var serialise(const SpatialConfiguration& c)
 {

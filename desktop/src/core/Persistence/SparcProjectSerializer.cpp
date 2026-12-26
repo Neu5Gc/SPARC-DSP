@@ -1,4 +1,6 @@
 #include "SparcProjectSerializer.h"
+#include "BoundedJson.h"
+#include "ProjectFilePublication.h"
 
 #include "Measurements/MeasurementResultSet.h"
 #include "Measurements/RoomCorrectionStages.h"
@@ -6,6 +8,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -330,6 +333,11 @@ juce::var serialisePath (const MeasurementPath &p, const juce::String &impulse)
     o.setProperty ("capturedOutputRoles", capturedRoles);
     o.setProperty ("analysisRevision", (juce::int64)p.analysisRevision);
     o.setProperty ("directPeak", p.validatedDirectPeakSample);
+    if (p.sweepRangeHz)
+    {
+        o.setProperty ("sweepStartHz", (*p.sweepRangeHz)[0]);
+        o.setProperty ("sweepEndHz", (*p.sweepRangeHz)[1]);
+    }
     o.setProperty ("visible", p.visible);
     o.setProperty ("selectedForExport", p.selectedForExport);
     auto t = object ();
@@ -809,33 +817,35 @@ bool writeText (const juce::File &f, const juce::String &s) { return f.replaceWi
 
 bool SparcProjectSerializer::saveRoomCorrectionWorkspace (const juce::File &requested,
                                                           const RoomCorrectionWorkspace::Snapshot &snapshot,
-                                                          juce::String &error)
+                                                          juce::String &error, bool allowOverwrite)
 {
+    const auto target =
+        requested.hasFileExtension (".sparcproj") ? requested : requested.withFileExtension (".sparcproj");
+    const bool replacing = target.existsAsFile ();
+    if (replacing && !allowOverwrite)
+    {
+        error = "Project already exists. Choose another file or confirm replacement: " + target.getFullPathName ();
+        return false;
+    }
     ProjectSavePlan plan;
     if (!buildProjectSavePlan (snapshot, plan, error))
         return false;
 
-    auto target =
-        requested.hasFileExtension (".sparcproj") ? requested : requested.withFileExtension (".sparcproj");
     if ((target.exists () && !target.existsAsFile ()) ||
         (!target.getParentDirectory ().exists () && !target.getParentDirectory ().createDirectory ()))
     {
         error = "Project target directory is unavailable.";
         return false;
     }
-    const auto dir =
-        target.getSiblingFile (target.getFileName () + ".project-tmp").getNonexistentSibling (false);
+    // Concurrent saves must never share candidate bytes before exclusive publication.
+    const auto dir = target.getSiblingFile (".sparc-project-" + juce::Uuid ().toString ());
     if (!dir.createDirectory ())
     {
         error = "Could not create project staging directory.";
         return false;
     }
-    const auto archive = target.getSiblingFile (target.getFileName () + ".tmp").getNonexistentSibling (false);
-    auto cleanup = [&]
-    {
-        archive.deleteFile ();
-        dir.deleteRecursively ();
-    };
+    const auto archive = dir.getChildFile ("verified-project.tmp");
+    auto cleanup = [&] { dir.deleteRecursively (); };
     std::vector<std::pair<juce::String, juce::File>> entries;
     entries.reserve (plan.wavEntries.size () + 2);
     for (const auto &entry : plan.wavEntries)
@@ -918,17 +928,16 @@ bool SparcProjectSerializer::saveRoomCorrectionWorkspace (const juce::File &requ
         error = "Project verification failed: " + error;
         return false;
     }
-    const bool old = target.existsAsFile ();
-    const auto published = old
+    const auto published = replacing
         ? archive.replaceFileIn (target)
-        : archive.moveFileTo (target);
+        : project_file_publication::moveNew (archive, target);
     if (!published)
     {
         cleanup ();
         error = "Could not publish verified project.";
         return false;
     }
-    dir.deleteRecursively ();
+    cleanup ();
     error.clear ();
     return true;
 }
@@ -984,6 +993,12 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
         error = "Project archive is missing required JSON.";
         return false;
     }
+    for (const auto* bytes : { &manifestIt->second, &workspaceIt->second })
+        if (!detail::boundedJson (static_cast<const char*> (bytes->getData()), bytes->getSize()))
+        {
+            error = juce::String::fromUTF8 ("프로젝트의 측정 정보를 읽을 수 없습니다. 원본 파일을 확인하세요.");
+            return false;
+        }
     auto manifest = juce::JSON::parse (juce::String::fromUTF8 ((const char *)manifestIt->second.getData (),
                                                                (int)manifestIt->second.getSize ()));
     juce::DynamicObject *mo;
@@ -1009,7 +1024,7 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
         juce::String path, hash;
         double size = 0.0;
         if (!requiredObject (v, q) || !requiredString (*q, "path", path) || !safeName (path) ||
-            !requiredNumber (*q, "size", size) || size < 0 || std::floor (size) != size ||
+            !requiredNumber (*q, "size", size) || size < 0 || size > maximumEntryBytes || std::floor (size) != size ||
             !requiredString (*q, "sha256", hash) || !isSha256Text (hash) ||
             !checked.insert (path).second)
         {
@@ -1149,6 +1164,17 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
             error = "Invalid project path metadata.";
             return false;
         }
+        if (p->hasProperty ("sweepStartHz") || p->hasProperty ("sweepEndHz"))
+        {
+            double low = 0, high = 0;
+            if (!requiredNumber (*p, "sweepStartHz", low) || !requiredNumber (*p, "sweepEndHz", high)
+                || !(0.0 < low && low < high && high <= 0.5 * m.sampleRate))
+            {
+                error = juce::String::fromUTF8 ("저장된 측정 주파수 범위를 확인하세요.");
+                return false;
+            }
+            m.sweepRangeHz = std::array { low, high };
+        }
         m.outputRole = *outputRoleFromPersistentString (role);
         m.capturedTopologyIdentifier = p->getProperty ("capturedTopologyIdentifier").toString();
         if (p->hasProperty ("responseCalibrationIdentity")
@@ -1250,6 +1276,14 @@ bool SparcProjectSerializer::loadRoomCorrectionWorkspace (const juce::File &sour
              m.acousticTiming.referenceOutputIndex < 0))
         {
             error = "Invalid path timing or window.";
+            return false;
+        }
+        // Allow rounding to the nearest sample at the recorded rate. Room
+        // prediction uses milliseconds while MIMO aligns in samples.
+        if (std::abs (m.acousticTiming.relativeDelaySamples
+                      - m.acousticTiming.relativeDelayMs * (m.sampleRate / 1000.0)) > 0.5)
+        {
+            error = "Path timing delay in samples and milliseconds disagree.";
             return false;
         }
         if (m.acousticTiming.status == AcousticTimingStatus::referenceAligned

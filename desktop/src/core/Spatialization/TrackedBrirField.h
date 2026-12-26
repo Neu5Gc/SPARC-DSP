@@ -134,8 +134,17 @@ public:
     RetainedMemoryReport retainedMemoryReport()const noexcept;
     MimoConvolver::ExecutionStats executionStats()const noexcept{auto a=room.executionStats(),b=late.executionStats();return {a.submitted+b.submitted,a.completed+b.completed,a.consumed+b.consumed,a.fallback+b.fallback,a.workers+b.workers};}
     // requested counts accepted distinct/retried filter generations, not pose packets.
-    struct TrackingStats{std::uint64_t requested=0,prepared=0,applied=0,rejected=0,failures=0;};
-    TrackingStats trackingStats()const noexcept{return {requested.load(),prepared.load(),applied.load(),rejected.load(),failures.load()};}
+    struct TrackingStats
+    {
+        std::uint64_t requested=0,prepared=0,applied=0,rejected=0,failures=0;
+        // Request IDs, independent of transition counts and skipped poses.
+        std::uint64_t committedGeneration=0,appliedGeneration=0;
+    };
+    TrackingStats trackingStats()const noexcept
+    {
+        return {requested.load(),prepared.load(),applied.load(),rejected.load(),failures.load(),
+                head.committedLiveGeneration(),head.appliedLiveGeneration()};
+    }
     std::uint64_t preparedFilterGeneration()const noexcept{return publishedGeneration.load(std::memory_order_acquire);}
 private:
     friend struct TrackedBrirFieldTestAccess;

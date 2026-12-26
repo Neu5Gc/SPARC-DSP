@@ -3,6 +3,7 @@
 #include "HeadTracking/PackagedTrackingRuntime.h"
 
 #include "HeadTracking/HeadTrackingService.h"
+#include "HeadTracking/TrackingMessageText.h"
 #include "Persistence/AppStateStore.h"
 #include "UiTheme.h"
 
@@ -12,6 +13,7 @@ namespace xtc
 {
 namespace
 {
+constexpr int openTrackSourceId = 1;
 constexpr int webcamSourceId = 2;
 constexpr int performanceQualityId = 1;
 constexpr int balancedQualityId = 2;
@@ -20,26 +22,6 @@ constexpr int cameraEnumerationTimeoutMs = 3500;
 constexpr int compactCardWidth = 420;
 constexpr int compactStatusHeight = 72;
 constexpr int wideStatusHeight = 54;
-
-juce::String deviceFacingError (const juce::String& message, bool legacyExternalTracker)
-{
-    if(message.startsWith("Built-in camera tracking files"))return message;
-    if (message.containsIgnoreCase ("facetracker.exe")
-        || message.containsIgnoreCase ("OpenSeeFace executable"))
-    {
-        return legacyExternalTracker
-            ? juce::String::fromUTF8("저장된 외부 추적기를 사용할 수 없습니다. 기존 설정은 유지했습니다.")
-            : juce::String::fromUTF8("내장 카메라 추적을 사용할 수 없습니다. 설정에서 트래커를 다시 설치하세요.");
-    }
-    if (message.containsIgnoreCase ("OpenSeeFace model directory")
-        || message.containsIgnoreCase ("OpenSeeFace model file"))
-    {
-        return legacyExternalTracker
-            ? juce::String::fromUTF8("저장된 외부 추적기의 모델이 없습니다. 기존 설정은 유지했습니다.")
-            : juce::String::fromUTF8("카메라 추적 모델이 없습니다. 설정에서 트래커를 다시 설치하세요.");
-    }
-    return message;
-}
 
 bool isDecimalNumber (const juce::String& text)
 {
@@ -209,7 +191,8 @@ private:
 
 HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     AppStateStore& stateStore,
-    head_tracking::HeadTrackingService& service)
+    head_tracking::HeadTrackingService& service,
+    head_tracking::HeadTrackingInputSource offeredInput)
     : appStateStore (stateStore), headTrackingService (service)
 {
     for (auto* component : { static_cast<juce::Component*> (&title),
@@ -236,8 +219,10 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     }
 
     title.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    description.setText (
-        juce::String::fromUTF8("내장 웹캠 입력을 설정합니다. 적용하면 선택한 카메라·품질·목표 FPS를 사용합니다. 실시간 자세 확인, 중앙 맞추기와 기준 복원: 좌측 머리 추적."),
+    const auto webcamOffered = offeredInput == head_tracking::HeadTrackingInputSource::managedWebcam;
+    description.setText (webcamOffered
+        ? juce::String::fromUTF8("내장 웹캠 입력을 설정합니다. 적용하면 선택한 카메라·품질·목표 FPS를 사용합니다. 실시간 자세 확인, 중앙 맞추기와 기준 복원: 좌측 머리 추적.")
+        : juce::String::fromUTF8("OpenTrack 앱이 보내는 머리 자세를 받습니다. 실시간 자세 확인, 중앙 맞추기와 기준 복원: 좌측 머리 추적."),
         juce::dontSendNotification);
     title.setComponentID("head-tracking-preferences-title");
     title.setTooltip(description.getText());
@@ -245,7 +230,10 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     setDescription(description.getText());
     description.setVisible(false);
 
-    sourceBox.addItem (juce::String::fromUTF8("웹캠"), webcamSourceId);
+    if (webcamOffered)
+        sourceBox.addItem (juce::String::fromUTF8("웹캠"), webcamSourceId);
+    else
+        sourceBox.addItem ("OpenTrack UDP", openTrackSourceId);
     qualityBox.addItem (juce::String::fromUTF8("성능 우선"), performanceQualityId);
     qualityBox.addItem (juce::String::fromUTF8("균형"), balancedQualityId);
     qualityBox.addItem (juce::String::fromUTF8("정확도 우선"), accuracyQualityId);
@@ -285,7 +273,7 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     const auto persisted = appStateStore.loadMainViewState();
     enabledToggle.setToggleState (persisted.headTrackingEnabled,
                                   juce::dontSendNotification);
-    sourceBox.setSelectedId (webcamSourceId, juce::dontSendNotification);
+    sourceBox.setSelectedId (webcamOffered ? webcamSourceId : openTrackSourceId, juce::dontSendNotification);
     portEditor.setText (juce::String (persisted.headTrackingOpenTrackPort), false);
     staleTimeoutEditor.setText (ui::formatNumericEditorValue (
                                     persisted.headTrackingStaleTimeoutMs, 1),
@@ -348,7 +336,7 @@ HeadTrackingPreferencesComponent::HeadTrackingPreferencesComponent (
     trackerMissing = !head_tracking::ManagedOpenSeeFaceSource::resolveInstallation().executable.existsAsFile();
     updateHelperStatus();
     updateSourceControls (false);
-    setStatus (juce::String::fromUTF8("웹캠 설정"), false);
+    setStatus (webcamOffered ? juce::String::fromUTF8("웹캠 설정") : juce::String::fromUTF8("OpenTrack 입력 설정"), false);
 }
 
 HeadTrackingPreferencesComponent::~HeadTrackingPreferencesComponent()
@@ -366,12 +354,12 @@ int HeadTrackingPreferencesComponent::getPreferredHeight (int width) const noexc
     const auto headerHeight = 36 + 26 + 12 + 28 + 10;
     const auto footerHeight = controlRowHeight + 14 + 36 + 10
                             + (compact ? compactStatusHeight : wideStatusHeight);
+    const auto runtimeHeight = (compact ? 54 : 38) + 14;
     if (! isWebcamSourceSelected())
-        return headerHeight + controlRowHeight + 14 + footerHeight;
+        return headerHeight + controlRowHeight + 10 + runtimeHeight + footerHeight;
 
     const auto cameraHeight = compact ? 22 + 4 + 34 + 8 + 34 + 10 : 22 + 4 + 34 + 10;
     const auto qualityHeight = compact ? 22 + 4 + 34 + 8 + 22 + 4 + 34 + 10 : 34 + 10;
-    const auto runtimeHeight = (compact ? 54 : 38) + 14;
     return headerHeight + cameraHeight + qualityHeight + runtimeHeight + footerHeight;
 }
 
@@ -440,10 +428,6 @@ void HeadTrackingPreferencesComponent::resized()
             targetFpsLabel.setBounds (qualityRow.removeFromLeft (fpsLabelWidth));
             targetFpsEditor.setBounds (qualityRow);
         }
-        area.removeFromTop (10);
-
-        helperStatus.setBounds (area.removeFromTop (compact ? 54 : 38));
-        area.removeFromTop (14);
     }
     else
     {
@@ -459,8 +443,10 @@ void HeadTrackingPreferencesComponent::resized()
             portLabel.setBounds (portRow.removeFromLeft (180));
             portEditor.setBounds (portRow);
         }
-        area.removeFromTop (14);
     }
+    area.removeFromTop (10);
+    helperStatus.setBounds (area.removeFromTop (compact ? 54 : 38));
+    area.removeFromTop (14);
 
     if (compact)
     {
@@ -510,16 +496,15 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
     const auto controlBusy = cameraEnumerationBusy || configApplyBusy;
     sourceLabel.setVisible (false);
     sourceBox.setVisible (false);
-    portLabel.setVisible (false);
-    portEditor.setVisible (false);
+    portLabel.setVisible (! webcam);
+    portEditor.setVisible (! webcam);
     for (auto* component : { static_cast<juce::Component*> (&cameraLabel),
                              static_cast<juce::Component*> (&cameraBox),
                              static_cast<juce::Component*> (&refreshCamerasButton),
                              static_cast<juce::Component*> (&qualityLabel),
                              static_cast<juce::Component*> (&qualityBox),
                              static_cast<juce::Component*> (&targetFpsLabel),
-                             static_cast<juce::Component*> (&targetFpsEditor),
-                             static_cast<juce::Component*> (&helperStatus) })
+                             static_cast<juce::Component*> (&targetFpsEditor) })
         component->setVisible (webcam);
 
     enabledToggle.setEnabled (! configApplyBusy);
@@ -534,7 +519,7 @@ void HeadTrackingPreferencesComponent::updateSourceControls (bool notifyHeightCh
     qualityBox.setEnabled (! configApplyBusy);
     targetFpsEditor.setEnabled (! configApplyBusy);
     staleTimeoutEditor.setEnabled (! configApplyBusy);
-    applyButton.setEnabled (! controlBusy && (!trackerMissing || !enabledToggle.getToggleState()));
+    applyButton.setEnabled (! controlBusy && (! webcam || !trackerMissing || !enabledToggle.getToggleState()));
 
     if (webcam && isShowing() && ! controlBusy && ! cameraEnumerationAttempted)
         beginCameraEnumeration();
@@ -625,7 +610,8 @@ void HeadTrackingPreferencesComponent::consumePendingCameraEnumeration()
     else if (trackerMissing)
         setStatus (juce::String::fromUTF8 ("트래커 파일이 없거나 변경됐습니다. 다시 설치하세요."), true);
     else if (error.isNotEmpty())
-        setStatus (juce::String::fromUTF8("카메라 확인 실패 · ") + error, true);
+        setStatus (juce::String::fromUTF8("카메라 확인 실패 · ")
+                       + head_tracking::trackingErrorText (error), true, error);
     else if (cameraChoices.empty())
         setStatus (juce::String::fromUTF8("카메라를 찾지 못했습니다. 카메라 접근을 확인하고 새로 고침하세요."), true);
     else
@@ -682,9 +668,13 @@ void HeadTrackingPreferencesComponent::rebuildCameraChoices()
 
 void HeadTrackingPreferencesComponent::updateHelperStatus()
 {
-    helperStatus.setText (juce::String::fromUTF8 (trackerMissing
+    // The left-right axis is the camera's own, so a camera at the side turns
+    // leaning forward into a sideways move.
+    helperStatus.setText (juce::String::fromUTF8 (! isWebcamSourceSelected()
+        ? "OpenTrack 출력을 UDP over network, 주소 127.0.0.1, 위와 같은 포트로 설정하세요."
+        : trackerMissing
         ? "OpenSeeFace · GitHub에서 약 121 MB 다운로드. 영상은 이 PC에서 처리합니다."
-        : "카메라와 품질을 선택하고 사용을 켠 뒤 적용하세요."), juce::dontSendNotification);
+        : "카메라를 얼굴 정면에 두세요. 카메라와 품질을 선택하고 사용을 켠 뒤 적용하세요."), juce::dontSendNotification);
 }
 
 void HeadTrackingPreferencesComponent::applySettings()
@@ -736,9 +726,10 @@ void HeadTrackingPreferencesComponent::applySettings()
 
     auto desired = headTrackingService.config();
     desired.enabled = enabledToggle.getToggleState();
-    desired.openTrackPort = 4242;
+    desired.openTrackPort = webcam ? 4242 : port;
     desired.staleTimeoutSeconds = timeoutMs * 0.001;
-    desired.inputSource = head_tracking::HeadTrackingInputSource::managedWebcam;
+    desired.inputSource = webcam ? head_tracking::HeadTrackingInputSource::managedWebcam
+                                 : head_tracking::HeadTrackingInputSource::openTrackUdp;
     desired.managedWebcam.cameraIndex = cameraIndex;
     desired.managedWebcam.cameraName = selectedCameraName();
     desired.managedWebcam.helperExecutableOverride.clear();
@@ -808,20 +799,30 @@ void HeadTrackingPreferencesComponent::consumePendingConfigApply()
         if (! result.resolvedConfig.enabled)
             message = webcam ? juce::String::fromUTF8("웹캠 설정을 저장했습니다. 머리 추적은 꺼진 상태입니다.")
                              : juce::String::fromUTF8("OpenTrack 설정을 저장했습니다. 머리 추적은 꺼진 상태입니다.");
+        else if (webcam && ! headTrackingService.snapshot().source.latestPose.has_value())
+            message = juce::String::fromUTF8("설정을 저장했습니다. 카메라 앞에 앉으면 추적을 시작합니다.");
         else
             message = webcam ? juce::String::fromUTF8("웹캠 추적을 시작했습니다. 자세 정보를 수신합니다.")
                              : juce::String::fromUTF8("OpenTrack UDP 적용됨. 로컬 자세 데이터 대기 중.");
+
+        const auto timeoutMs = result.resolvedConfig.staleTimeoutSeconds * 1000.0;
+        if (webcam && timeoutMs > staleTimeoutEditor.getText().getDoubleValue() + 0.5)
+        {
+            message += juce::String::fromUTF8(" 목표 FPS에 맞춰 데이터 만료 시간을 ")
+                     + juce::String (juce::roundToInt (timeoutMs)) + juce::String::fromUTF8(" ms로 늘렸습니다.");
+            staleTimeoutEditor.setText (ui::formatNumericEditorValue (timeoutMs, 1), false);
+        }
     }
     else
     {
         message = juce::String::fromUTF8("머리 추적 입력을 적용하지 못했습니다: ")
-                + (result.error.isNotEmpty() ? result.error
+                + (result.error.isNotEmpty() ? head_tracking::trackingErrorText (result.error)
                                              : juce::String (juce::String::fromUTF8("알 수 없는 입력 오류")));
     }
 
     if (isShowing())
     {
-        setStatus (message, isError);
+        setStatus (message, isError, result.error);
     }
     else
     {
@@ -854,19 +855,19 @@ void HeadTrackingPreferencesComponent::persistAppliedConfig (
 }
 
 void HeadTrackingPreferencesComponent::setStatus (const juce::String& message,
-                                                   bool isError)
+                                                   bool isError,
+                                                   const juce::String& technicalDetail)
 {
     status.setColour (juce::Label::textColourId,
                       isError ? ui::dangerColour() : ui::mutedTextColour());
-    status.setText (isError ? deviceFacingError (message, helperExecutableOverride.isNotEmpty()) : message,
-                    juce::dontSendNotification);
-    status.setTooltip(status.getText());
+    status.setText (message, juce::dontSendNotification);
+    status.setTooltip(technicalDetail.isNotEmpty() ? message + "\n" + technicalDetail : message);
     status.setDescription(status.getText());
 }
 
 bool HeadTrackingPreferencesComponent::isWebcamSourceSelected() const noexcept
 {
-    return true;
+    return sourceBox.getSelectedId() == webcamSourceId;
 }
 
 int HeadTrackingPreferencesComponent::selectedCameraIndex() const noexcept

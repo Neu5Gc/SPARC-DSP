@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "SpatialMessageText.h"
 #include "UiTheme.h"
 #include "Audio/VirtualAvr/WindowsInputFormat.h"
 
@@ -42,7 +43,7 @@ public:
     {
         setComponentID("listening.controls");label.setText(juce::String::fromUTF8("Windows 입력"),juce::dontSendNotification);
         downmix.setButtonText(juce::String::fromUTF8("다채널·객체 다운믹스"));downmix.setComponentID("listening.downmix");
-        downmix.setTooltip(juce::String::fromUTF8("켜면 기존 가상 음장으로 채널·객체를 두 귀 신호에 합칩니다. 끄면 이름이 FL/FR인 신호만 XTC 또는 헤드폰으로 보냅니다. Windows 입력 형식은 바꾸지 않습니다."));
+        downmix.setTooltip(juce::String::fromUTF8("켜면 기존 가상 음장으로 채널·객체를 두 귀 신호에 합칩니다. 끄면 이름이 FL/FR인 신호만 XTC 또는 헤드폰으로 보냅니다. 입력 형식은 바꾸지 않습니다."));
         presentation.setComponentID("listening.presentation");
         format.addItem("PCM Stereo / FL FR",1);format.addItem("PCM 5.1",2);format.addItem("PCM 7.1",3);format.addItem(juce::String::fromUTF8("Dolby Atmos · MAT 2.1 실험"),4);
         format.setTextWhenNothingSelected(juce::String::fromUTF8("Windows 형식 확인"));
@@ -50,7 +51,9 @@ public:
         format.setTooltip(juce::String::fromUTF8("Windows 장치 형식만 바꿉니다. 게임 MAT 2.1은 재생 환경·출력 배정에서 실험 재생을 켜야 합니다. 7.1.4와 최대 20개 동적 객체를 처리합니다. 위치는 추정값입니다. 대안은 PCM 5.1 또는 7.1입니다. 공간 음향 공급자 활성화는 별도로 확인하세요."));
         refreshButton.setButtonText(juce::String::fromUTF8("새로 고침"));ui::styleSecondaryButton(refreshButton);
         windowsSound.setButtonText(juce::String::fromUTF8("Windows 소리 설정..."));ui::styleSecondaryButton(windowsSound);
+       #if JUCE_WINDOWS
         windowsSound.onClick=[] {juce::URL("ms-settings:sound").launchInDefaultBrowser();};
+       #endif
         levelLabel.setText(juce::String::fromUTF8("Atmos 레벨"),juce::dontSendNotification);level.setRange(-24,12,.1);level.setTextValueSuffix(" dB");
         level.setSliderStyle(juce::Slider::LinearHorizontal);level.setTextBoxStyle(juce::Slider::TextBoxRight,false,88,28);
         level.setComponentID("listening.atmosGain");
@@ -78,6 +81,9 @@ public:
         for(auto* l:{&label,&levelLabel,&status})l->setColour(juce::Label::textColourId,ui::textColour());
         status.setComponentID("listening.status");status.setJustificationType(juce::Justification::topLeft);status.setMinimumHorizontalScale(1.f);
         xtc.setColour(juce::ToggleButton::textColourId,ui::textColour());
+       #if !JUCE_WINDOWS
+        for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound})c->setVisible(false);
+       #endif
         format.onChange=[this]{if(editWindowsFormat)editWindowsFormat(static_cast<avr::WindowsInputFormat>(format.getSelectedId()));refresh();};
         refreshButton.onClick=[this]{if(refreshWindowsFormat)refreshWindowsFormat();refresh();};
         xtc.onClick=[this]{if(editPresentation&&read)editPresentation(read().stereo,xtc.getToggleState());};
@@ -85,7 +91,11 @@ public:
     }
     void refresh()
     {
-        if(!read)return;const auto s=read();
+        if(!read)return;auto s=read();
+       #if !JUCE_WINDOWS
+        s.virtualAvrInput=false;
+        s.windowsStatus=juce::String::fromUTF8("PCM은 선택한 입력 형식을 유지합니다. 다운믹스와 FL/FR 선택은 입력 형식을 바꾸지 않습니다.");
+       #endif
         const bool earDownmixAvailable=!s.spatialBypassed&&!s.bedDirect&&(s.headphones||s.xtc||s.stereoXtc);
         const bool earDownmix=earDownmixAvailable&&!s.stereo;
         if(downmix.isEnabled())downmix.setToggleState(earDownmix,juce::dontSendNotification);else downmix.getToggleStateValue()=earDownmix;
@@ -124,7 +134,7 @@ public:
         format.setEnabled(s.editable&&s.windowsAvailable&&!s.windowsBusy);
         refreshButton.setEnabled(s.editable&&!s.windowsBusy);xtc.setEnabled(s.editable&&!s.spatialBypassed&&!s.stereoXtc);level.setEnabled(s.editable);
         const auto text=s.headphones&&s.bedDirect?juce::String::fromUTF8("저장된 헤드폰 + 일반 스피커 설정은 유효하지 않습니다. 헤드폰 재생 방식을 선택하세요.")
-            :localError.isNotEmpty()?localError:s.virtualAvrInput&&s.windowsBusy?juce::String::fromUTF8("SPARC Windows 형식 확인·적용 중..."):s.windowsStatus;
+            :localError.isNotEmpty()?localError:s.virtualAvrInput&&s.windowsBusy?juce::String::fromUTF8("SPARC Windows 형식 확인·적용 중..."):spatial::windowsStatusText(s.windowsStatus);
         status.setText(text,juce::dontSendNotification);status.setTooltip(text);
         resized();
         const auto preferred=getPreferredHeight();

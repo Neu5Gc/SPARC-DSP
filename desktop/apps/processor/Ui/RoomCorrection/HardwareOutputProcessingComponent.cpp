@@ -152,8 +152,11 @@ void HardwareOutputProcessingComponent::changeListenerCallback (juce::ChangeBroa
 bool HardwareOutputProcessingComponent::rebuildRowsIfNeeded()
 {
     std::vector<int> next;
-    for (int output = 0; output < routing.getHardwareOutputCount(); ++output)
-        if (routing.getHardwareOutputRole(output)!=OutputRole::none
+    // During a held switch the installed roles still belong to the previous
+    // bank. Use the same rows as ChannelPanelComponent and its clear action.
+    const auto edited = routing.editedRoutingState();
+    for (int output = 0; output < (int) edited.outputChannels.size(); ++output)
+        if (edited.outputChannels[(size_t) output].role != OutputRole::none
             && (!eligibleOutputIndices || std::binary_search (eligibleOutputIndices->begin(), eligibleOutputIndices->end(), output)))
             next.push_back (output);
     if (displayedOutputIndices == next) return false;

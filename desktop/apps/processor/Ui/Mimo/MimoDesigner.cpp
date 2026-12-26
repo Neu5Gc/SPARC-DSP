@@ -4,6 +4,7 @@
 #include "UxLabKorean.h"
 #include <map>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <juce_cryptography/juce_cryptography.h>
@@ -13,7 +14,39 @@ namespace xtc
 namespace
 {
 void put(juce::var& v,const juce::String& key,const juce::var& x){v.getDynamicObject()->setProperty(juce::Identifier(key),x);}
-juce::String number(double x){return juce::String(x,17).trimCharactersAtEnd("0").trimCharactersAtEnd(".");}
+struct ProcessingBudget
+{
+    int needed = -1, available = -1;
+    bool fits = false;
+};
+
+ProcessingBudget processingBudget(const juce::var& review,const juce::var& recipe)
+{
+    if(recipe["domain"].toString()=="source")return {0,0,true};
+    // Old reviews have no installation gate. Recheck the realized latency
+    // against both the captured budget and the current recipe on restore.
+    const auto samples=[](const juce::var& value,double scale)
+    {
+        if(!value.isInt()&&!value.isInt64()&&!value.isDouble())return -1;
+        const double count=(double)value*scale;
+        if(!std::isfinite(count)||count<0||count>720+1.e-9||std::abs(count-std::round(count))>=1.e-9)return -1;
+        return (int)std::round(count);
+    };
+    const int needed=samples(review["processing_latency_samples"],1);
+    const int available=std::min(samples(review["settings"]["new_runtime_latency_ms"],48),
+                                 samples(recipe["measurement"]["settings"]["new_runtime_latency_ms"],48));
+    const auto gates=review["gates"];
+    const auto pass=gates["processing_buffer_budget"];
+    return {needed,available,needed>=0&&needed<=available
+        &&(!gates.hasProperty("processing_buffer_budget")||(pass.isBool()&&(bool)pass))};
+}
+// The shortest text that reads back as the same value: 0.1, not 0.10000000000000001.
+juce::String number(double x)
+{
+    char text[512];
+    const auto end=std::to_chars(text,text+sizeof(text),x,std::chars_format::fixed);
+    return end.ec==std::errc{}?juce::String(text,(size_t)(end.ptr-text)):juce::String(x);
+}
 juce::String gateLabel(const juce::String& key)
 {
     static const std::map<juce::String,juce::String> labels{{"solver",juce::String::fromUTF8("해법 수렴")},{"realized_drive_grid",juce::String::fromUTF8("구현 계수의 구동 그리드")},
@@ -46,7 +79,7 @@ juce::String fieldDisplay(const juce::String& raw)
         {"Helper path limit (dB)",juce::String::fromUTF8("보조 경로 한도 (dB)")},{"Helper stop-band limit (dB)",juce::String::fromUTF8("보조 경로 저지 대역 한도 (dB)")},
         {"FIR basis count",juce::String::fromUTF8("FIR 기저 개수")},{"FIR basis spacing (samples)",juce::String::fromUTF8("FIR 기저 간격 (샘플)")},
         {"Correction low-pass taps",juce::String::fromUTF8("보정 저역통과 탭 수")},{"Parallel IIR sections",juce::String::fromUTF8("병렬 IIR 섹션 수")},
-        {"IIR pole placement",juce::String::fromUTF8("IIR 극점 배치")},{"Maximum IIR decay (ms)",juce::String::fromUTF8("최대 IIR 감쇠 시간 (ms)")},
+        {"IIR pole placement",juce::String::fromUTF8("IIR 극점 배치")},{"Maximum IIR decay (ms)",juce::String::fromUTF8("적응형 IIR 최대 감쇠 시간 (ms)")},
         {"Include direct-sound EQ",juce::String::fromUTF8("직접음 EQ 포함")},{"Maximum EQ boost (dB)",juce::String::fromUTF8("최대 EQ 부스트 (dB)")},
         {"Maximum EQ cut (dB)",juce::String::fromUTF8("최대 EQ 감쇠 (dB)")},{"Direct EQ lower edge (Hz)",juce::String::fromUTF8("직접음 EQ 하한 (Hz)")},
         {"Direct EQ upper edge (Hz)",juce::String::fromUTF8("직접음 EQ 상한 (Hz)")},{"Direct EQ FIR taps",juce::String::fromUTF8("직접음 EQ FIR 탭 수")},
@@ -80,6 +113,7 @@ juce::String fieldExplanation(const juce::String& key)
     if(key=="weight"||key=="seat_normalize")return juce::String::fromUTF8("목표 함수의 위치별 비중에 대한 설정입니다. 측정 신호의 게인을 바꾸지 않습니다.");
     if(key=="arrival_sample"||key=="direct_end_sample")return juce::String::fromUTF8("공통 64샘플 보호 구간을 포함한 보존 응답 안의 샘플 좌표입니다. 새 지연을 추가하는 설정이 아닙니다.");
     if(key=="backend")return juce::String::fromUTF8("fir: 유한 임펄스 응답 / iir: 무한 임펄스 응답.");
+    if(key=="iir_max_decay_ms")return juce::String::fromUTF8("필터 형식이 iir이고 극점 배치가 adaptive일 때만 사용합니다.");
     if(key=="iir_pole_strategy")return juce::String::fromUTF8("logarithmic: 로그 간격 / adaptive: 적응형 극점 배치.");
     return {};
 }
@@ -162,11 +196,13 @@ public:
     }
     bool matches()const{for(const auto& r:rows)if(r->agrees&&!r->agrees())return false;return true;}
     void flush(){for(auto& r:rows)if(r->agrees&&!r->agrees()&&r->commit)r->commit();}
-    void realization(bool iir)
-    {for(auto& r:rows)if(!r->isTitle)
+    static bool decayLimitUsed(const juce::var& settings)
+    {return settings["backend"].toString()=="iir"&&settings["iir_pole_strategy"].toString()=="adaptive";}
+    void realization(const juce::var& settings)
+    {const bool iir=settings["backend"].toString()=="iir";for(auto& r:rows)if(!r->isTitle)
      {const bool firOnly=r->key.startsWith("fir_")||r->key=="lowpass_taps"||r->key=="direct_fir_taps"||r->key=="reference_delay_ms"||r->key=="new_runtime_latency_ms"||r->key=="helper_extra_ms";
       const bool iirOnly=r->key.startsWith("iir_")||r->key=="direct_iir_sections"||r->key=="direct_peq_refine";
-      const bool enabled=!(firOnly&&iir)&&!(iirOnly&&!iir);r->label.setEnabled(enabled);r->text.setEnabled(enabled);r->choice.setEnabled(enabled);r->toggle.setEnabled(enabled);}}
+      const bool enabled=!(firOnly&&iir)&&!(iirOnly&&!iir)&&(r->key!="iir_max_decay_ms"||decayLimitUsed(settings));r->label.setEnabled(enabled);r->text.setEnabled(enabled);r->choice.setEnabled(enabled);r->toggle.setEnabled(enabled);}}
     int preferredHeight(int outerWidth) const {return layoutRows(outerWidth,false);}
     void resized()override
     {
@@ -398,11 +434,12 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
         {if(key=="backend")
          {const bool iir=settings["backend"].toString()=="iir";for(auto name:{"reference_delay_ms","new_runtime_latency_ms","helper_extra_ms"})
           {double value=0;if(!iir)for(const auto& spec:*schema["fields"].getArray())if(spec["key"].toString()==name)value=(double)spec["default"];put(settings,name,value);}
-          for(auto& row:optionForm->rows)if(row->sync&&(row->key=="reference_delay_ms"||row->key=="new_runtime_latency_ms"||row->key=="helper_extra_ms"))row->sync();optionForm->realization(iir);
+          for(auto& row:optionForm->rows)if(row->sync&&(row->key=="reference_delay_ms"||row->key=="new_runtime_latency_ms"||row->key=="helper_extra_ms"))row->sync();optionForm->realization(settings);
           status.setText(iir?juce::String::fromUTF8("IIR의 명시적 MIMO 지연·버퍼는 0입니다. 시간 설정을 0으로 되돌렸습니다. 오디오 장치 버퍼 설정과는 별개입니다."):juce::String::fromUTF8("FIR 시간 설정을 표준 샘플 예산으로 복원했습니다. 생성 전에 확인하세요."),juce::dontSendNotification);}
+         else if(key=="iir_pole_strategy")optionForm->realization(settings);
          changed();});
     }
-    optionForm->realization(settings["backend"].toString()=="iir");
+    optionForm->realization(settings);
     status.setJustificationType(juce::Justification::topLeft);
     status.setText(error.isEmpty()?juce::String::fromUTF8("측정을 추가하고 시간 기준을 확인한 뒤 생성하세요. 기존 재생은 유지됩니다."):error,juce::dontSendNotification);generateButton.setEnabled(error.isEmpty());apply.setEnabled(false);stop.setEnabled(false);rebuildMeasurements();
     if(error.isEmpty()&&(bool)reference.getProperties()["mimo.automaticSourceReference"])status.setText(juce::String::fromUTF8("머리 중심 디지털 기준을 준비했습니다. 수동 확인 없이 생성해 응답을 검토하세요."),juce::dontSendNotification);
@@ -465,7 +502,12 @@ void MimoDesigner::updateGenerateAvailability()
     else reference.getToggleStateValue()=(bool)recipe["reference_confirmed"];
     reference.setEnabled(!automatic&&!stale);if(relayout){resized();requestPreferredSizeUpdate();}
 }
-bool MimoDesigner::canApply()const{return !capturing&&!applying&&!job.status().running&&review.isObject()&&(bool)review["eligible"]&&generatedRevision==revision&&generationKey==mimo::designKey(recipe)&&optionForm->matches()&&measurementForm->matches();}
+bool MimoDesigner::canApply()const
+{
+    return !capturing&&!applying&&!job.status().running&&review.isObject()&&(bool)review["eligible"]
+        &&processingBudget(review,recipe).fits&&generatedRevision==revision&&generationKey==mimo::designKey(recipe)
+        &&optionForm->matches()&&measurementForm->matches();
+}
 void MimoDesigner::rebuildMeasurements()
 {
     measurementForm->rows.clear();auto m=recipe["measurement"];const bool automatic=automaticSourceReference();
@@ -484,7 +526,12 @@ void MimoDesigner::rebuildMeasurements()
 }
 void MimoDesigner::capture()
 {
-    if(capturing||applying||!captureFactory)return;auto work=captureFactory();if(!work)return;
+    if(capturing||applying||!captureFactory)return;auto work=captureFactory();
+    if(!work)
+    {
+        status.setText(juce::String::fromUTF8("측정을 가져올 수 없습니다. 출력 환경이나 원본이 바뀌었거나 다른 작업이 진행 중입니다. 작업을 마친 뒤 이 편집기를 닫고 다시 여세요."),juce::dontSendNotification);
+        return;
+    }
     job.cancel();stopTimer();capturing=true;beginOperation("Preparing measurement snapshot");startTimerHz(5);captureStop=std::make_shared<std::atomic<bool>>(false);const auto token=captureStop;const auto generation=++captureGeneration;const auto capturedRevision=revision;const auto captureRoot=managedDirectory.getChildFile("measurements");
     add.setEnabled(false);stop.setEnabled(true);apply.setEnabled(false);status.setText(juce::String::fromUTF8("변경되지 않는 전체 응답 측정 스냅샷 읽는 중..."),juce::dontSendNotification);juce::Component::SafePointer<MimoDesigner> safe(this);
     juce::Thread::launch([safe,token,generation,capturedRevision,captureRoot,work=std::move(work)]
@@ -544,7 +591,9 @@ void MimoDesigner::reviewResult(const juce::var& result)
     if(review["curves"].isArray())for(const auto& c:*review["curves"].getArray())curveSelection.addItem(c["position"].toString()+" / "+c["input"].toString(),i++);
     curveSelection.setSelectedId(1,juce::sendNotificationSync);
     const bool source=recipe["domain"].toString()=="source";
-    juce::String text=(bool)review["eligible"]?juce::String::fromUTF8("필터 검증 통과\n\n"):juce::String::fromUTF8("필터 적용 보류\n\n");
+    const auto buffer=processingBudget(review,recipe);
+    const bool eligible=(bool)review["eligible"]&&buffer.fits;
+    juce::String text=eligible?juce::String::fromUTF8("필터 검증 통과\n\n"):juce::String::fromUTF8("필터 적용 보류\n\n");
     text+=juce::String::fromUTF8("보정 평가 대역  ")+juce::String((double)review["settings"]["correction_low_hz"],1)
         +juce::String::fromUTF8("–")+juce::String(.65*(double)review["settings"]["support_high_hz"],1)+" Hz\n";
     juce::StringArray reasons;juce::String blockers,passed,notes;
@@ -576,6 +625,7 @@ void MimoDesigner::reviewResult(const juce::var& result)
         for(const auto& gate:gates->getProperties())
         {
             const auto key=gate.name.toString();
+            if(key=="processing_buffer_budget")continue; // Detailed sample counts below.
             const auto label=source&&key=="realized_drive_grid"?juce::String::fromUTF8("보조 경로 저지 대역 구현"):gateLabel(key);
             const bool applicable=!(source&&key=="measured_multipoint_qualification");
             const bool gatePassed=(bool)gate.value;
@@ -592,8 +642,38 @@ void MimoDesigner::reviewResult(const juce::var& result)
         notes+=juce::String::fromUTF8("소스 전용 · 물리 출력 보정에 설치할 수 없습니다.\n필터 기준 지연  ")
             +juce::String((double)review["settings"]["reference_delay_ms"],2)+" ms\n";
     else
-        notes+=juce::String::fromUTF8("최대 출력 행 게인  ")+juce::String((double)review["maximum_row_gain_db"],2)
-            +juce::String::fromUTF8(" dB\n추가 지연  ")+juce::String((double)review["added_delay_ms"],2)+" ms\n";
+    {
+        notes+=juce::String::fromUTF8("최대 출력 행 게인  ")+juce::String((double)review["maximum_row_gain_db"],2)+" dB\n";
+        const auto added=juce::String((double)review["added_delay_ms"],2)+" ms\n";
+        if(!review.hasProperty("reserved_delay_ms")||buffer.needed<0)
+            // Reviews saved before these keys existed stored the reservation only.
+            notes+=juce::String::fromUTF8("예약한 지연  ")+added;
+        else
+        {
+            notes+=juce::String::fromUTF8("추가 지연 (예상)  ")+added
+                +juce::String::fromUTF8("예약한 한도  ")+juce::String((double)review["reserved_delay_ms"],2)+" ms\n"
+                +juce::String::fromUTF8("처리 버퍼  ")+juce::String(buffer.needed)+juce::String::fromUTF8("샘플 (48 kHz)\n");
+        }
+        if(!buffer.fits)
+        {
+            if(buffer.available>=0&&buffer.needed>buffer.available)
+            {
+                reasons.add(juce::String::fromUTF8("처리 버퍼 한도 초과"));
+                blockers+=juce::String::fromUTF8("필요한 처리 버퍼 ")+juce::String(buffer.needed)+juce::String::fromUTF8("샘플이 처리 버퍼 한도보다 큽니다 (한도 ")
+                    +juce::String(buffer.available)+juce::String::fromUTF8("샘플). ‘새 처리 버퍼 한도’를 ")+juce::String(buffer.needed)+juce::String::fromUTF8(" 이상으로 바꾸고 다시 생성하세요.\n");
+            }
+            else
+            {
+                reasons.add(juce::String::fromUTF8("처리 버퍼 검증 필요"));
+                blockers+=juce::String::fromUTF8("처리 버퍼 한도를 확인할 수 없습니다. 현재 설정으로 다시 생성하세요.\n");
+            }
+        }
+    }
+    {
+        const auto active=review["iir_decay_limit_active"];
+        if(active.isBool()?(bool)active:Form::decayLimitUsed(review["settings"]))
+            notes+=juce::String::fromUTF8("적응형 IIR 최대 감쇠 시간  ")+number((double)review["settings"]["iir_max_decay_ms"])+" ms\n";
+    }
     if((bool)reference.getProperties()["mimo.automaticSourceReference"])
         notes+=juce::String::fromUTF8("머리 중심 정수 샘플 좌표 · 공통 앞 여백 ")
             +juce::String((int)recipe["measurement"]["source_virtual_reference"]["common_guard_samples"])
@@ -609,14 +689,14 @@ void MimoDesigner::reviewResult(const juce::var& result)
         notes+=warningText(raw)+"\n";
     }
     if(blockers.isNotEmpty())text+=juce::String::fromUTF8("\n먼저 해결할 적용 조건\n")+blockers;
-    else if(!(bool)review["eligible"])text+=juce::String::fromUTF8("\n적용 자격 미통과 · 현재 검토의 기준·필터 자격 보고를 확인하세요.\n");
+    else if(!eligible)text+=juce::String::fromUTF8("\n적용 자격 미통과 · 현재 검토의 기준·필터 자격 보고를 확인하세요.\n");
     if(passed.isNotEmpty())text+=juce::String::fromUTF8("\n통과한 검증\n")+passed;
     if(notes.isNotEmpty())text+=juce::String::fromUTF8("\n별도 검증·참고\n")+notes;
     report.setText(text,false);requestPreferredSizeUpdate();put(recipe,"candidate_file",review["artifact"]);put(recipe,"review_file",review["review_file"]);put(recipe,"candidate_key",generationKey);if(saveDraft&&previousRecipe!=mimo::fingerprint(recipe))saveDraft(mimo::copy(recipe));apply.setEnabled(canApply());
     juce::String outcome;
     if(generatedRevision!=revision||generationKey!=mimo::designKey(recipe))
         outcome=juce::String::fromUTF8("설정이 변경되었습니다. 현재 설정으로 다시 생성하세요.");
-    else if((bool)review["eligible"])
+    else if(eligible)
         outcome=juce::String::fromUTF8("생성 검증 완료 · 필터 적용 가능");
     else
     {

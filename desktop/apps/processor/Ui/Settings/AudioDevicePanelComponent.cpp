@@ -4,6 +4,7 @@
 
 #include "PreferencesLayout.h"
 #include "AudioDeviceResetPresentation.h"
+#include "PlatformText.h"
 #include "UiTheme.h"
 #include "Audio/SharedDeviceInputPolicy.h"
 #include "UxLabKorean.h"
@@ -21,6 +22,68 @@ void styleSmallLabel (juce::Label& label)
     label.setFont (juce::FontOptions (16.0f));
 }
 
+namespace
+{
+using DeviceSetup = juce::AudioDeviceManager::AudioDeviceSetup;
+
+// After a device disappears JUCE puts its own replacement into the live setup.
+// While nothing is open, the state XML still holds what the user picked.
+bool chosenSetup (const juce::AudioDeviceManager& manager, DeviceSetup& setup)
+{
+    setup = manager.getAudioDeviceSetup();
+    if (manager.getCurrentAudioDevice() != nullptr) return true;
+    const auto xml = manager.createStateXml();
+    if (xml == nullptr) return false;
+    const auto both = xml->getStringAttribute ("audioDeviceName");
+    setup.outputDeviceName = both.isNotEmpty() ? both : xml->getStringAttribute ("audioOutputDeviceName");
+    setup.inputDeviceName = both.isNotEmpty() ? both : xml->getStringAttribute ("audioInputDeviceName");
+    setup.sampleRate = xml->getDoubleAttribute ("audioDeviceRate", setup.sampleRate);
+    setup.bufferSize = xml->getIntAttribute ("audioDeviceBufferSize", setup.bufferSize);
+    setup.useDefaultOutputChannels = ! xml->hasAttribute ("audioDeviceOutChans");
+    setup.useDefaultInputChannels = ! xml->hasAttribute ("audioDeviceInChans");
+    setup.outputChannels.parseString (xml->getStringAttribute ("audioDeviceOutChans"), 2);
+    setup.inputChannels.parseString (xml->getStringAttribute ("audioDeviceInChans"), 2);
+    return true;
+}
+
+// "Default channels" repeats the count of the previous explicit choice, which is
+// zero after "none". Name the channels instead; the driver drops those it lacks.
+void useAllOutputs (DeviceSetup& setup)
+{
+    setup.useDefaultOutputChannels = false;
+    setup.outputChannels.clear();
+    setup.outputChannels.setRange (0, 256, true);
+}
+
+void useFirstInputs (DeviceSetup& setup)
+{
+    setup.useDefaultInputChannels = false;
+    setup.inputChannels.clear();
+    setup.inputChannels.setRange (0, 2, true);
+}
+
+bool isMissing (juce::AudioDeviceManager& manager, const juce::String& name, bool input)
+{
+    auto* type = manager.getCurrentDeviceTypeObject();
+    return name.isNotEmpty() && type != nullptr && ! type->getDeviceNames (input).contains (name);
+}
+
+juce::String applyOrRestore (juce::AudioDeviceManager& manager, const DeviceSetup& setup)
+{
+    // Without an open device the live setup is not the user's, so there is
+    // nothing to go back to. Recovery keeps waiting for the last choice.
+    const bool restorable = manager.getCurrentAudioDevice() != nullptr;
+    AudioDeviceReturnPoint previous (manager);
+    auto error = manager.setAudioDeviceSetup (setup, true);
+    if (error.isNotEmpty() && restorable)
+    {
+        const auto restoreError = previous.restore();
+        if (restoreError.isNotEmpty()) error += juce::String::fromUTF8 (" 이전 설정 복원 실패: ") + restoreError;
+    }
+    return error;
+}
+}
+
 // Native driver inputs remain available for measurement even when programme
 // audio comes from an independent Windows endpoint or Virtual AVR.
 class PhysicalInputChannelsComponent final : public juce::Component
@@ -31,10 +94,11 @@ public:
                                     std::function<bool()> isBlockedToUse)
         : manager (managerToUse), onChanged (std::move (onChangedToUse)), isBlocked (std::move (isBlockedToUse))
     {
-        title.setText (juce::String::fromUTF8 ("드라이버 입력 장치 · 입력 채널"), juce::dontSendNotification);
+        title.setText (ui::platformText ("드라이버 입력 장치 · 입력 채널", "입력 장치 · 입력 채널"), juce::dontSendNotification);
         styleSmallLabel (title);
         deviceCombo.setComponentID ("audio-input-device");
-        deviceCombo.setTooltip (juce::String::fromUTF8 ("기본 오디오 드라이버의 입력을 고릅니다. ASIO는 같은 장치의 입출력을 함께 열며, 독립 Windows 입력은 위의 재생 입력 장치에서 고릅니다."));
+        deviceCombo.setTooltip (ui::platformText ("기본 오디오 드라이버의 입력을 고릅니다. ASIO는 같은 장치의 입출력을 함께 열며, 독립 Windows 입력은 위의 재생 입력 장치에서 고릅니다.",
+                                                "재생과 측정에 쓸 입력 장치를 고릅니다. 출력과 다른 장치를 골라도 됩니다."));
         deviceCombo.onChange = [this] { applyInputDevice(); };
         status.setMinimumHorizontalScale (1.0f);
         status.setJustificationType (juce::Justification::topLeft);
@@ -84,7 +148,13 @@ public:
             return;
         }
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
-        const auto setup = manager.getAudioDeviceSetup();
+        DeviceSetup setup;
+        chosenSetup (manager, setup);
+        if (outputNeededFirst && ! isMissing (manager, setup.outputDeviceName, false))
+        {
+            outputNeededFirst = false;
+            lastError.clear();
+        }
         const auto asio = audio_device::usesAsio (manager);
         const auto shared = sharedDriver();
         const auto currentType = manager.getCurrentAudioDeviceType();
@@ -119,7 +189,8 @@ public:
                 auto toggle = std::make_unique<juce::ToggleButton>();
                 toggle->setButtonText (juce::String::fromUTF8 ("입력 ") + juce::String (index + 1) + " - " + channelNames[index]);
                 toggle->setComponentID ((asio ? "asio-physical-input-" : "audio-physical-input-") + juce::String (index + 1));
-                toggle->setTooltip (juce::String::fromUTF8 ("켠 물리 입력은 채널 번호순으로 재생에 전달됩니다. 측정 마이크는 별도로 선택합니다. 드라이버 루프백은 의도한 연결에만 켜세요."));
+                toggle->setTooltip (ui::platformText ("켠 물리 입력은 채널 번호순으로 재생에 전달됩니다. 측정 마이크는 별도로 선택합니다. 드라이버 루프백은 의도한 연결에만 켜세요.",
+                                                          "켠 입력은 채널 번호순으로 재생에 전달됩니다. 측정 마이크는 별도로 선택합니다. 장치의 루프백 채널은 의도한 연결에만 켜세요."));
                 toggle->setColour (juce::ToggleButton::textColourId, ui::textColour());
                 toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
                 toggle->setColour (juce::ToggleButton::tickDisabledColourId, ui::textColour().withAlpha (0.28f));
@@ -134,7 +205,8 @@ public:
         if (lastError.isEmpty())
             status.setText (asio
                 ? juce::String::fromUTF8 ("ASIO 공유 장치 · 출력과 같은 드라이버를 사용합니다. 독립 입력 장치는 위에서 선택하세요.")
-                : juce::String::fromUTF8 ("출력과 별도로 선택하는 드라이버 입력입니다. 측정 마이크 선택은 아래에서 유지됩니다."), juce::dontSendNotification);
+                : ui::platformText ("출력과 별도로 선택하는 드라이버 입력입니다. 측정 마이크 선택은 아래에서 유지됩니다.",
+                                    "출력과 별도로 선택하는 입력 장치입니다. 측정 마이크 선택은 아래에서 유지됩니다."), juce::dontSendNotification);
         else status.setText (juce::String::fromUTF8 ("입력 장치 오류: ") + ui::korean::text (lastError), juce::dontSendNotification);
         status.setTooltip (status.getText());
     }
@@ -152,10 +224,18 @@ private:
         if (refreshing || blocked() || sharedDriver()) { refreshFromDevice(); return; }
         const auto id = deviceCombo.getSelectedId();
         if (id < 1 || (id > 1 && ! juce::isPositiveAndBelow (id - 2, deviceNames.size()))) return;
-        auto setup = manager.getAudioDeviceSetup();
+        DeviceSetup setup;
+        chosenSetup (manager, setup);
+        if (isMissing (manager, setup.outputDeviceName, false))
+        {
+            lastError = juce::String::fromUTF8 ("출력 장치를 찾을 수 없습니다. 출력 장치를 먼저 선택하세요. ") + setup.outputDeviceName;
+            outputNeededFirst = true;
+            refreshFromDevice();
+            return;
+        }
         setup.inputDeviceName = id == 1 ? juce::String() : deviceNames[id - 2];
-        setup.inputChannels.clear();
-        setup.useDefaultInputChannels = id > 1;
+        useFirstInputs (setup);
+        if (id == 1) setup.inputChannels.clear();
         applySetup (setup);
     }
 
@@ -171,15 +251,10 @@ private:
         applySetup (setup);
     }
 
-    void applySetup (const juce::AudioDeviceManager::AudioDeviceSetup& setup)
+    void applySetup (const DeviceSetup& setup)
     {
-        const auto previous = manager.getAudioDeviceSetup();
-        lastError = manager.setAudioDeviceSetup (setup, true);
-        if (lastError.isNotEmpty())
-        {
-            const auto restoreError = manager.setAudioDeviceSetup (previous, true);
-            if (restoreError.isNotEmpty()) lastError += juce::String::fromUTF8 (" 이전 설정 복원 실패: ") + restoreError;
-        }
+        lastError = applyOrRestore (manager, setup);
+        outputNeededFirst = false;
         if (onChanged != nullptr) onChanged();
         refreshFromDevice();
     }
@@ -204,7 +279,7 @@ private:
     juce::StringArray deviceNames, cachedChannels;
     juce::String cachedType, lastError;
     std::vector<std::unique_ptr<juce::ToggleButton>> toggles;
-    bool refreshing = false;
+    bool refreshing = false, outputNeededFirst = false;
 };
 
 class OutputDeviceSelectorComponent final : public juce::Component
@@ -238,6 +313,7 @@ public:
         outputLabel.setText (juce::String::fromUTF8("출력"), juce::dontSendNotification);
         typeCombo.setComponentID ("audio-driver-type");
         outputCombo.setComponentID ("audio-output-device");
+        outputCombo.setTextWhenNothingSelected (juce::String::fromUTF8 ("출력 장치를 선택하세요"));
         channelLabel.setText (juce::String::fromUTF8("출력 채널"), juce::dontSendNotification);
         statusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
         statusLabel.setFont (juce::FontOptions (16.0f));
@@ -396,9 +472,11 @@ private:
     {
         juce::StringArray nextNames;
         auto selectedId = 1;
-        auto setup = manager.getAudioDeviceSetup();
+        DeviceSetup setup;
+        const bool known = chosenSetup (manager, setup);
         auto currentOutputName = setup.outputDeviceName;
-        if (currentOutputName.isEmpty())
+        // An input-only device can share its name with an output nobody selected.
+        if (currentOutputName.isEmpty() && setup.inputDeviceName.isEmpty())
             if (auto* device = manager.getCurrentAudioDevice())
                 currentOutputName = device->getName();
 
@@ -416,13 +494,26 @@ private:
                     selectedId = comboId;
             }
         }
-        if (outputNames != nextNames || outputCombo.getNumItems() == 0)
+        // Keep naming the lost device, so every connected one stays selectable.
+        juce::String nextMissing;
+        if (known && currentOutputName.isNotEmpty() && ! nextNames.contains (currentOutputName))
+        {
+            nextMissing = currentOutputName;
+            nextNames.add (currentOutputName);
+            selectedId = nextNames.size() + 1;
+        }
+        else if (! known && currentOutputName.isNotEmpty())
+            selectedId = 0;
+        if (outputNames != nextNames || missingOutput != nextMissing || outputCombo.getNumItems() == 0)
         {
             outputNames = std::move (nextNames);
+            missingOutput = nextMissing;
             outputCombo.clear (juce::dontSendNotification);
             outputCombo.addItem (juce::String::fromUTF8("<< 없음 >>"), 1);
             for (int index = 0; index < outputNames.size(); ++index)
-                outputCombo.addItem (outputNames[index], index + 2);
+                outputCombo.addItem (outputNames[index] == missingOutput
+                                         ? outputNames[index] + juce::String::fromUTF8 (" (연결 안 됨)") : outputNames[index],
+                                     index + 2);
         }
         outputCombo.setSelectedId (selectedId, juce::dontSendNotification);
     }
@@ -493,6 +584,7 @@ private:
 
         const auto previousType = manager.getCurrentAudioDeviceType();
         const auto previous = manager.getAudioDeviceSetup();
+        AudioDeviceReturnPoint returnPoint (manager);
         const auto targetType = typeNames[index];
         if (previousType == targetType) return;
         if (auto* type = manager.getCurrentDeviceTypeObject(); type != nullptr && type->hasSeparateInputsAndOutputs())
@@ -522,7 +614,7 @@ private:
                 if (juce::isPositiveAndBelow (defaultIndex, names.size()))
                 {
                     setup.outputDeviceName = names[defaultIndex];
-                    setup.useDefaultOutputChannels = true;
+                    useAllOutputs (setup);
                     setup.sampleRate = previous.sampleRate;
                     setup.bufferSize = previous.bufferSize;
                 }
@@ -533,16 +625,19 @@ private:
                     [&] (const auto& input) { return input.type == targetType; });
                 setup.inputDeviceName = found != rememberedInputs.end() ? found->name : juce::String();
                 setup.inputChannels = found != rememberedInputs.end() ? found->channels : juce::BigInteger();
-                setup.useDefaultInputChannels = found != rememberedInputs.end() && found->useDefaultChannels;
+                setup.useDefaultInputChannels = false;
+                if (found != rememberedInputs.end() && found->useDefaultChannels) useFirstInputs (setup);
             }
+            // The driver's previous choice may have been "none".
+            if (setup.outputDeviceName.isNotEmpty() && (setup.useDefaultOutputChannels || setup.outputChannels.isZero()))
+                useAllOutputs (setup);
         }
         if (!removable && audio_device::usesAsio (manager))
             audio_device::pairAsioOutputAndInput (setup, !setup.inputChannels.isZero());
         auto error = manager.setAudioDeviceSetup (setup, true);
         if (error.isNotEmpty())
         {
-            manager.setCurrentAudioDeviceType (previousType, true);
-            const auto restoreError = manager.setAudioDeviceSetup (previous, true);
+            const auto restoreError = returnPoint.restore();
             if (restoreError.isNotEmpty()) error += juce::String::fromUTF8 (" 이전 설정 복원 실패: ") + restoreError;
         }
         setStatusFromError (error);
@@ -559,7 +654,15 @@ private:
         }
 
         const auto outputId = outputCombo.getSelectedId();
-        auto setup = manager.getAudioDeviceSetup();
+        DeviceSetup setup;
+        chosenSetup (manager, setup);
+        // A lost input must not block the output that replaces it.
+        if (isMissing (manager, setup.inputDeviceName, true))
+        {
+            setup.inputDeviceName.clear();
+            setup.inputChannels.clear();
+            setup.useDefaultInputChannels = false;
+        }
 
         if (outputId <= 1)
         {
@@ -579,7 +682,7 @@ private:
 
         const auto sameDevice = setup.outputDeviceName == outputNames[outputIndex];
         setup.outputDeviceName = outputNames[outputIndex];
-        setup.useDefaultOutputChannels = true;
+        useAllOutputs (setup);
         if (audio_device::usesAsio (manager))
         {
             audio_device::pairAsioOutputAndInput (setup, sameDevice);
@@ -610,21 +713,14 @@ private:
         refreshFromDevice();
     }
 
-    void applySetup (const juce::AudioDeviceManager::AudioDeviceSetup& setup)
-    {
-        const auto previous = manager.getAudioDeviceSetup();
-        auto error = manager.setAudioDeviceSetup (setup, true);
-        if (error.isNotEmpty())
-        {
-            const auto restoreError = manager.setAudioDeviceSetup (previous, true);
-            if (restoreError.isNotEmpty()) error += juce::String::fromUTF8(" 이전 설정 복원 실패: ") + restoreError;
-        }
-        setStatusFromError (error);
-    }
+    void applySetup (const DeviceSetup& setup)
+    { setStatusFromError (applyOrRestore (manager, setup)); }
 
     void updateStatusText()
     {
         auto* selectedDevice = manager.getCurrentAudioDevice();
+        if (const auto setup = manager.getAudioDeviceSetup(); setup.outputDeviceName.isEmpty() && setup.inputDeviceName.isNotEmpty())
+            selectedDevice = nullptr;
         const auto selectedName = selectedDevice != nullptr ? selectedDevice->getName()
             : juce::String::fromUTF8("출력 장치 미연결");
         selectedDeviceLabel.setText (selectedName, juce::dontSendNotification);
@@ -677,6 +773,7 @@ private:
     juce::Label statusLabel;
     juce::StringArray typeNames;
     juce::StringArray outputNames;
+    juce::String missingOutput;
     juce::StringArray cachedChannelNames;
     std::vector<std::unique_ptr<juce::ToggleButton>> channelToggles;
     struct NativeInputSelection
@@ -772,7 +869,8 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
 
     commonBufferSizeCombo.onChange = [this] { applyCommonOutputTimingSelection(); };
     commonBufferSizeCombo.setComponentID ("audio-output-buffer-size");
-    commonBufferSizeCombo.setTooltip (juce::String::fromUTF8("출력 드라이버의 버퍼 크기를 고르세요. ASIO 제어판에서 바꾼 값은 드라이버가 다시 시작된 뒤 표시됩니다."));
+    commonBufferSizeCombo.setTooltip (ui::platformText ("출력 드라이버의 버퍼 크기를 고르세요. ASIO 제어판에서 바꾼 값은 드라이버가 다시 시작된 뒤 표시됩니다.",
+                                                        "출력 장치의 버퍼 크기를 고르세요. 소리가 끊기면 더 큰 값을 고르세요."));
     addAndMakeVisible (commonBufferSizeCombo);
 
     commonOutputTimingStatusLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
@@ -1105,7 +1203,7 @@ juce::String AudioDevicePanelComponent::getDebugReport() const
     juce::String report;
     report << "Snapshot: " << juce::Time::getCurrentTime().toISO8601 (true)
         << "\nDevice recovery: " << audioEngine.getDeviceRecoveryStatus() << "\nProgram source: " << (audioEngine.isUsingVirtualAvrInput() ? "SPARC Virtual AVR" : audioEngine.getInputSourceMode() == ProcessorInputSourceMode::wasapiSystemLoopback
-        ? "WASAPI system loopback" : "physical input")
+        ? ui::platformText ("WASAPI system loopback", "Core Audio system tap") : juce::String ("physical input"))
         << "\nLoopback endpoint ID: " << audioEngine.getLoopbackDeviceId()
         << "\nLoopback requested / running / priming / idle: " << (loopback.requested ? "yes" : "no")
         << " / " << (loopback.running ? "yes" : "no") << " / " << (loopback.priming ? "yes" : "no")
@@ -1229,7 +1327,7 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
             : juce::String::fromUTF8("선택한 입력: 물리 입력 · 선택한 오디오 장치의 입력 채널을 사용합니다."));
 
     const auto loopbackEnabled = mode != ProcessorInputSourceMode::virtualAvr && layoutMode==LayoutMode::options;
-    loopbackDeviceLabel.setText(mode==ProcessorInputSourceMode::wasapiSystemLoopback?juce::String::fromUTF8("루프백 소스"):juce::String::fromUTF8("입력 장치"),juce::dontSendNotification);
+    loopbackDeviceLabel.setText(mode==ProcessorInputSourceMode::wasapiSystemLoopback?ui::platformText("루프백 소스","시스템 재생음"):juce::String::fromUTF8("입력 장치"),juce::dontSendNotification);
     const bool visibilityChanged=loopbackDeviceCombo.isVisible()!=loopbackEnabled;
     loopbackDeviceLabel.setVisible(loopbackEnabled);loopbackDeviceCombo.setVisible(loopbackEnabled);
     loopbackDeviceLabel.setEnabled (loopbackEnabled);
@@ -1242,7 +1340,7 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
     refreshLoopbackDevicesButton.setButtonText (audioEngine.isUsingVirtualAvrInput() ? (avr.connecting?juce::String::fromUTF8("연결 중..."):juce::String::fromUTF8("AVR 다시 연결")) : juce::String::fromUTF8("새로 고침"));
     refreshLoopbackDevicesButton.setTooltip (audioEngine.isUsingVirtualAvrInput()
         ? juce::String::fromUTF8("설치된 가상 AVR에 다시 연결합니다. 시험용 드라이버 파일과 안내는 아래 가상 AVR 설정에서 확인하세요.")
-        : mode==ProcessorInputSourceMode::wasapiSystemLoopback ? juce::String::fromUTF8("루프백 소스 새로 고침") : juce::String::fromUTF8("입력 장치 새로 고침"));
+        : mode==ProcessorInputSourceMode::wasapiSystemLoopback ? ui::platformText("루프백 소스 새로 고침","시스템 재생음 입력 새로 고침") : juce::String::fromUTF8("입력 장치 새로 고침"));
     const auto statusText = buildLoopbackStatusText();
     // Long driver errors must remain readable and selectable at narrow widths.
     // Avoid resetting a user's selection/scroll position on identical refreshes.
@@ -1450,17 +1548,18 @@ void AudioDevicePanelComponent::applyCommonOutputTimingSelection()
     constexpr auto sampleRate = 48000.0;
     const auto bufferSize = commonBufferSizes[(size_t) bufferSizeIndex];
     juce::String error;
-    if (! audioEngine.applyCommonOutputDeviceTiming (sampleRate, bufferSize, error))
-    {
-        refreshCommonOutputTimingControls();
-        commonOutputTimingStatusLabel.setText (juce::String::fromUTF8("공통 타이밍 오류: ") + error, juce::dontSendNotification);
-        return;
-    }
-
+    const bool followed = audioEngine.applyCommonOutputDeviceTiming (sampleRate, bufferSize, error);
+    // One additional output may refuse the size that all other outputs now use.
+    const bool changed = audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr
+        && audioEngine.getCurrentOutputBufferSize() == bufferSize;
     appStateStore.saveAudioDeviceStateXml (audioEngine.serialiseDeviceState());
     appStateStore.saveAuxOutputDeviceStateXmls (audioEngine.serialiseAuxOutputDeviceStates());
     refreshCommonOutputTimingControls();
     refreshAuxOutputControls();
+    if (followed || (changed && error.isEmpty())) return;
+    commonOutputTimingStatusLabel.setText ((changed
+            ? juce::String::fromUTF8("버퍼 크기를 ") + juce::String (bufferSize) + juce::String::fromUTF8(" 샘플로 바꿨지만 일부 출력이 따르지 못했습니다. ")
+            : juce::String::fromUTF8("버퍼 크기를 바꾸지 못했습니다: ")) + ui::korean::text (error), juce::dontSendNotification);
 }
 
 void AudioDevicePanelComponent::addAuxOutputDevice()
@@ -1545,7 +1644,7 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
             return juce::String::fromUTF8("물리 입력 미연결: 기본 오디오 장치를 선택하세요.");
         const auto setup = audioEngine.getDeviceManager().getAudioDeviceSetup();
         if (setup.inputDeviceName.isEmpty())
-            return juce::String::fromUTF8("드라이버 입력 장치를 선택하세요.");
+            return juce::String::fromUTF8("입력 장치를 선택하세요.");
         const auto channels = device->getActiveInputChannels().countNumberOfSetBits();
         return juce::String::fromUTF8("선택한 입력 장치: ") + setup.inputDeviceName
             + (audio_device::usesAsio (audioEngine.getDeviceManager()) ? " (ASIO)" : juce::String())
@@ -1575,16 +1674,15 @@ juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
     if (auto* outputDevice = audioEngine.getDeviceManager().getCurrentAudioDevice())
     {
         if (audioEngine.getInputSourceMode()==ProcessorInputSourceMode::wasapiSystemLoopback
-            && ! diagnostics.selfProcessExcluded
-            && diagnostics.deviceName.isNotEmpty()
-            && outputDevice->getName().equalsIgnoreCase (diagnostics.deviceName))
+            && audio_device::captureHearsOwnOutput (diagnostics.selfProcessExcluded, diagnostics.deviceName, outputDevice->getName()))
         {
-            warning = juce::String::fromUTF8("경고: 루프백 소스와 활성 출력 장치가 같습니다. 피드백·이중 처리가 발생할 수 있습니다. ");
+            warning = ui::platformText ("경고: 루프백 소스와 활성 출력 장치가 같습니다. 피드백·이중 처리가 발생할 수 있습니다. ",
+                                        "경고: SPARC의 소리가 입력에 다시 들어갑니다. 음량을 낮추고 물리 입력으로 바꾸세요. ");
         }
     }
 
     return warning
-         + (audioEngine.isUsingPhysicalInput()?juce::String::fromUTF8("물리 입력 사용 중: "):juce::String::fromUTF8("루프백 사용 중: ")) + diagnostics.deviceName
+         + (audioEngine.isUsingPhysicalInput()?juce::String::fromUTF8("물리 입력 사용 중: "):ui::platformText("루프백 사용 중: ","시스템 재생음 사용 중: ")) + diagnostics.deviceName
          + (diagnostics.selfProcessExcluded ? juce::String::fromUTF8(" (자기 출력 제외)") : juce::String())
          + " | " + juce::String (diagnostics.sampleRate, 0) + " Hz"
          + " | " + juce::String (diagnostics.sourceChannels) + " ch"

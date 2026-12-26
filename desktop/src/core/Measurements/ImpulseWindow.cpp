@@ -19,6 +19,13 @@ int millisecondsToSamples (double milliseconds, double sampleRate) noexcept
 ImpulseIrStartEstimate findRewStyleIrStart (const std::vector<float>& samples,
                                             int validatedDirectPeakSample)
 {
+    return findRewStyleIrStart (samples, validatedDirectPeakSample, 48000.0);
+}
+
+ImpulseIrStartEstimate findRewStyleIrStart (const std::vector<float>& samples,
+                                            int validatedDirectPeakSample,
+                                            double sampleRate)
+{
     ImpulseIrStartEstimate result;
     if (! juce::isPositiveAndBelow (validatedDirectPeakSample, (int) samples.size()))
     {
@@ -34,35 +41,23 @@ ImpulseIrStartEstimate findRewStyleIrStart (const std::vector<float>& samples,
     }
 
     const auto threshold = peak * 0.1f;
-    auto crossing = -1;
-    for (auto sample = validatedDirectPeakSample; sample > 0; --sample)
-    {
-        const auto previous = std::abs (samples[(size_t) (sample - 1)]);
-        const auto current = std::abs (samples[(size_t) sample]);
-        if (std::isfinite (previous) && std::isfinite (current)
-            && previous < threshold && current >= threshold)
-        {
-            crossing = sample;
-            break;
-        }
-    }
-
-    if (crossing < 0)
-    {
-        result.sample = 0;
-        result.warning = "No clean 10% crossing before the supplied direct peak.";
-        return result;
-    }
-
-    result.sample = crossing;
-    for (auto sample = 0; sample < crossing; ++sample)
+    // A zero crossing inside the direct wavelet must not restart the search.
+    for (int sample = 0; sample <= validatedDirectPeakSample; ++sample)
     {
         const auto value = std::abs (samples[(size_t) sample]);
-        if (! std::isfinite (value) || value >= threshold)
+        if (! std::isfinite (value))
         {
-            result.warning = "Pre-arrival noise makes the IR-start crossing ambiguous.";
+            result.warning = juce::String::fromUTF8 ("직접음 앞에 잘못된 값이 있습니다. 측정값을 확인하세요.");
             return result;
         }
+        if (result.sample < 0 && value >= threshold)
+            result.sample = sample;
+    }
+    if (result.sample <= 0 || ! std::isfinite (sampleRate) || sampleRate <= 0.0
+        || validatedDirectPeakSample - result.sample > 0.002 * sampleRate)
+    {
+        result.warning = juce::String::fromUTF8 ("직접음 시작점을 구분할 수 없습니다. 직접음 피크나 수동 기준을 선택하세요.");
+        return result;
     }
 
     result.reliable = true;

@@ -228,7 +228,7 @@ ImpulsePreviewTimingAlignment resolveImpulsePreviewTimingAlignment (
         if (response.responseSampleCount <= 0 || ! hasSampleOrigin
             || ! measurements::isUsableAcousticTiming (timing))
         {
-            result.warning = "Unaligned: no common valid timing reference.";
+            result.warning = juce::String::fromUTF8 ("공통 시간 기준이 없어 저장된 시간으로 표시합니다.");
             result.useStoredSampleTimeline = hardwareSeries.size() > 1;
             return result;
         }
@@ -237,7 +237,7 @@ ImpulsePreviewTimingAlignment resolveImpulsePreviewTimingAlignment (
             result.referenceOutputIndex = timing.referenceOutputIndex;
         else if (result.referenceOutputIndex != timing.referenceOutputIndex)
         {
-            result.warning = "Unaligned: hardware responses use different timing references.";
+            result.warning = juce::String::fromUTF8 ("출력마다 시간 기준이 달라 저장된 시간으로 표시합니다.");
             result.useStoredSampleTimeline = hardwareSeries.size() > 1;
             return result;
         }

@@ -2,7 +2,6 @@
 #include "BootModePanel.h"
 #include "BootModeWmiParameters.h"
 #include "UiTheme.h"
-#include "ReleaseCheck.h"
 #include <thread>
 #include <stdexcept>
 #if JUCE_WINDOWS
@@ -163,14 +162,6 @@ BootModePanel::BootModePanel(Runner run):runner(std::move(run))
     driver.setEnabled (folder.getChildFile ("TESTING.ko.md").existsAsFile() && !ux_lab::isReviewMode());
     driver.onClick = [folder] { folder.getChildFile ("TESTING.ko.md").revealToUser(); };
     driver.setTooltip (juce::String::fromUTF8 ("설치기의 가상 AVR 시험 파일 옵션이 필요합니다. 파일을 여는 것만으로 장치가 설치되지 않습니다."));
-    version.setText ("SPARC DSP " + juce::String (SPARC_DSP_VERSION_STRING) + "  ·  AGPLv3", juce::dontSendNotification);
-    updates.onClick = [this] { checkUpdates(); };
-    updates.setEnabled (!ux_lab::isReviewMode());
-    release.setEnabled (false);
-    release.onClick = [this] {
-        if (releaseTag.isNotEmpty() && !ux_lab::isReviewMode())
-            juce::URL ("https://github.com/Neu5Gc/SPARC-DSP/releases/tag/" + releaseTag).launchInDefaultBrowser();
-    };
     auto current=ux_lab::isReviewMode()?result(ux_lab::disconnectedReason()):readRunningBootPolicy();running.setText(current["running_test"].isBool()?juce::String(juce::String::fromUTF8("현재 실행: "))+((bool)current["running_test"]?juce::String::fromUTF8("테스트 서명 사용"):juce::String::fromUTF8("일반 서명")):juce::String::fromUTF8("현재 실행: 알 수 없음"),juce::dontSendNotification);
     saved.setText(juce::String::fromUTF8("다음 시작: 읽지 않음 (관리자 권한 필요)"),juce::dontSendNotification);
     notice.setText(juce::String::fromUTF8("일반 재생은 변경할 필요가 없습니다. 시험 서명은 전용 시험 PC에서만 사용하세요. 시스템 전체의 드라이버 신뢰 범위가 넓어지며 일부 게임이 실행되지 않을 수 있습니다. 재부팅 후 적용됩니다."),juce::dontSendNotification);
@@ -179,9 +170,9 @@ BootModePanel::BootModePanel(Runner run):runner(std::move(run))
     selection.onChange=[this]{apply.setEnabled(!pending&&selection.getSelectedId()>0);};apply.setEnabled(false);
     refresh.onClick=[this]{begin("read");};apply.onClick=[this]{if(selection.getSelectedId()==0)return;const juce::String op=selection.getSelectedId()==2?"test":"normal";
         juce::Component::SafePointer<BootModePanel> safe(this);juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(juce::String::fromUTF8("Windows 시작 정책을 저장할까요?")).withMessage(juce::String(op=="test"?juce::String::fromUTF8("테스트 서명 켜기"):juce::String::fromUTF8("테스트 서명 끄기"))+juce::String::fromUTF8(" · 현재 Windows 부팅 항목에 저장하며 변경할 때까지 유지됩니다. 시험 서명을 켜면 가상 AVR 외의 시험 서명 드라이버도 허용됩니다. 전용 시험 PC에서만 사용하세요. 적용에는 다시 시작이 필요합니다. 해당되는 경우 BitLocker 복구 키를 준비하세요. Secure Boot가 변경을 거부할 수 있습니다. 다시 시작이나 다른 보안 변경은 수행하지 않습니다.")).withButton(juce::String::fromUTF8("관리자 승인으로 계속")).withButton(juce::String::fromUTF8("취소")),[safe,operation=juce::String(op)](int choice){if(choice==1&&safe)safe->begin(operation);});};
-    juce::Component* components[]{&title,&running,&saved,&notice,&feedback,&selection,&refresh,&apply,&driver,&version,&updates,&release};for(auto* c:components)addAndMakeVisible(c);
+    juce::Component* components[]{&title,&running,&saved,&notice,&feedback,&selection,&refresh,&apply,&driver};for(auto* c:components)addAndMakeVisible(c);
     setComponentID("preferences.boot-policy");refresh.setComponentID("boot.read");apply.setComponentID("boot.save");selection.setComponentID("boot.selection");saved.setComponentID("boot.saved");feedback.setComponentID("boot.result");
-    for(auto* b : {&driver,&updates,&release}) ui::styleSecondaryButton(*b);
+    ui::styleSecondaryButton(driver);
     ui::styleSecondaryButton(refresh);ui::styleSecondaryButton(apply);ui::applyThemeRecursively(*this);
 }
 BootModePanel::~BootModePanel(){stopTimer();}
@@ -200,55 +191,17 @@ void BootModePanel::begin(const juce::String& operation)
 }
 void BootModePanel::timerCallback()
 {
-    if (updateRequest)
-    {
-        juce::var report;
-        {
-            std::lock_guard lock (updateRequest->lock);
-            if (updateRequest->complete) report = updateRequest->result;
-        }
-        if (report.isObject())
-        {
-            updateRequest.reset();
-            version.setText (report["status"].toString(), juce::dontSendNotification);
-            version.setTooltip (version.getText());
-            releaseTag = report["tag"].toString();
-            release.setEnabled (releaseTag.isNotEmpty());
-            updates.setEnabled (true);
-        }
-    }
-    if (!pending) { if (!updateRequest) stopTimer(); return; }
+    if (!pending) { stopTimer(); return; }
     juce::var out;{std::lock_guard lock(pending->lock);if(!pending->complete)return;out=pending->result;}
-    pending.reset();if(!updateRequest)stopTimer();refresh.setEnabled(true);apply.setEnabled(selection.getSelectedId()>0);selection.setEnabled(true);
+    pending.reset();stopTimer();refresh.setEnabled(true);apply.setEnabled(selection.getSelectedId()>0);selection.setEnabled(true);
     if(out["running_test"].isBool())running.setText(juce::String(juce::String::fromUTF8("현재 실행: "))+((bool)out["running_test"]?juce::String::fromUTF8("테스트 서명 사용"):juce::String::fromUTF8("일반 서명")),juce::dontSendNotification);
     saved.setText(out["saved_test"].isBool()?juce::String(juce::String::fromUTF8("다음 시작: "))+((bool)out["saved_test"]?juce::String::fromUTF8("테스트 서명 사용"):juce::String::fromUTF8("일반 서명")):juce::String::fromUTF8("다음 시작: 알 수 없음 / 미검증"),juce::dontSendNotification);
     const auto error=out["error"].toString();feedback.setText(error.isNotEmpty()?error:juce::String::fromUTF8("저장된 모드 확인 완료. Windows를 다시 시작할 때까지 현재 세션은 유지됩니다."),juce::dontSendNotification);
-}
-void BootModePanel::checkUpdates()
-{
-    if (updateRequest || ux_lab::isReviewMode()) return;
-    updates.setEnabled (false);
-    release.setEnabled (false);
-    version.setText (juce::String::fromUTF8 ("GitHub에서 Windows 출시판 확인 중…"), juce::dontSendNotification);
-    updateRequest = std::make_shared<State>();
-    std::thread ([state = updateRequest] {
-        auto report = releases::query();
-        std::lock_guard lock (state->lock);
-        state->result = report;
-        state->complete = true;
-    }).detach();
-    startTimerHz (5);
 }
 void BootModePanel::paint(juce::Graphics& g){ui::paintCard(g,getLocalBounds());}
 void BootModePanel::resized()
 {
     auto a=getLocalBounds().reduced(18);
-    version.setBounds (a.removeFromTop (26));
-    auto links = a.removeFromTop (32);
-    updates.setBounds (links.removeFromLeft (links.getWidth() / 2));
-    links.removeFromLeft (8);
-    release.setBounds (links);
-    a.removeFromTop (12);
     title.setBounds(a.removeFromTop(28));a.removeFromTop(6);running.setBounds(a.removeFromTop(24));saved.setBounds(a.removeFromTop(24));a.removeFromTop(8);
     auto row=a.removeFromTop(32);
     if(getWidth()<760){selection.setBounds(row);a.removeFromTop(8);refresh.setBounds(a.removeFromTop(32));}

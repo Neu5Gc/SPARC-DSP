@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Core Audio process taps (system sound capture) need macOS 14.2. Without this the app would
+# only start on the macOS version of the build machine. Ignored on other systems.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Oldest macOS version that can run SPARC DSP")
+
 project(SPARCDSP VERSION 0.7.11 LANGUAGES C CXX)
 
 set(SPARC_VERSION_SUFFIX "" CACHE STRING "Pre-release suffix appended to the numeric project version")
@@ -46,8 +50,7 @@ set(SPARC_REQUIRED_JUCE_VERSION "8.0.12")
 
 if (SPARC_PUBLIC_RELEASE AND SPARC_ENABLE_ASIO)
     message(FATAL_ERROR
-        "A public release cannot include ASIO support. "
-        "Configure a developer build with SPARC_PUBLIC_RELEASE=OFF instead."
+        "This source tree does not support ASIO. Set SPARC_ENABLE_ASIO=OFF."
     )
 endif()
 
@@ -135,7 +138,8 @@ if(BUILD_TESTING)
     target_sources(desktop_receiver_test PRIVATE tests/BinauralBrirTest.cpp)
     add_test(NAME desktop_binaural_brir COMMAND desktop_receiver_test --binaural-brir)
     xtc_apply_common_definitions(desktop_receiver_test)
-    target_include_directories(desktop_receiver_test PRIVATE ../src/core ../tests)
+    # The app's tree first: some headers exist in both and differ.
+    target_include_directories(desktop_receiver_test PRIVATE src/core ../src/core ../tests)
     target_sources(desktop_receiver_test PRIVATE tests/InputMonitorTest.cpp)
     add_test(NAME desktop_input_monitor COMMAND desktop_receiver_test --input-monitor)
     add_test(NAME desktop_receiver COMMAND desktop_receiver_test)
@@ -144,6 +148,40 @@ if(BUILD_TESTING)
     add_test(NAME desktop_native_mimo COMMAND desktop_receiver_test --native-mimo)
     set_tests_properties(desktop_native_mimo PROPERTIES TIMEOUT 240)
     add_test(NAME desktop_xtc COMMAND desktop_receiver_test --xtc)
+
+    # Regression tests for the application classes. They link the application's own object files
+    # (all but its entry point), so they check what ships and nothing is compiled twice.
+    # One suite per file: tests/app/EngineTest.cpp is run as desktop_app_engine.
+    file(GLOB sparc_app_test_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/app/*Test.cpp")
+    set(sparc_app_objects "$<FILTER:$<TARGET_OBJECTS:SPARCDSP>,INCLUDE,\\.(o|obj)$>")
+    add_executable(desktop_app_test tests/app/AppTestMain.cpp ${sparc_app_test_sources}
+        "$<FILTER:${sparc_app_objects},EXCLUDE,/Main(\\.cpp)?\\.(o|obj)$>")
+    add_dependencies(desktop_app_test SPARCDSP)
+    target_compile_definitions(desktop_app_test PRIVATE $<TARGET_PROPERTY:SPARCDSP,COMPILE_DEFINITIONS>)
+    target_compile_options(desktop_app_test PRIVATE $<TARGET_PROPERTY:SPARCDSP,COMPILE_OPTIONS>)
+    target_include_directories(desktop_app_test PRIVATE tests/app
+        $<TARGET_PROPERTY:SPARCDSP,INCLUDE_DIRECTORIES> src/core ../src/core ../tests)
+    # LINK_ONLY keeps JUCE's module sources from being added to this target again.
+    add_library(sparc_app_test_links INTERFACE)
+    foreach(library IN ITEMS xtc_core sparc_spatial_runtime sparc_virtual_avr ${XTC_COMMON_JUCE_LIBS})
+        target_link_libraries(sparc_app_test_links INTERFACE "$<LINK_ONLY:${library}>")
+    endforeach()
+    if(WIN32)
+        target_link_libraries(sparc_app_test_links INTERFACE ole32 uuid)
+    endif()
+    target_link_libraries(desktop_app_test PRIVATE sparc_app_test_links)
+    set(sparc_app_test_home "${CMAKE_CURRENT_BINARY_DIR}/app-test-home")
+    file(MAKE_DIRECTORY "${sparc_app_test_home}")
+    foreach(test_source IN LISTS sparc_app_test_sources)
+        get_filename_component(suite "${test_source}" NAME_WE)
+        string(REGEX REPLACE "Test$" "" suite "${suite}")
+        string(TOLOWER "${suite}" suite)
+        file(MAKE_DIRECTORY "${sparc_app_test_home}/${suite}")
+        add_test(NAME desktop_app_${suite} COMMAND desktop_app_test --suite ${suite})
+        set_tests_properties(desktop_app_${suite} PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 600
+            ENVIRONMENT "CFFIXED_USER_HOME=${sparc_app_test_home}/${suite}")
+    endforeach()
     if(APPLE)
         add_executable(desktop_macos_port_test
             tests/MacOsPortTest.cpp
@@ -155,9 +193,10 @@ if(BUILD_TESTING)
         target_link_libraries(desktop_macos_port_test PRIVATE xtc_core ${XTC_COMMON_JUCE_LIBS})
         xtc_apply_common_definitions(desktop_macos_port_test)
         add_test(NAME desktop_macos_port COMMAND desktop_macos_port_test --bundle-resources "$<TARGET_BUNDLE_CONTENT_DIR:SPARCDSP>/Resources")
-        set_tests_properties(desktop_macos_port PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test desktop_macos_port_test)
+        set_tests_properties(desktop_macos_port PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            ENVIRONMENT "CFFIXED_USER_HOME=${sparc_app_test_home}")
+        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test desktop_app_test desktop_macos_port_test)
     else()
-        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test)
+        add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test desktop_app_test)
     endif()
 endif()

@@ -106,6 +106,18 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
         std::vector<std::array<correspondence::Feature,2>> anchors(count);
         std::vector<std::array<double,2>> shifts(count);
         std::vector<bool> done(count,false);
+        // Give an edge peak the same left support as the rendered sinc. Only
+        // analysis sees the guard. All timing and placement use file coordinates.
+        constexpr int guard=512;
+        std::vector<std::array<std::vector<float>,2>> padded(count);
+        const auto offset=[&](size_t j,size_t e){return padded[j][e].empty()?0:guard;};
+        const auto signal=[&](size_t j,size_t e)->const std::vector<float>&
+        {return offset(j,e)?padded[j][e]:source[j].ears[e];};
+        const auto peak=[&](size_t j,size_t e)
+        {
+            const auto& a=anchors[j][e];
+            return brirCorrespondingContinuousPeak(signal(j,e),a.time+offset(j,e),a.polarity,cancel)-offset(j,e);
+        };
         result.prepared.timing.resize(count);result.renderedPeaks.resize(count);
         result.report="Feature alignment: signed ordered peak correspondence -> ipsilateral local 8-20 kHz energy -> contralateral mean. Effective source after optional EQ; no historical D18 FIR or participant-specific offsets.\n";
         for(size_t j=0;j<count;++j)
@@ -121,11 +133,24 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
                 // A prefix crop can put the direct response inside the
                 // historical first-20ms noise window. Use only the available
                 // pre-arrival samples in that explicitly reported case.
-                const auto onset=detectBrirDirectArrival(s.ears[e],12,cancel);
+                auto onset=detectBrirDirectArrival(s.ears[e],12,cancel);
+                if(!onset||onset.onsetSample<96)
+                {
+                    check(cancel);
+                    auto& x=padded[j][e];
+                    x.resize(guard);
+                    x.insert(x.end(),s.ears[e].begin(),s.ears[e].end());
+                    const auto early=detectBrirDirectArrival(x,12,cancel);
+                    if(early&&early.onsetSample>=guard&&early.onsetSample<guard+96)
+                        onset=early;
+                    else x.clear();
+                }
+                const auto& analysis=signal(j,e);
                 const bool shortPrefix=onset&&onset.onsetSample<960;
                 const int noiseSamples=shortPrefix?std::clamp(onset.onsetSample-12,32,960):960;
-                auto f=correspondence::detectFeatures(s.ears[e],cancel,shortPrefix,noiseSamples);
-                if(shortPrefix)
+                auto f=correspondence::detectFeatures(analysis,cancel,shortPrefix,noiseSamples);
+                if(offset(j,e))t.warning+="Zero-extended start for early feature analysis. ";
+                else if(shortPrefix)
                     t.warning+="Short recording prefix: original envelope with " + juce::String(noiseSamples) + " available pre-arrival noise samples. ";
                 if(!f.error.empty())
                 {
@@ -137,10 +162,13 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
                     // SNR/invalid-input failures are never relaxed here.
                     if(f.error!="no_sustained_response_above_noise"&&f.error!="insufficient_noise_baseline_and_response")
                         throw std::runtime_error(s.direction.id.toStdString()+": "+f.error);
-                    f=correspondence::extractFeatures(s.ears[e],std::max(0,onset.onsetSample-1),cancel,noiseSamples);
+                    f=correspondence::extractFeatures(analysis,std::max(0,onset.onsetSample-1),cancel,noiseSamples);
                     t.warning+="Native short/single-event onset gate with one-sample envelope lead; signed matcher retained. ";
                 }
-                require(f.error.empty(),f.error.c_str());anchors[j][e]=firstFeature(f);
+                require(f.error.empty(),f.error.c_str());
+                f.onset=std::max(0,f.onset-offset(j,e));
+                for(auto& p:f.peaks)p.time-=offset(j,e);
+                anchors[j][e]=firstFeature(f);
                 t.directOnsetSamples[e]=f.onset;t.confidence[e]=0;
                 features[j][e]=std::move(f);
             }
@@ -159,11 +187,12 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
                 // feature near the first feature, L retained and R adjusted.
                 for(size_t e=0;e<2;++e)
                 {
-                    anchors[j][e]=centralPositive(source[j].ears[e],anchors[j][e].time);
+                    anchors[j][e]=centralPositive(signal(j,e),anchors[j][e].time+offset(j,e));
+                    anchors[j][e].time-=offset(j,e);
                 }
                 shifts[j][0]=-anchors[j][0].time;
-                const auto l=brirCorrespondingContinuousPeak(source[j].ears[0],anchors[j][0].time,1,cancel);
-                const auto r=brirCorrespondingContinuousPeak(source[j].ears[1],anchors[j][1].time,1,cancel);
+                const auto l=peak(j,0);
+                const auto r=peak(j,1);
                 require(std::abs(l-r)<8,"Central positive-feature correction exceeds the original eight-sample guard; inspect this response or disable alignment.");
                 shifts[j][1]=shifts[j][0]+l-r;
                 result.prepared.timing[j].timingSource="Central positive early feature; R aligned to L";done[j]=true;continue;
@@ -179,7 +208,8 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
             {
                 anchors[left][0]=ipsi.selected->left;anchors[right][1]=ipsi.selected->right;
                 shifts[left].fill(-anchors[left][0].time);shifts[right].fill(-anchors[right][1].time);
-                const auto energy=correspondence::optimiseEnergy(source[left].ears[0],anchors[left][0].time,source[right].ears[1],anchors[right][1].time,cancel);
+                const auto energy=correspondence::optimiseEnergy(signal(left,0),anchors[left][0].time+offset(left,0),
+                    signal(right,1),anchors[right][1].time+offset(right,1),cancel);
                 status=ipsi.accepted?"qualified peak fallback":"selected peak applied with warning";
                 if(energy.accepted){for(auto& s:shifts[right])s+=energy.shiftSamples;status+="; energy aligned ("+juce::String(energy.shiftSamples,6)+" samples to right speaker)";}
                 else status+="; "+reasons(energy.reasons);
@@ -220,7 +250,7 @@ BrirCorrespondenceAlignment alignBrirCorrespondence(const std::vector<StereoBrir
             for(size_t e=0;e<2;++e)
             {
                 check(cancel);const auto& a=anchors[j][e];t.directPeakSamples[e]=a.time;t.appliedEarShiftSamples[e]=shifts[j][e];
-                before[e]=brirCorrespondingContinuousPeak(source[j].ears[e],a.time,a.polarity,cancel);
+                before[e]=peak(j,e);
                 auto& out=result.prepared.responses[j].ears[e];out=place(source[j].ears[e],shifts[j][e],length,cancel);
                 const double expected=before[e]+shifts[j][e];
                 const auto actual=brirCorrespondingContinuousPeak(out,expected,a.polarity,cancel);

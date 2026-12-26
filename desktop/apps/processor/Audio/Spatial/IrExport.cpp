@@ -80,6 +80,7 @@ void writeSet(const std::vector<StereoBrir>& set,const juce::File& directory,
         require(names.insert(stem.toLowerCase()).second,"Duplicate IR identity.");
         auto record=std::make_unique<juce::DynamicObject>();record->setProperty("direction",r.direction.id);
         record->setProperty("azimuthDegrees",r.direction.azimuthDegrees);record->setProperty("elevationDegrees",r.direction.elevationDegrees);
+        record->setProperty("distanceMetres",r.direction.distanceMetres);
         record->setProperty("sampleRate",r.sampleRate);record->setProperty("brirFile",stem+"_BRIR.wav");
         record->setProperty("brirChannels","1: left ear; 2: right ear");
         require(writeWave(directory.getChildFile(stem+"_BRIR.wav"),{&r.ears[0],&r.ears[1]},r.sampleRate,cancel),"Cannot write BRIR WAV.");
@@ -95,8 +96,9 @@ std::vector<StereoBrir> loadAttachments(const SpatialGraphDesign& graph,bool pla
                                       juce::Array<juce::var>& sources,const std::function<bool()>& cancel)
 {
     juce::AudioFormatManager formats;formats.registerBasicFormats();
-    const auto catalogue=channelCatalogue();std::vector<StereoBrir> result;size_t bytes=0;
     const auto& c=graph.configuration;
+    const auto catalogue=measuredResponseLayout(channelCatalogue(),c.virtualBrirs);
+    std::vector<StereoBrir> result;size_t bytes=0;
     std::vector<const BrirAssignment*> ordered;
     if(!playbackPrefix)
         for(const auto& a:c.virtualBrirs)ordered.push_back(&a);
@@ -145,7 +147,7 @@ std::vector<StereoBrir> loadAttachments(const SpatialGraphDesign& graph,bool pla
         checkpoint(cancel);const auto index=findChannel(catalogue,a.channelId);
         if(index<0||catalogue.channels[(size_t)index].isLfe||a.stereoFile.isEmpty())continue;
         const auto& p=catalogue.channels[(size_t)index];
-        SpatialDirection direction{juce::String(p.id),p.azimuthDegrees,p.elevationDegrees,1.0,p.isLfe};
+        SpatialDirection direction{juce::String(p.id),p.azimuthDegrees,p.elevationDegrees,p.distanceMetres,p.isLfe};
         auto loaded=loadStereoBrir(direction,juce::File(a.stereoFile),formats,a.leftChannel,a.rightChannel,
                                    playbackPrefix?c.brirPlaybackTaps:0,cancel,a.stereoSha256);
         require((bool)loaded,loaded.error);
@@ -187,10 +189,11 @@ std::vector<IrExportChoice> irExportChoices(const IrExportSnapshot& snapshot)
         {IrExportStage::timePrepared,"BRIR / ORIR common-prefix preparation","Accepted playback length and recorded BRIR prefix removal. With source MIMO active, ORIR follows the same prefix. Alignment, bass replacement, source decay and MIMO are excluded.",attached?juce::String{}:noGraph},
         {IrExportStage::sourceMimo,"Source MIMO corrected BRIR + ORIR","Effective original (prefix, alignment, bass and source decay) followed by the accepted complete source MIMO matrix on both ears and ORIR. Before HRIR / field reconstruction.",g&&(g->configuration.correctionMode==3||g->configuration.correctionMode==4)?juce::String{}:"Apply source ORIR MIMO to the Renderer first."},
         {IrExportStage::preparedSource,"Conditioned BRIR / ORIR source","Exact immutable processed source: effective original preparation followed by optional source MIMO. This is the shared HRIR, direct, room and decoder reference before field modelling and headphone EQ.",g&&g->preparedSource?juce::String{}:"The accepted graph has no source cache (for example, a restored archive). Reapply the Renderer to retain this stage."},
-        {IrExportStage::preparedBrir,"Prepared BRIR review set + headphone EQ IR","Exact retained preparation snapshot, timing report and separate headphone EQ. This is not the final synthesized directional field.",g&&g->brirReview?juce::String{}:"The accepted graph has no review snapshot. Reapply the Renderer to retain this stage."},
         {IrExportStage::roomMeasurements,"Room Correction measurements","Raw captured measurement IRs with path / receiver labels. These are measurement data, not a claim that correction is active.",snapshot.roomMeasurementsAvailable||(snapshot.room&&!snapshot.room->measurements.pathsInDisplayOrder().empty())?juce::String{}:"No Room Correction measurements are loaded."},
         {IrExportStage::appliedRoomFilters,"Last applied Room Correction FIRs","Persisted FIR coefficients from the last applied RC workspace record. Nonlinear protection and compressors cannot be represented by an IR.",snapshot.appliedRoomAvailable||snapshot.appliedRoom?juce::String{}:"No applied Room Correction record is available."}
     };
+    if(g&&g->brirReview)
+        result.push_back({IrExportStage::preparedBrir,"Prepared BRIR review set + headphone EQ IR","Exact retained preparation snapshot, timing report and separate headphone EQ. This is not the final synthesized directional field.",{}});
     return result;
 }
 

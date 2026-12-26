@@ -3,7 +3,11 @@
 #include "JuceIncludes.h"
 
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <vector>
+
+namespace xtc::measurements { struct MeasurementPath; }
 
 namespace xtc::BrirMeasurementProcessor
 {
@@ -121,6 +125,14 @@ struct MeasurementPassResult
     int cropStartSample = 0;
     std::array<int, 2> finalWindowCenterSamples { 0, 0 };
     bool anyFinalNearZero = false;
+    // Inter-speaker timing needs a known sweep origin and two passes of one run. Between runs the
+    // routing, filters or device latency may change. Empty when the run cannot vouch for one time base.
+    std::optional<std::uint64_t> measurementRun;
+    int sweepOriginSample = -1;
+    int speakerDelaySamples = 0;
+    bool missingDirectArrival = false;
+    juce::StringArray notes;
+    std::optional<std::array<double, 2>> sweepRangeHz;
 };
 
 struct MeasurementProcessingResult
@@ -130,8 +142,13 @@ struct MeasurementProcessingResult
     std::array<std::vector<float>, 4> finalChannels;
     std::array<StageDiagnostics, 4> finalDiagnostics;
     bool anyNearZero = false;
+    bool speakerArrivalDifferenceMeasured = false;
+    std::array<int, 2> directPeakSamples { -1, -1 };
 };
 
+// Checks sweep scaling only. With no frequency, require identical excitation ranges.
+bool haveComparableSweepLevels (const measurements::MeasurementPath&, const measurements::MeasurementPath&,
+                                std::optional<double> frequencyHz = {}) noexcept;
 PreparedSweep prepareSweep (const SweepDefinition&);
 int expectedDeconvolvedPeakOffset (const PreparedSweep&) noexcept;
 /** Analyse an already deconvolved response with the same policy used by live
@@ -159,6 +176,8 @@ std::vector<float> createBandPassedPinkNoise (double sampleRate,
                                               double lowCutHz,
                                               double highCutHz,
                                               int randomSeed);
+bool hasUsableDirectArrival (const std::vector<float>& response, double sampleRate,
+                             int expectedSample, int directSample) noexcept;
 MeasurementPassResult processCapturedPass (const std::array<std::vector<float>, 2>& recordedInputs,
                                            double sampleRate,
                                            int directChannel,
@@ -172,6 +191,9 @@ MeasurementPassResult processCapturedMonoPass (const std::vector<float>& recorde
                                                const PreparedSweep&,
                                                const ProcessingOptions&);
 MeasurementPassResult rebuildPassFinalStage (const MeasurementPassResult&, const ProcessingOptions&);
+// Rebuild both passes before applying microphone compensation, even after a one-sided retake.
+std::array<MeasurementPassResult, 2> rebuildBinauralPair (
+    const MeasurementPassResult& left, const MeasurementPassResult& right, const ProcessingOptions&);
 MeasurementProcessingResult assembleMeasurement (const MeasurementPassResult* leftPass,
                                                 const MeasurementPassResult* rightPass);
 } // namespace xtc::BrirMeasurementProcessor

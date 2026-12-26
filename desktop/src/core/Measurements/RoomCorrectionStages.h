@@ -4,8 +4,31 @@
 
 namespace xtc::measurements
 {
+struct RoomCorrectionFeedSettings
+{
+    enum class Mode { automatic, legacy, directional, stereo, bypass };
+    Mode mode = Mode::automatic;
+    bool redirectBass = true;
+    bool sideFirst = false;
+    bool operator== (const RoomCorrectionFeedSettings&) const = default;
+};
+struct RoomCorrectionFeed
+{
+    OutputSourceSelect source = OutputSourceSelect::off;
+    double bassGain = 1.0, lfeGain = 1.0;
+    double frontAverage() const noexcept;
+};
+struct RoomCorrectionFeeds
+{
+    std::vector<RoomCorrectionFeed> outputs;
+    juce::String error;
+};
+// Control/worker preflight. No measurements or renderer construction required.
+RoomCorrectionFeeds resolveRoomCorrectionFeeds (const RoutingState&, const RoomCorrectionFeedSettings& = {});
+
 struct RoomCorrectionStageSettings
 {
+    RoomCorrectionFeedSettings feeds;
     CorrectionSettings crossover;
     CorrectionSettings correction;
     double targetLevelDb = 0.0;
@@ -55,6 +78,9 @@ struct RoomCorrectionStageResult
     double commonSpeakerDelayMs = 0.0;
     juce::String plantSignature;
     CorrectionSettings crossoverRecipe;
+    RoomCorrectionAlignmentSettings alignmentRecipe;
+    RoomCorrectionFeedSettings feedSettings;
+    bool matchesIntegration (const RoomCorrectionStageSettings&) const noexcept;
     double crossoverTargetLevelDb = 0.0;
     bool hasCrossover = false;
     MicrophoneCalibrationState microphoneCalibration;

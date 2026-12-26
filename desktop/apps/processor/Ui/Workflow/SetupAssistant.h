@@ -1,7 +1,10 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "PlatformText.h"
+#include "Persistence/AppStateStore.h"
 #include "UiTheme.h"
 #include <array>
+#include <vector>
 #include <algorithm>
 #include <cmath>
 
@@ -14,6 +17,9 @@ inline int setupStartupTab(int savedIndex,int savedLayout,bool offer,int tabCoun
     if(savedIndex>=7&&(savedLayout<4||!offer))savedIndex=0;
     return juce::jlimit(0,juce::jmax(0,tabCount-1),savedIndex);
 }
+// Read before a project session starts. After the first run of a new user this is true as well.
+inline bool setupHasEarlierSettings(const AppStateStore& store)
+{return store.loadAudioDeviceStateXml().isNotEmpty()||store.recentProjectFile().existsAsFile()||store.loadWindowState().isNotEmpty();}
 enum class SetupAction { input, connections, renderer, correction, playback, outputReview, openProject, saveProject };
 struct SetupSnapshot
 {
@@ -87,6 +93,8 @@ private:
 struct SetupProgress
 {
     int step=0,path=0,current=0;bool started=false,completed=false,dismissed=false,pathChosen=false;
+    // Recorded at the first start, because closing the app already leaves settings behind.
+    bool newUser=false;
     static SetupProgress load(const juce::File& file)
     {
         SetupProgress p;const auto v=juce::JSON::parse(file);
@@ -96,22 +104,25 @@ struct SetupProgress
         // Existing v1 progress contains an intentional route; fresh guides
         // follow the actual output until the user chooses or starts.
         p.pathChosen=(bool)v.getProperty("pathChosen",true);
-        p.started=(bool)v.getProperty("started",false);p.completed=(bool)v.getProperty("completed",false);p.dismissed=(bool)v.getProperty("dismissed",false);return p;
+        p.started=(bool)v.getProperty("started",false);p.completed=(bool)v.getProperty("completed",false);p.dismissed=(bool)v.getProperty("dismissed",false);
+        p.newUser=(bool)v.getProperty("newUser",false);return p;
     }
     juce::var serialise() const
     {
         auto* o=new juce::DynamicObject();o->setProperty("version",1);o->setProperty("step",step);o->setProperty("path",path);
-        o->setProperty("current",current);o->setProperty("pathChosen",pathChosen);o->setProperty("started",started);o->setProperty("completed",completed);o->setProperty("dismissed",dismissed);return juce::var(o);
+        o->setProperty("current",current);o->setProperty("pathChosen",pathChosen);o->setProperty("started",started);o->setProperty("completed",completed);o->setProperty("dismissed",dismissed);o->setProperty("newUser",newUser);return juce::var(o);
     }
-    bool shouldOffer(bool established) const noexcept{return !dismissed&&(started?!completed:!established);}
+    bool shouldOffer() const noexcept{return newUser&&!completed&&!dismissed;}
 };
 
 class SetupAssistant final : public juce::Component,private juce::Timer,private juce::AsyncUpdater
 {
 public:
-    explicit SetupAssistant(juce::File progressFile,bool establishedUser)
-        :file(std::move(progressFile)),progress(SetupProgress::load(file)),offer(progress.shouldOffer(establishedUser))
+    explicit SetupAssistant(juce::File progressFile,bool hasEarlierSettings)
+        :file(std::move(progressFile)),progress(SetupProgress::load(file))
     {
+        if(!hasEarlierSettings&&!progress.newUser&&!progress.completed){progress.newUser=true;storeProgress();}
+        offer=progress.shouldOffer();
         setComponentID("setup.assistant");
         for(auto* l:{&heading,&hint,&saved})
         {addAndMakeVisible(*l);l->setJustificationType(juce::Justification::topLeft);l->setMinimumHorizontalScale(1.f);}
@@ -123,36 +134,38 @@ public:
         detailsToggle.onClick=[this]{detailsExpanded=!detailsExpanded;details.setVisible(detailsExpanded);detailsToggle.setButtonText(detailsExpanded?juce::String::fromUTF8("자세한 설명 접기"):juce::String::fromUTF8("자세한 연결·설정 설명 펼치기"));updateContentLayout();};
         const juce::String names[]={juce::String::fromUTF8("1  연결"),juce::String::fromUTF8("2  공간·출력 선택"),juce::String::fromUTF8("3  준비 상태 확인")};
         for(size_t i=0;i<steps.size();++i){auto& b=steps[i];b.setButtonText(names[i]);ui::styleSecondaryButton(b);addAndMakeVisible(b);
-            b.setComponentID("setup.phase."+juce::String((int)i));b.onClick=[this,i]{refresh();if(!snapshot.locked&&phaseFirst((int)i)<=progress.step){current=i==0?(progress.started?1:0):phaseFirst((int)i);progress.current=current;queueSave();refresh();}};}
+            b.setComponentID("setup.phase."+juce::String((int)i));b.onClick=[this,i]{refresh();if(!snapshot.locked&&phaseFirst((int)i)<=progress.step){goTo(i==0?(progress.started?1:0):phaseFirst((int)i));queueSave();refresh();}};}
         routeLabel.setText(juce::String::fromUTF8("안내 목표 · 출력 방식"),juce::dontSendNotification);routeLabel.setComponentID("setup.routeLabel");
         routeLabel.setFont(juce::FontOptions(16.f,juce::Font::bold));routeLabel.setBorderSize(juce::BorderSize<int>(0));
         routeLabel.setJustificationType(juce::Justification::centredLeft);routeLabel.setMinimumHorizontalScale(1.f);addAndMakeVisible(routeLabel);
         path.addItem(juce::String::fromUTF8("헤드폰"),1);path.addItem(juce::String::fromUTF8("AVR에 연결한 스피커"),2);path.addItem(juce::String::fromUTF8("오디오 인터페이스에 연결한 스피커"),3);
         path.setComponentID("setup.path");path.setSelectedId(progress.path+1,juce::dontSendNotification);ui::styleComboBox(path);addAndMakeVisible(path);
         path.onChange=[this]{if(read&&read().locked){refresh();return;}if(progress.path!=path.getSelectedId()-1&&current<=2)progress.step=juce::jmin(2,progress.step);progress.path=path.getSelectedId()-1;progress.pathChosen=true;progress.completed=false;queueSave();refresh();};
-        start.setButtonText(juce::String::fromUTF8("설정 시작 / 이어서"));start.setComponentID("setup.start");start.onClick=[this]{refresh();if(snapshot.locked)return;progress.started=true;progress.completed=false;progress.pathChosen=true;current=nextUnready(snapshot,0);progress.step=juce::jmax(progress.step,current);progress.current=current;queueSave();refresh();};
+        start.setButtonText(juce::String::fromUTF8("설정 시작 / 이어서"));start.setComponentID("setup.start");start.onClick=[this]{refresh();if(snapshot.locked)return;progress.started=true;progress.completed=false;progress.pathChosen=true;goTo(nextUnready(snapshot,0));queueSave();refresh();};
         open.setComponentID("setup.open");open.setButtonText(juce::String::fromUTF8("프로젝트 열기…"));open.onClick=[this]{refresh();if(!snapshot.locked)act(SetupAction::openProject);};
-        direct.setButtonText(juce::String::fromUTF8("시작 시 안내 숨기기"));direct.setComponentID("setup.pause");direct.onClick=[this]{refresh();if(snapshot.locked)return;if(progress.dismissed){progress.dismissed=false;queueSave();}else pauseEditorGuidance();refresh();};
+        startupToggle.setComponentID("setup.pause");startupToggle.onClick=[this]{refresh();if(snapshot.locked)return;if(progress.dismissed){progress.dismissed=false;queueSave();}else pauseEditorGuidance();refresh();};
         action.setComponentID("setup.action");action.onClick=[this]
         {
             // Re-resolve prerequisites after editing, including a stale caption.
             refresh();if(snapshot.locked)return;
             const int required=requiredStep(snapshot);
             if(required>0&&required<current)
-            {current=required;progress.current=current;queueSave();refresh();}
+            {goTo(required);queueSave();refresh();}
             showStepDetails();
         };
-        previous.setButtonText(juce::String::fromUTF8("이전 단계"));previous.setComponentID("setup.previous");previous.onClick=[this]{refresh();if(snapshot.locked)return;current=current>=5?3:current>=3?1:0;progress.current=current;queueSave();refresh();};
+        previous.setButtonText(juce::String::fromUTF8("이전 단계"));previous.setComponentID("setup.previous");previous.onClick=[this]{refresh();if(snapshot.locked)return;goTo(previousStep());queueSave();refresh();};
         next.setComponentID("setup.next");next.onClick=[this]
         {
             refresh();if(!next.isEnabled())return;
-            if(current==5){progress.completed=true;clearEditorReturnContext();queueSave();refresh();}
-            else{current=nextUnready(snapshot,current);progress.step=juce::jmax(progress.step,current);progress.started=true;progress.current=current;queueSave();refresh();}
+            if(current==5){progress.completed=true;progress.newUser=false;clearEditorReturnContext();queueSave();refresh();}
+            else{goTo(nextUnready(snapshot,current));progress.started=true;queueSave();refresh();}
         };
         saveProject.setButtonText(juce::String::fromUTF8("프로젝트 저장…"));saveProject.setComponentID("setup.saveProject");saveProject.onClick=[this]{refresh();if(!snapshot.locked)act(SetupAction::saveProject);};
         optionalCorrection.setComponentID("setup.optionalCorrection");optionalCorrection.setButtonText(juce::String::fromUTF8("보정 안내 보기"));ui::styleSecondaryButton(optionalCorrection);addAndMakeVisible(optionalCorrection);
-        optionalCorrection.onClick=[this]{refresh();if(snapshot.locked)return;const int required=requiredStep(snapshot);if(required>0){current=required;progress.current=current;queueSave();refresh();showStepDetails();return;}current=4;progress.step=juce::jmax(progress.step,current);progress.current=current;queueSave();refresh();showStepDetails();};
-        for(auto* b:{&start,&open,&direct,&action,&previous,&next,&saveProject}){addAndMakeVisible(*b);ui::styleSecondaryButton(*b);}
+        optionalCorrection.onClick=[this]{refresh();if(snapshot.locked)return;const int required=requiredStep(snapshot);if(required>0){goTo(required);queueSave();refresh();showStepDetails();return;}goTo(4);queueSave();refresh();showStepDetails();};
+        for(auto* b:{&start,&open,&startupToggle,&action,&previous,&next,&saveProject}){addAndMakeVisible(*b);ui::styleSecondaryButton(*b);}
+        path.setTitle(routeLabel.getText());body.setTitle(juce::String::fromUTF8("이 단계에서 할 일"));
+        details.setTitle(juce::String::fromUTF8("자세한 연결·설정 설명"));summary.setTitle(juce::String::fromUTF8("현재 시스템 상태"));
         ui::stylePrimaryButton(next);ui::stylePrimaryButton(start);ui::applyThemeRecursively(*this);
         body.setColour(juce::TextEditor::backgroundColourId,ui::bodyColour());body.setColour(juce::TextEditor::outlineColourId,juce::Colours::transparentBlack);body.setColour(juce::TextEditor::focusedOutlineColourId,juce::Colours::transparentBlack);
         current=progress.started&&!progress.completed?progress.current:0;refresh();
@@ -196,18 +209,22 @@ public:
         }
         const bool welcome=current==0;
         routeLabel.setVisible(welcome||current==2);start.setButtonText(progress.started&&!progress.completed?juce::String::fromUTF8("설정 이어서"):juce::String::fromUTF8("설정 시작"));
-        start.setVisible(welcome);open.setVisible(welcome);direct.setVisible(!progress.completed);direct.setButtonText(juce::String::fromUTF8(progress.dismissed?"시작 시 안내 다시 표시":"시작 시 안내 숨기기"));path.setVisible(welcome||current==2);
+        start.setVisible(welcome);open.setVisible(welcome);path.setVisible(welcome||current==2);
+        // The guide opens at start only for a new user, until it is finished once.
+        startupToggle.setVisible(progress.newUser);startupToggle.setEnabled(!snapshot.locked);
+        startupToggle.setButtonText(juce::String::fromUTF8(progress.dismissed?"시작 시 안내 다시 표시":"시작 시 안내 숨기기"));
         action.setVisible(!welcome);previous.setVisible(!welcome);next.setVisible(!welcome);saveProject.setVisible(current==5);
         optionalCorrection.setVisible(current==3);optionalCorrection.setEnabled(!snapshot.locked&&canContinue());
         previous.setEnabled(!snapshot.locked);next.setEnabled(!snapshot.locked&&!progress.completed&&canContinue());
-        direct.setEnabled(!snapshot.locked);action.setEnabled(!snapshot.locked);start.setEnabled(!snapshot.locked);open.setEnabled(!snapshot.locked);path.setEnabled(!snapshot.locked);saveProject.setEnabled(!snapshot.locked);
+        action.setEnabled(!snapshot.locked);start.setEnabled(!snapshot.locked);open.setEnabled(!snapshot.locked);path.setEnabled(!snapshot.locked);saveProject.setEnabled(!snapshot.locked);
         const juce::String mode=progress.path==0?juce::String::fromUTF8("헤드폰"):progress.path==1?juce::String::fromUTF8("AVR 스피커"):juce::String::fromUTF8("오디오 인터페이스 스피커");
         const juce::String titles[]={juce::String::fromUTF8("무엇으로 들으시나요?"),juce::String::fromUTF8("소리가 들어오고 나갈 장치 연결"),juce::String::fromUTF8("선택 출력의 채널 연결"),juce::String::fromUTF8("원하는 공간과 듣는 방식 선택"),juce::String::fromUTF8("필요한 보정만 선택"),juce::String::fromUTF8("준비 상태를 확인하고 시작")};heading.setText(titles[current],juce::dontSendNotification);
         juce::String text;
         switch(current)
         {
-            case 0:text=juce::String::fromUTF8("먼저 설정할 출력 방식을 고르세요. 다른 출력도 같은 프로젝트에 나중에 추가할 수 있습니다.\n\n이 안내의 버튼은 설정 위치와 순서를 여기서 설명합니다. 설정 변경은 왼쪽 메뉴에서 직접 선택하세요. 듣는 방식, 필터, 음량은 자동으로 바꾸지 않습니다.\n\n저장한 전체 설정을 다시 쓰려면 프로젝트를 열고, 시작 시 안내 표시 여부는 아래에서 바꿀 수 있습니다.");break;
-            case 1:text=juce::String::fromUTF8("1. 소리를 들을 장치를 고르세요.\n오디오 장치에서 작동 중인 48 kHz 출력 장치를 먼저 고른 뒤 입력을 설정하세요.\n\n2. 소리가 들어올 곳을 고르세요.\nWindows 소리: SPARC Virtual AVR로 지원 입력 형식과 내장 디코딩을 쓰거나, 루프백으로 Windows 재생 장치의 소리를 받으세요.\n외부 소스: 출력과 같은 오디오 인터페이스의 물리 입력을 쓰세요.\n\n3. 익숙한 소리로 수신 형식을 확인하세요.\n입력이 조용해도 괜찮습니다. Atmos 선택은 입력 형식만 지정하며 스피커나 헤드폰을 선택하지 않습니다.\n\n왼쪽 메뉴의 장치·환경 설정에서 입출력 장치를 직접 설정하세요. 시작·설정 안내에서 이어서 확인하세요.");break;
+            case 0:text=juce::String::fromUTF8("먼저 설정할 출력 방식을 고르세요. 다른 출력도 같은 프로젝트에 나중에 추가할 수 있습니다.\n\n이 안내의 버튼은 설정 위치와 순서를 여기서 설명합니다. 설정 변경은 왼쪽 메뉴에서 직접 선택하세요. 듣는 방식, 필터, 음량은 자동으로 바꾸지 않습니다.\n\n저장한 전체 설정을 다시 쓰려면 프로젝트를 여세요.");break;
+            case 1:text=ui::platformText("1. 소리를 들을 장치를 고르세요.\n오디오 장치에서 작동 중인 48 kHz 출력 장치를 먼저 고른 뒤 입력을 설정하세요.\n\n2. 소리가 들어올 곳을 고르세요.\nWindows 소리: SPARC Virtual AVR로 지원 입력 형식과 내장 디코딩을 쓰거나, 루프백으로 Windows 재생 장치의 소리를 받으세요.\n외부 소스: 출력과 같은 오디오 인터페이스의 물리 입력을 쓰세요.\n\n3. 익숙한 소리로 수신 형식을 확인하세요.\n입력이 조용해도 괜찮습니다. Atmos 선택은 입력 형식만 지정하며 스피커나 헤드폰을 선택하지 않습니다.\n\n왼쪽 메뉴의 장치·환경 설정에서 입출력 장치를 직접 설정하세요. 시작·설정 안내에서 이어서 확인하세요.",
+                "1. 소리를 들을 장치를 고르세요.\n오디오 장치에서 작동 중인 48 kHz 출력 장치를 먼저 고른 뒤 입력을 설정하세요.\n\n2. 소리가 들어올 곳을 고르세요.\n컴퓨터 소리: 시스템 재생음 (Core Audio Tap)을 고르세요. 처음 쓸 때 macOS가 오디오 녹음 권한을 물으면 허용을 누르세요. 거절했다면 시스템 설정의 개인정보 보호 및 보안에서 허용으로 바꾸세요.\n외부 소스: 출력과 같은 오디오 인터페이스의 물리 입력 (Core Audio)을 쓰세요.\n\n3. 익숙한 소리로 수신 형식을 확인하세요.\n입력이 조용해도 괜찮습니다.\n\n왼쪽 메뉴의 장치·환경 설정에서 입출력 장치를 직접 설정하세요. 시작·설정 안내에서 이어서 확인하세요.");break;
             case 2:text=mode+juce::String::fromUTF8("\n\n상단 청취 영역에서 스피커 또는 헤드폰을 고르세요. 장치는 장치·환경 설정에서, 선택한 출력의 좌우 채널과 스피커 / SUB / TR 역할은 재생 환경·출력 배정에서 설정하세요.\n\n헤드폰을 선택하면 스피커의 좌우 채널을 함께 쓸 수 있습니다. 켠 SUB / TR은 헤드폰 채널과 겹치면 안 됩니다.");break;
             case 3:text=juce::String::fromUTF8("렌더러에서 직접 재생, 가상 공간 재생, 헤드폰 가상 XTC, 실제 스피커 XTC 중 하나를 고르세요.\n\n원하는 공간은 함께 사용하므로 듣는 장치를 바꿀 때 새 프로젝트를 만들 필요가 없습니다. 선택한 방식에 응답 데이터가 필요할 때만 가져오거나 측정하세요. 실제 스피커 XTC에는 유효한 별도 설계가 필요합니다.\n\n요약에는 현재 적용된 경로와 아직 준비 중인 변경이 나뉘어 표시됩니다.");break;
             case 4:text=progress.path==0?juce::String::fromUTF8("헤드폰 보정을 확인하세요. 헤드폰을 쓰면서 SUB / TR도 사용한다면 룸 보정에서 해당 출력과 보정을 설정하세요.\n\n출력 구성에서 SUB / TR 사용 여부를 정하세요. 사용 여부와 보정은 스피커 설정과 별개입니다. 보정은 선택 사항입니다."):progress.path==1?juce::String::fromUTF8("AVR에서 이미 룸 보정, 크로스오버, 저음 관리를 하는지 확인하세요. 두 장치에서 함께 켜기 전에 AVR과 SPARC DSP가 각각 맡을 처리를 정하세요.\n\n앱에서는 AVR의 외부 설정을 확인할 수 없습니다. SPARC DSP의 룸 보정을 쓰거나 앱 보정을 사용하지 않아도 됩니다. 출력 구성에서 SUB / TR을 따로 확인하세요."):juce::String::fromUTF8("스피커 역할과 배치를 확인하고, 필요하면 측정하거나 데이터를 가져와 룸 보정을 적용하세요. 사용하는 크로스오버, SUB 통합과 TR 보정도 확인하세요.\n\nSUB / TR 사용 여부는 출력 구성에서, 음량은 상단 청취 영역에서 조절하세요. 보정은 선택 사항입니다.");break;
@@ -289,14 +306,14 @@ public:
         routeLabel.setBounds(layout.routeLabel);path.setBounds(layout.path);body.setBounds(layout.purpose);hint.setBounds(layout.hint);
         if(current==0){start.setBounds(layout.first);open.setBounds(layout.second);}
         else{action.setBounds(layout.first);next.setBounds(layout.second);}
-        previous.setBounds(layout.previous);direct.setBounds(layout.direct);saveProject.setBounds(layout.save);
+        previous.setBounds(layout.previous);startupToggle.setBounds(layout.startupToggle);saveProject.setBounds(layout.save);
         detailsToggle.setBounds(layout.detailsToggle);optionalCorrection.setBounds(layout.correction);details.setBounds(layout.details);
         summary.setBounds(layout.summary);saved.setBounds(layout.saved);saved.setVisible(saved.getText().isNotEmpty());
     }
 private:
     struct ContentLayout
     {
-        juce::Rectangle<int> heading,routeLabel,path,purpose,hint,first,second,previous,direct,save,
+        juce::Rectangle<int> heading,routeLabel,path,purpose,hint,first,second,previous,startupToggle,save,
             detailsToggle,correction,details,summary,saved;
         std::array<juce::Rectangle<int>,3> phases;
         int height=0;
@@ -349,11 +366,7 @@ private:
             layout.second=navigationRow.removeFromRight(navWidth);
             if(current==5){y+=gap;layout.save=mainRow(44).removeFromLeft(std::min(mainWidth,200));}
         }
-        if(direct.isVisible())
-        {
-            y+=gap;
-            layout.direct=mainRow(44).removeFromLeft(std::min(mainWidth,212));
-        }
+        if(startupToggle.isVisible()){y+=gap;layout.startupToggle=mainRow(44).removeFromLeft(std::min(mainWidth,212));}
         if(saved.getText().isNotEmpty()){y+=8;layout.saved=mainRow(labelHeight(saved,mainWidth));}
         y+=16;auto explanation=mainRow(44);
         if(optionalCorrection.isVisible()){layout.correction=explanation.removeFromRight(150);explanation.removeFromRight(12);}
@@ -370,7 +383,7 @@ private:
     {
         // Polling can update button enablement without remeasuring stable copy.
         // Parent sizing is deferred and only requested when content height changes.
-        const auto key=juce::String(current)+"|"+juce::String((int)detailsExpanded)+"|"+heading.getText()+"|"+body.getText()+"|"+hint.getText()+"|"+summary.getText()+"|"+saved.getText()+(detailsExpanded?details.getText():juce::String{});
+        const auto key=juce::String(current)+"|"+juce::String((int)detailsExpanded)+juce::String((int)startupToggle.isVisible())+"|"+heading.getText()+"|"+body.getText()+"|"+hint.getText()+"|"+summary.getText()+"|"+saved.getText()+(detailsExpanded?details.getText():juce::String{});
         if(key==layoutKey)return;
         layoutKey=key;const int previousHeight=lastPreferredHeight;resized();
         if(lastPreferredHeight!=previousHeight){layoutDirty=true;if(!handlingUpdate)triggerAsyncUpdate();}
@@ -379,6 +392,20 @@ private:
     // user-driven continuation change; refreshing never rewrites old progress.
     static int phaseFor(int step) noexcept {return step<=2?0:step<=4?1:2;}
     static int phaseFirst(int phase) noexcept {return phase==0?0:phase==1?3:5;}
+    void goTo(int step)
+    {
+        if(step>current)visited.push_back(current);
+        else while(!visited.empty()&&visited.back()>=step)visited.pop_back();
+        current=step;progress.step=juce::jmax(progress.step,step);progress.current=step;
+    }
+    // Back to the page shown before. A resumed guide has no history and moves by one
+    // step; from the final check it skips the optional correction page.
+    int previousStep() const noexcept
+    {
+        if(current==4)return 3;
+        if(!visited.empty())return visited.back();
+        return current==5?3:juce::jmax(0,current-1);
+    }
     int nextUnready(const SetupSnapshot& value,int after) const
     {
         if(after<1&&(!value.deviceReady||!value.inputReady))return 1;
@@ -424,16 +451,18 @@ private:
     void timerCallback() override{if(isShowing())refresh();else stopTimer();}
     void queueSave(){dirty=true;triggerAsyncUpdate();}
     void handleAsyncUpdate() override{const juce::ScopedValueSetter<bool> guard(handlingUpdate,true);const bool activate=activationPending;activationPending=false;if(isShowing()||activate)refresh();writeProgress();if(layoutDirty){layoutDirty=false;if(onPreferredSizeChanged)onPreferredSizeChanged();}}
+    bool storeProgress() const
+    {return file.getParentDirectory().createDirectory().wasOk()&&file.replaceWithText(juce::JSON::toString(progress.serialise()));}
     void writeProgress()
     {
         if(!dirty)return;
-        const bool ok=file.getParentDirectory().createDirectory().wasOk()&&file.replaceWithText(juce::JSON::toString(progress.serialise()));
+        const bool ok=storeProgress();
         dirty=!ok;saved.setText(ok?juce::String::fromUTF8("안내 진행 상황을 저장했습니다. 오디오 설정은 프로젝트에서 저장하세요."):juce::String::fromUTF8("안내 진행 상황을 저장하지 못했습니다. 프로젝트와 오디오 설정은 바뀌지 않았습니다."),juce::dontSendNotification);
         updateContentLayout();
     }
-    juce::File file;SetupProgress progress;SetupSnapshot snapshot;bool offer=false,dirty=false,editorReturn=false,detailsExpanded=false,layoutDirty=false;int current=0;
+    juce::File file;SetupProgress progress;SetupSnapshot snapshot;bool offer=false,dirty=false,editorReturn=false,detailsExpanded=false,layoutDirty=false;int current=0;std::vector<int> visited;
     std::function<void()> onPreferredSizeChanged;juce::String layoutKey;int lastPreferredHeight=0;bool handlingUpdate=false,activationPending=false;
     juce::Label heading,hint,saved,routeLabel;juce::TextEditor summary,body,details;juce::ComboBox path;
-    std::array<juce::TextButton,3> steps;juce::TextButton start,open,direct,action,previous,next,saveProject,detailsToggle,optionalCorrection;
+    std::array<juce::TextButton,3> steps;juce::TextButton start,open,startupToggle,action,previous,next,saveProject,detailsToggle,optionalCorrection;
 };
 }

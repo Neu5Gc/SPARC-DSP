@@ -1,6 +1,8 @@
 #include "SceneRuntime.h"
 #include "../VirtualAvr/RoomCoordinates.h"
 #include "../VirtualAvr/ObjectScene.h"
+#include <algorithm>
+#include <string>
 
 namespace xtc::spatial
 {
@@ -18,7 +20,7 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
     const std::vector<MimoConvolver::Path>& paths,juce::String& error,avr::DolbyRenderTarget target,
     std::shared_ptr<const TrackedBrirFieldDesign> field,std::array<int,2> ears,bool onlyPcm,bool onlyStereo,
     std::shared_ptr<const TrackedStereoXtcDesign> stereo,std::shared_ptr<const xtc::MonoCorrectionProfile> monoProfile,
-    std::shared_ptr<const MeasuredYawDesign> measured)
+    std::shared_ptr<const MeasuredYawDesign> measured,std::span<const OutputChannelConfig> physicalBindings)
 {
     SceneSettings settings;settings.sources=sources;
     if(!validateScene(settings,inputs,error)||(!onlyStereo&&sources.empty())||block<1||block>8192||outputs<1||outputs>32)return false;
@@ -51,6 +53,35 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
         else {directionalIndices[directional.channels.size()]=i;directional.channels.push_back(basis.channels[(size_t)i]);}
     for(const auto& source:sources)if(source.directPort>=(int)basis.channels.size()){error="Direct BED port exceeds prepared geometry.";return false;}
     if(!panner.prepare(directional,error))return false;
+    // Physical basis IDs identify endpoints, including on archive replay. BED and
+    // trim metadata instead address the speaker roles in directional port order.
+    std::array<std::string,maximumVirtualChannels> roles;
+    if(!physicalBindings.empty())
+    {
+        int port=0;
+        for(const auto& o:physicalBindings)
+        {
+            if(o.role!=OutputRole::speaker||(!o.endpoint.positioned&&o.speakerPosition.isEmpty()))continue;
+            if(port>=panner.size()){error=juce::String::fromUTF8("스피커 배치를 확인하고 다시 적용하세요.");return false;}
+            roles[(size_t)directionalIndices[(size_t)port++]]=o.speakerPosition.toStdString();
+        }
+    }
+    else if(basis.id=="physical-directions")
+    {
+        // Standalone direct renders may only have the authored BED bindings.
+        for(const auto& source:sources)if(source.kind==SceneSourceKind::bed&&source.directPort>=0)
+            roles[(size_t)source.directPort]=source.id.toStdString();
+    }
+    else for(size_t i=0;i<basis.channels.size();++i)if(!basis.channels[i].isLfe)roles[i]=basis.channels[i].id;
+    const auto catalogue=channelCatalogue();
+    for(size_t i=0;i<basis.channels.size();++i)
+        if(findChannel(catalogue,roles[i])>=0&&std::find(roles.begin(),roles.begin()+i,roles[i])!=roles.begin()+i)
+        {error=juce::String::fromUTF8("같은 스피커 역할이 여러 출력에 지정됐습니다. 출력 배정에서 하나만 선택하세요.");return false;}
+    const auto bedPort=[&](const std::string& id)
+    {
+        const auto it=std::find(roles.begin(),roles.end(),id);
+        return it==roles.end()?-1:(int)(it-roles.begin());
+    };
     std::unique_ptr<MeasuredYawRenderer> nextMeasured;
     if(measured)
     {
@@ -90,7 +121,7 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
     directBedMask=0;
     for(size_t i=0;i<canonical.size();++i){auto source=canonical[i];
         if(source.kind==SceneSourceKind::lfe){if(lfe>=0)directBedMask|=avr::bedSpeakerBits[i];}
-        if(source.kind==SceneSourceKind::bed){const int port=findChannel(basis,source.id.toStdString());if(port>=0){source.directPort=port;directBedMask|=avr::bedSpeakerBits[i];}
+        if(source.kind==SceneSourceKind::bed){const int port=bedPort(source.id.toStdString());if(port>=0){source.directPort=port;directBedMask|=avr::bedSpeakerBits[i];}
             else if(onlyPcm||onlyStereo){pcmGains[i]={};continue;}}
         pcmGains[i]=gainsFor(source);}
     // Select by channel inventory, never the label or output buffer count.
@@ -99,24 +130,21 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
     for(const auto kind:{LayoutKind::stereo,LayoutKind::surround51,LayoutKind::surround71,
                         LayoutKind::atmos512,LayoutKind::atmos712,LayoutKind::atmos514,LayoutKind::atmos714}){
         const auto trimBasis=makeLayout(kind);bool same=true;unsigned directions=0;
-        for(const auto& channel:basis.channels)if(!channel.isLfe){++directions;
-            const auto found=std::find_if(trimBasis.channels.begin(),trimBasis.channels.end(),[&](const auto& wanted){return !wanted.isLfe&&wanted.id==channel.id;});
-            if(found==trimBasis.channels.end())same=false;
+        for(const auto& channel:trimBasis.channels)if(!channel.isLfe){++directions;
+            if(bedPort(channel.id)<0)same=false;
         }
-        const auto expected=unsigned(std::count_if(trimBasis.channels.begin(),trimBasis.channels.end(),[](const auto& channel){return !channel.isLfe;}));
-        if(!same||directions!=expected)continue;
+        if(!same||directions!=(unsigned)panner.size())continue;
         const bool five=kind==LayoutKind::surround51||kind==LayoutKind::atmos512||kind==LayoutKind::atmos514;
         const bool isStereo=kind==LayoutKind::stereo;
         const int top=kind==LayoutKind::atmos512||kind==LayoutKind::atmos712?2:kind==LayoutKind::atmos514||kind==LayoutKind::atmos714?4:0;
         trimLayout={isStereo?0:five?2:4,top,isStereo};break;
     }
     speakerTrim.prepare(trimLayout);
-    const auto catalogue=channelCatalogue();
     for(unsigned c=0;c<avr::matStaticChannels;++c){
         const auto id=avr::matStaticIds[c];const auto& direction=catalogue.channels[(size_t)findChannel(catalogue,id)];
         SceneSource source;source.kind=c==0?SceneSourceKind::lfe:SceneSourceKind::bed;
         source.pose={direction.azimuthDegrees,direction.elevationDegrees,1};
-        if(c)source.directPort=findChannel(basis,id);
+        if(c)source.directPort=bedPort(id);
         matStaticGains[c]=gainsFor(source);
     }
     metadataTarget=target;pcmOnly=onlyPcm;stereoOnly=onlyStereo;basisBuffer.setSize(basisCount,block);reset();error.clear();return true;

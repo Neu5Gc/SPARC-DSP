@@ -11,6 +11,32 @@
 
 namespace xtc::spatial
 {
+juce::String matrixFirFileError(const juce::AudioFormatReader* reader,int channel)
+{
+    if(!reader)return juce::String::fromUTF8("FIR 파일을 읽을 수 없습니다. 파일 위치와 형식을 확인하세요.");
+    if(reader->sampleRate!=48000.0)return juce::String::fromUTF8("FIR 파일의 샘플레이트가 다릅니다. 48 kHz 파일을 선택하세요.");
+    if(reader->lengthInSamples<1)return juce::String::fromUTF8("FIR 파일이 비어 있습니다. 다른 파일을 선택하세요.");
+    if(reader->lengthInSamples>MimoConvolver::maxTapsPerPath)
+        return juce::String::fromUTF8("FIR이 너무 깁니다. ")+juce::String(MimoConvolver::maxTapsPerPath)
+            +juce::String::fromUTF8("샘플 이하인 파일을 선택하세요.");
+    if(reader->numChannels<1||reader->numChannels>64)return juce::String::fromUTF8("FIR은 1~64채널 파일을 선택하세요.");
+    if(channel<0||channel>=(int)reader->numChannels)
+        return juce::String::fromUTF8("선택한 채널이 없습니다. 파일의 1~")+juce::String((int)reader->numChannels)
+            +juce::String::fromUTF8("번 채널 중에서 선택하세요.");
+    return {};
+}
+
+juce::String matrixFirStageError(const std::string& reason)
+{
+    if(reason.find("buffer budget")!=std::string::npos)
+        return juce::String::fromUTF8("FIR 처리 메모리 한도(")
+            +juce::String((int)(PreparedBusStage::maxStageBufferBytes/(1024u*1024u)))
+            +juce::String::fromUTF8(" MiB)를 초과했습니다. 필터 길이나 연결 수를 줄이세요.");
+    if(reason.find("could not allocate")!=std::string::npos)
+        return juce::String::fromUTF8("FIR 처리 메모리가 부족합니다. 필터 길이나 연결 수를 줄이세요.");
+    return juce::String(reason);
+}
+
 namespace
 {
 constexpr std::size_t maximumImportedTapBytes = 64u * 1024u * 1024u;
@@ -73,24 +99,19 @@ bool decodeRoutes (const std::vector<SpatialOutputRoute>& routes, int outputCoun
         const juce::File file (route.impulseFile);
         if (! file.hasFileExtension ("wav"))
         {
-            error = "Output matrix FIR must be a WAV file: " + route.impulseFile;
+            error = juce::String::fromUTF8("출력 FIR은 WAV 파일을 선택하세요.\n") + route.impulseFile;
             return false;
         }
         std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-        if (! reader || reader->sampleRate != 48000.0
-            || reader->lengthInSamples < 1
-            || reader->lengthInSamples > MimoConvolver::maxTapsPerPath
-            || reader->numChannels < 1 || reader->numChannels > 64
-            || route.impulseChannel >= (int) reader->numChannels)
+        if (const auto why=matrixFirFileError(reader.get(),route.impulseChannel);why.isNotEmpty())
         {
-            error = "Output matrix FIR needs a 48 kHz WAV, 1-131072 taps and a valid file channel: "
-                  + route.impulseFile;
+            error = why+"\n"+route.impulseFile;
             return false;
         }
         const auto bytes = (std::size_t) reader->lengthInSamples * sizeof (float);
         if (bytes > maximumImportedTapBytes - importedBytes)
         {
-            error = "Output matrix FIR coefficient memory exceeds 64 MiB.";
+            error = juce::String::fromUTF8("출력 FIR 계수 메모리 한도(64 MiB)를 초과했습니다. 필터 길이나 연결 수를 줄이세요.");
             return false;
         }
         importedBytes += bytes;
@@ -106,7 +127,7 @@ bool decodeRoutes (const std::vector<SpatialOutputRoute>& routes, int outputCoun
             const int count = std::min (4096, (int) path.taps.size() - offset);
             if (! reader->read (chunk.getArrayOfWritePointers(), chunk.getNumChannels(), offset, count))
             {
-                error = "Could not decode output matrix FIR: " + route.impulseFile;
+                error = juce::String::fromUTF8("출력 FIR을 읽지 못했습니다. WAV 파일을 확인하세요.\n") + route.impulseFile;
                 return false;
             }
             const auto* selected = chunk.getReadPointer (route.impulseChannel);
@@ -249,7 +270,7 @@ bool PreparedOutputMatrices::prepare (const SpatialConfiguration& configuration,
         }
         if (!candidate->composed && ! candidate->c.prepare (std::move (c), maximumBlockSize, nullptr, stageError))
         {
-            error = "BUS1 to BUS2: " + juce::String (stageError);
+            error = juce::String::fromUTF8("BUS1 → BUS2\n") + matrixFirStageError(stageError);
             return false;
         }
         if (cancelled && cancelled())
@@ -259,7 +280,7 @@ bool PreparedOutputMatrices::prepare (const SpatialConfiguration& configuration,
         }
         if (! candidate->d.prepare (std::move (d), maximumBlockSize, nullptr, stageError))
         {
-            error = "BUS2 to Hardware: " + juce::String (stageError);
+            error = juce::String::fromUTF8("하드웨어 출력\n") + matrixFirStageError(stageError);
             return false;
         }
         if (cancelled && cancelled())
@@ -293,7 +314,7 @@ bool PreparedOutputMatrices::prepare (const SpatialConfiguration& configuration,
     }
     catch (const std::bad_alloc&)
     {
-        error = "Could not allocate prepared output matrix buffers.";
+        error = juce::String::fromUTF8("출력 FIR 메모리가 부족합니다. 필터 길이나 연결 수를 줄이세요.");
         return false;
     }
 }

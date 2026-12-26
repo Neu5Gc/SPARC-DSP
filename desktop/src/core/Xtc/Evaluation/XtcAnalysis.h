@@ -75,6 +75,7 @@ struct AnalysisResult
 class XtcAnalysis
 {
 public:
+    static void shareResponseRange (AnalysisPlotData& original, AnalysisPlotData& estimate);
     static AnalysisResult analyse (const BrirData&,
                                    const adaptive::Design&,
                                    const DesignedFilterSet* staticFiltersOverride,

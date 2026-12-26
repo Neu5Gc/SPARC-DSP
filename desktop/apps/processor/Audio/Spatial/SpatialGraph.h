@@ -13,6 +13,9 @@
 
 namespace xtc::spatial
 {
+// Resolve again from the same role bindings on archive replay.
+std::array<int,2> sceneEarOutputs(const SpatialConfiguration&,const std::vector<OutputChannelConfig>&);
+
 // Worker-only, routing-independent source admission. Uses the same selected
 // effective originals and source edits as playback, without composing the matrix or
 // preparing devices, plugins, room synthesis or output stages.
@@ -64,7 +67,9 @@ struct SpatialGraphDesign
     int appliedBrirTrimSamples=0,appliedTargetTrimSamples=0;
     std::array<int,2> virtualXtcTrim{}; // Worker-only cross-pose compatibility.
     int suggestedBrirTrimSamples=0,suggestedTargetTrimSamples=0;
-    int targetReferenceSamples=0,roomReferenceSamples=0;
+    // The Scene copies this target independently of its optional source cache and room bank.
+    struct TargetReference { int processing=0,brirLead=0; } targetReferenceSamples;
+    int roomReferenceSamples=0;
     bool hasGainEstimate=false;
     double recommendedGainDb=0.0,appliedGainDb=0.0;
     double estimatedPeakGainDb=0.0; // Sampled response before applied gain; separate from loudness.
@@ -133,7 +138,10 @@ public:
     void setUpmixBypassed(bool bypassed) noexcept {upmixBypassRequested.store(bypassed);}
     int capacity() const noexcept {return blockCapacity;}
     int warmupSamples() const noexcept {return warmup;}
-    int latencySamples() const noexcept {return latency;}
+    int displayedLatencySamples() const noexcept {return latency+description.targetReferenceSamples.brirLead;}
+    // The legacy speaker route also uses this getter to gate auxiliary playback.
+    int latencySamples() const noexcept
+    {return !description.sceneGraph&&rendererUsesXtc(description.configuration)?latency:displayedLatencySamples();}
     const std::array<int,2>& earOutputIndices() const noexcept {return earOutputs;}
     const std::array<SpatialStageDiagnostics,4>& stageDiagnostics() const noexcept {return stages;}
     int upmixLatencySamples() const noexcept {return inputBus.isPrepared()?inputBus.latencySamples():upmix.latencySamples()+(plugin?plugin->latencySamples():0);}

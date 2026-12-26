@@ -10,7 +10,25 @@ inline bool validTag (const juce::String& tag)
         && tag.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
 }
 
-inline juce::var selectRelease (const juce::var& releases, const juce::String& installed)
+enum class Platform { windows, macos };
+constexpr Platform thisPlatform() noexcept
+{
+   #if JUCE_MAC
+    return Platform::macos;
+   #else
+    return Platform::windows;
+   #endif
+}
+
+inline bool isDownloadFor (Platform platform, const juce::String& name)
+{
+    if (platform == Platform::macos) return name == "SPARC-DSP-macOS-arm64.zip";
+    return name == "SPARC-DSP-Windows-x64.zip" || name == "SPARC-DSP-Setup-x64.exe"
+        || name == "SPARC-DSP-Setup-x64-AVR-Test.exe";
+}
+
+inline juce::var selectRelease (const juce::var& releases, const juce::String& installed,
+                                Platform platform = thisPlatform())
 {
     juce::var result (new juce::DynamicObject());
     auto* info = result.getDynamicObject();
@@ -31,16 +49,20 @@ inline juce::var selectRelease (const juce::var& releases, const juce::String& i
         if (!assets || stamp <= newest) continue;
         for (const auto& asset : *assets)
         {
-            const auto name = asset["name"].toString();
-            if (name != "SPARC-DSP-Windows-x64.zip" && name != "SPARC-DSP-Setup-x64.exe"
-                && name != "SPARC-DSP-Setup-x64-AVR-Test.exe") continue;
+            if (! isDownloadFor (platform, asset["name"].toString())) continue;
             latest = tag;
             newest = stamp;
             preview = (bool) item["prerelease"];
             break;
         }
     }
-    if (latest.isEmpty()) return result;
+    if (latest.isEmpty())
+    {
+        info->setProperty ("status", juce::String::fromUTF8 (platform == Platform::macos
+            ? "최근 출시에 Mac용 파일이 없습니다. 출시 페이지에서 새 소식을 확인하세요."
+            : "최근 출시에 Windows용 파일이 없습니다. 출시 페이지에서 새 소식을 확인하세요."));
+        return result;
+    }
     auto text = juce::String::fromUTF8 (preview ? "사전 출시 " : "정식 출시 ") + latest;
     if (current > 0)
         text += juce::String::fromUTF8 (newest > current ? " · 업데이트 가능" : " · 새 버전 없음");
@@ -51,14 +73,23 @@ inline juce::var selectRelease (const juce::var& releases, const juce::String& i
     return result;
 }
 
+// The packager stores the tag beside the Windows program and in the resources of
+// the Mac app, where the signature covers it.
+inline juce::File tagFileFor (const juce::File& executable, const juce::File& application)
+{
+    const auto resources = application.getChildFile ("Contents").getChildFile ("Resources");
+    return resources.isDirectory() ? resources.getChildFile ("RELEASE-TAG.txt")
+                                   : executable.getSiblingFile ("RELEASE-TAG.txt");
+}
+
 // Read release metadata only. Never launch a remote asset, trust a returned
 // download URL, or replace the currently running audio application.
 inline juce::var query()
 {
     try
     {
-        const auto tagFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-                                 .getSiblingFile ("RELEASE-TAG.txt");
+        const auto tagFile = tagFileFor (juce::File::getSpecialLocation (juce::File::currentExecutableFile),
+                                         juce::File::getSpecialLocation (juce::File::currentApplicationFile));
         const auto tag = tagFile.getSize() <= 128 ? tagFile.loadFileAsString().trim() : juce::String{};
         const juce::URL url ("https://api.github.com/repos/Neu5Gc/SPARC-DSP/releases?per_page=20");
         int status = 0;

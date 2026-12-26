@@ -12,7 +12,8 @@ struct BrirVoicingSettings {
 struct BrirVoicingInput {
     std::string id;
     std::array<std::vector<float>,2> ears;
-    std::array<double,2> directSamples{}; // Already aligned, absolute sample positions at 48 kHz.
+    // Already aligned, absolute sample positions at 48 kHz. At least 32 samples of lead are required.
+    std::array<double,2> directSamples{};
     bool excluded=false;
 };
 struct BrirVoicingQa {

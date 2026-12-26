@@ -98,11 +98,11 @@ bool moveExistingToBackup (const juce::File& target,
         return true;
     if (! target.moveFileTo (backup))
     {
-        error = "Could not preserve the existing export file: " + target.getFullPathName();
+        error = juce::String::fromUTF8 ("기존 파일을 백업하지 못했습니다: ") + target.getFullPathName();
         if (! target.existsAsFile() && backup.existsAsFile())
         {
             if (! backup.moveFileTo (target))
-                error += ". The original remains at recovery path: " + backup.getFullPathName();
+                error += juce::String::fromUTF8 (". 원본이 남아 있는 위치: ") + backup.getFullPathName();
         }
         return false;
     }
@@ -116,7 +116,7 @@ bool restoreBackup (const juce::File& backup,
 {
     if (target.exists() && (! target.existsAsFile() || ! target.deleteFile()))
     {
-        recoveryError = "Could not remove the partially published file: " + target.getFullPathName();
+        recoveryError = juce::String::fromUTF8 ("저장하다 만 파일을 지우지 못했습니다: ") + target.getFullPathName();
         return false;
     }
 
@@ -124,7 +124,7 @@ bool restoreBackup (const juce::File& backup,
     {
         if (! backup.existsAsFile() || ! backup.moveFileTo (target) || ! target.existsAsFile())
         {
-            recoveryError = "Could not restore the previous export. Recovery copy: " + backup.getFullPathName();
+            recoveryError = juce::String::fromUTF8 ("이전 파일을 되돌리지 못했습니다. 백업 위치: ") + backup.getFullPathName();
             return false;
         }
     }
@@ -141,7 +141,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
     const auto selected = results.selectedPathsInExportOrder();
     if (selected.empty())
     {
-        error = "No measurement paths are selected for export.";
+        error = juce::String::fromUTF8 ("내보낼 응답을 선택하세요.");
         return false;
     }
 
@@ -152,18 +152,18 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
         if (! std::isfinite (path.sampleRate) || path.sampleRate <= 0.0
             || std::abs (path.sampleRate - sampleRate) > 0.5)
         {
-            error = "Selected measurement paths must have one valid sample rate.";
+            error = juce::String::fromUTF8 ("선택한 응답의 샘플레이트가 서로 다르거나 올바르지 않습니다.");
             return false;
         }
         if (path.impulseSamples.empty() || path.stableLabel.isEmpty())
         {
-            error = "Selected measurement paths must contain an impulse and stable label.";
+            error = juce::String::fromUTF8 ("선택한 응답 중에 임펄스가 없는 것이 있습니다.");
             return false;
         }
         for (const auto sample : path.impulseSamples)
             if (! std::isfinite (sample))
             {
-                error = "Selected measurement paths contain non-finite impulse samples.";
+                error = juce::String::fromUTF8 ("선택한 응답에 잘못된 샘플 값이 있습니다. 다시 측정하세요.");
                 return false;
             }
         sampleCount = std::max (sampleCount, (int) path.impulseSamples.size());
@@ -173,7 +173,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
     if (roundedSampleRate <= 0 || (double) roundedSampleRate != sampleRate
         || (std::uint64_t) roundedSampleRate > std::numeric_limits<std::uint32_t>::max())
     {
-        error = "Selected measurement paths must have an integer WAV sample rate.";
+        error = juce::String::fromUTF8 ("선택한 응답의 샘플레이트를 WAV로 저장할 수 없습니다.");
         return false;
     }
 
@@ -182,7 +182,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
         wavTarget = wavTarget.withFileExtension (".wav");
     if (! wavTarget.getParentDirectory().exists() && ! wavTarget.getParentDirectory().createDirectory())
     {
-        error = "Could not create the measurement export directory.";
+        error = juce::String::fromUTF8 ("저장할 폴더를 만들 수 없습니다. 다른 위치에 저장하세요.");
         return false;
     }
 
@@ -190,7 +190,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
     if ((wavTarget.exists() && ! wavTarget.existsAsFile())
         || (sidecarTarget.exists() && ! sidecarTarget.existsAsFile()))
     {
-        error = "The measurement export target conflicts with an existing directory.";
+        error = juce::String::fromUTF8 ("같은 이름의 폴더가 있습니다. 다른 이름으로 저장하세요.");
         return false;
     }
     const auto temporaryWav = uniqueSibling (wavTarget, ".tmp");
@@ -201,20 +201,20 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
     const auto dataBytes = (std::uint64_t) sampleCount * bytesPerFrame;
     if (dataBytes > std::numeric_limits<std::uint32_t>::max() - 36u)
     {
-        error = "Measurement-set WAV is too large for standard WAV.";
+        error = juce::String::fromUTF8 ("선택한 응답이 WAV 한 개에 담기에 너무 큽니다. 나누어 저장하세요.");
         return false;
     }
     const auto byteRate = (std::uint64_t) roundedSampleRate * bytesPerFrame;
     if (bytesPerFrame > std::numeric_limits<std::uint16_t>::max()
         || byteRate > std::numeric_limits<std::uint32_t>::max())
     {
-        error = "Measurement-set WAV channel layout is too large.";
+        error = juce::String::fromUTF8 ("선택한 응답이 WAV 한 개에 담기에 너무 많습니다. 나누어 저장하세요.");
         return false;
     }
     auto stream = temporaryWav.createOutputStream();
     if (stream == nullptr)
     {
-        error = "Could not create temporary measurement-set WAV.";
+        error = juce::String::fromUTF8 ("파일을 만들 수 없습니다. 저장 위치의 쓰기 권한을 확인하세요.");
         return false;
     }
     auto writeSucceeded = stream->write ("RIFF", 4);
@@ -246,7 +246,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
         || temporaryWav.getSize() != expectedWavBytes)
     {
         temporaryWav.deleteFile();
-        error = "Could not write temporary measurement-set WAV.";
+        error = juce::String::fromUTF8 ("WAV를 쓰지 못했습니다. 디스크의 남은 공간을 확인하세요.");
         return false;
     }
 
@@ -287,6 +287,11 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
             channel->setProperty ("responseCalibrationIdentity", path.responseCalibrationIdentity);
         if (path.validatedDirectPeakSample >= 0)
             channel->setProperty ("validatedDirectPeakSample", path.validatedDirectPeakSample);
+        if (path.sweepRangeHz)
+        {
+            channel->setProperty ("sweepStartHz", (*path.sweepRangeHz)[0]);
+            channel->setProperty ("sweepEndHz", (*path.sweepRangeHz)[1]);
+        }
         const auto& timing = path.acousticTiming;
         if (timing.status != AcousticTimingStatus::legacyUnknown)
         {
@@ -326,10 +331,10 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
             auto irStart = ImpulseIrStartEstimate {};
             if (path.impulseWindow.referenceMode == ImpulseReferenceMode::irStart)
                 irStart = findRewStyleIrStart (
-                    path.impulseSamples, path.validatedDirectPeakSample);
+                    path.impulseSamples, path.validatedDirectPeakSample, path.sampleRate);
             auto resolvedSettings = path.impulseWindow;
             resolvedSettings.referenceSample = resolveImpulseWindowReference (
-                resolvedSettings, irStart.sample, path.validatedDirectPeakSample);
+                resolvedSettings, irStart.reliable ? irStart.sample : -1, path.validatedDirectPeakSample);
             const auto resolvedWindow = buildImpulseWindow (
                 (int) path.impulseSamples.size(), path.sampleRate, resolvedSettings);
             if (resolvedWindow.isEnabled())
@@ -357,7 +362,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
     if (! temporaryJson.replaceWithText (juce::JSON::toString (juce::var (root.release()), true)))
     {
         temporaryWav.deleteFile();
-        error = "Could not write temporary measurement-set JSON sidecar.";
+        error = juce::String::fromUTF8 ("JSON을 쓰지 못했습니다. 디스크의 남은 공간을 확인하세요.");
         return false;
     }
 
@@ -383,7 +388,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
         else
         {
             error = backupError + ". " + recoveryError
-                  + ". Temporary files retained at: " + temporaryWav.getFullPathName()
+                  + juce::String::fromUTF8 (". 임시 파일 위치: ") + temporaryWav.getFullPathName()
                   + " and " + temporaryJson.getFullPathName();
         }
         return false;
@@ -397,7 +402,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
         juce::String jsonRecoveryError;
         const auto wavRestored = restoreBackup (wavBackup, wavTarget, hadWav, wavRecoveryError);
         const auto jsonRestored = restoreBackup (jsonBackup, sidecarTarget, hadJson, jsonRecoveryError);
-        error = "Could not publish the measurement WAV and JSON as one matching export pair.";
+        error = juce::String::fromUTF8 ("WAV와 JSON을 함께 저장하지 못했습니다.");
         if (wavRestored && jsonRestored)
         {
             temporaryWav.deleteFile();
@@ -409,7 +414,7 @@ bool MeasurementSetExporter::exportSelected (const MeasurementResultSet& results
                 error += " " + wavRecoveryError;
             if (jsonRecoveryError.isNotEmpty())
                 error += " " + jsonRecoveryError;
-            error += " Recovery files were retained instead of being deleted.";
+            error += juce::String::fromUTF8 (" 백업 파일은 지우지 않았습니다.");
         }
         return false;
     }

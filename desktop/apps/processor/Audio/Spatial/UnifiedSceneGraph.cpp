@@ -3,12 +3,14 @@
 #include "PreparedBrirSourceCache.h"
 #include "Spatialization/ResponseDefaults.h"
 #include "Spatialization/DirectionalField.h"
+#include "Spatialization/HeadTurnPlayback.h"
 #include "Spatialization/SpatialSharedHrtf.h"
 #include "Spatialization/SpatialOutputRouting.h"
 #include "Spatialization/SpatialPreparationAnalysis.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
 #include "Xtc/Design/FilterDesignTypes.h"
 #include <juce_cryptography/juce_cryptography.h>
+#include <cmath>
 #include <map>
 
 namespace xtc::spatial
@@ -53,7 +55,7 @@ std::vector<float> cascadeImpulse(double frequency,bool highpass)
     const auto q=highpass?juce::dsp::IIR::Coefficients<double>::makeHighPass(48000,frequency,1/std::sqrt(2.))
                          :juce::dsp::IIR::Coefficients<double>::makeLowPass(48000,frequency,1/std::sqrt(2.));
     const auto* a=q->getRawCoefficients();std::array<std::array<double,2>,2> state{};
-    std::vector<float> result((size_t)std::clamp((int)std::ceil(240000/frequency),64,48000));
+    std::vector<float> result((size_t)lfeCascadeSamples(frequency));
     for(size_t n=0;n<result.size();++n)
     {
         double x=n==0?1:0;
@@ -72,6 +74,26 @@ SpeakerDirection outputDirection(const OutputChannelConfig& o,int index)
     return d;
 }
 Paths stereoIdentity(){return {{0,0,{1}},{1,1,{1}}};}
+}
+std::array<int,2> sceneEarOutputs(const SpatialConfiguration& c,const std::vector<OutputChannelConfig>& outputs)
+{
+    std::array<int,2> phones{-1,-1},fronts{-1,-1};
+    for(int i=0;i<(int)outputs.size();++i)
+    {
+        const auto& o=outputs[(size_t)i];
+        if(o.role==OutputRole::headphone)
+        {
+            if(o.speakerPosition=="HPL"&&phones[0]<0)phones[0]=i;
+            if(o.speakerPosition=="HPR"&&phones[1]<0)phones[1]=i;
+        }
+        if(o.role==OutputRole::speaker)
+        {
+            if(o.speakerPosition=="FL")fronts[0]=i;
+            if(o.speakerPosition=="FR")fronts[1]=i;
+        }
+    }
+    if(c.destination==RenderDestination::headphones&&(c.spatialBypassed||(phones[0]>=0&&phones[1]>=0)))return phones;
+    return fronts;
 }
 SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,const RoutingState& routing,
     const std::function<bool()>& cancel,std::shared_ptr<const RmsFirBank> physicalXtc,std::shared_ptr<const PreparedBrirSourceCache> sourceCache)
@@ -223,6 +245,7 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             {const int in=findChannel(result.sceneBasis,h.direction.id.toStdString());if(in>=0&&!result.sceneBasis.channels[(size_t)in].isLfe)for(int ear=0;ear<2;++ear)decode.push_back({in,ear,h.ears[(size_t)ear]});}
             auto field=prepareDirectionalField(result.sceneBasis,c.field,cancel);if(!field)throw std::runtime_error(field.error.toStdString());
             for(int part=0;part<3;++part)parts[(size_t)part]=compose(field.components[(size_t)part],decode,cancel);
+            result.referenceDelaySamples=(int)std::lround(hrtfs.commonHeadCentreSample);
             result.report="Built-in SOFA HRTF; fully parametric directional field.\n"+field.report;
         }
         else
@@ -339,6 +362,13 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             auto bank=designSpatialBasis(audition,routing,cancel,false,false,std::move(sourceCache));
             if(!bank)throw std::runtime_error(bank.error.toStdString());
             result.virtualXtcTrim={bank.appliedBrirTrimSamples,bank.appliedTargetTrimSamples};
+            if(plainStereo)
+            {
+                result.appliedBrirTrimSamples=bank.appliedBrirTrimSamples;
+                result.appliedTargetTrimSamples=bank.appliedTargetTrimSamples;
+                result.suggestedBrirTrimSamples=bank.suggestedBrirTrimSamples;
+                result.suggestedTargetTrimSamples=bank.suggestedTargetTrimSamples;
+            }
             if(!result.preparedSource)result.preparedSource=bank.preparedSource;
             result.monoProfile=bank.monoProfile;
             result.monoParentW4=std::move(bank.monoParentW4);
@@ -405,9 +435,8 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         std::array<int,2> pair{-1,-1};
         if(ears)
         {
-            if(c.destination==RenderDestination::headphones&&!phoneLeft.empty()&&!phoneRight.empty()){pair={phoneLeft[0],phoneRight[0]};}
-            else for(int out:speakers){const auto& id=routing.outputChannels[(size_t)out].speakerPosition;if(id=="FL")pair[0]=out;if(id=="FR")pair[1]=out;}
-            if(pair[0]<0||pair[1]<0)throw std::runtime_error("Assign HPL/HPR for headphones or an FL/FR pair for a stereo speaker target.");
+            pair=sceneEarOutputs(c,routing.outputChannels);
+            if(pair[0]<0||pair[1]<0)throw std::runtime_error("출력 배정에서 헤드폰은 왼쪽·오른쪽, 스테레오 스피커는 FL·FR을 배정하세요.");
         }
         if(result.trackedField||result.trackedStereo)result.trackedEars=pair;
         std::vector<int> bass=subs;
@@ -420,7 +449,7 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         Paths xtc=stereoIdentity();
         if(rendererUsesXtc(c))
         {
-            if(!physicalXtc)throw std::runtime_error("Prepare a physical Stereo XTC filter before applying this renderer option.");
+            if(!physicalXtc)throw std::runtime_error("스피커 XTC 필터가 없습니다. XTC 페이지에서 XTC 생성을 누르세요.");
             xtc.clear();
             const std::array<FilterPath,4> order{FilterPath::speakerLeftFromLeft,FilterPath::speakerLeftFromRight,FilterPath::speakerRightFromLeft,FilterPath::speakerRightFromRight};
             juce::MemoryOutputStream hash;
@@ -538,6 +567,6 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         if(!validateMonoGraphAdmission(result,error))throw std::runtime_error(error.toStdString());
         check();return result;
     }
-    catch(const std::exception& e){result.error=e.what();result.decoderReferenceFingerprint.clear();return result;}
+    catch(const std::exception& e){result.error=juce::String::fromUTF8(e.what());result.decoderReferenceFingerprint.clear();return result;}
 }
 }

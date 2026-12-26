@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "BinauralBrirPreparation.h"
-#include "../../../../src/core/Measurements/BinauralLowBandMimo.h"
+#include <utility>
 
 namespace xtc::spatial
 {
 BrirSourcePreparationResult prepareBinauralBrirs(BrirSourcePreparationResult source,
                                                 const std::function<bool()>& cancel)
 {
+    return prepareBinauralBrirs(std::move(source),cancel,nullptr);
+}
+
+BrirSourcePreparationResult prepareBinauralBrirs(BrirSourcePreparationResult source,
+                                                const std::function<bool()>& cancel,
+                                                BinauralPreparationStatus* status)
+{
+    using Outcome = acoustic::BinauralMimoOutcome;
+    if(status)*status={};
     auto fail=[](const juce::String& message)
     {
         BrirSourcePreparationResult failure;
@@ -47,7 +56,33 @@ BrirSourcePreparationResult prepareBinauralBrirs(BrirSourcePreparationResult sou
             return fail("Corrected BRIR exceeds playback support. Select a shorter measured prefix.");
         source.responses[indices[i]].ears=std::move(ears);
     }
-    source.report+=juce::String(result.report)+"\n";
+    if(status)
+    {
+        status->overall=result.outcome;
+        status->directions.assign(source.responses.size(),Outcome::excluded);
+        for(size_t i=0;i<indices.size();++i)status->directions[indices[i]]=result.fits[i].outcome;
+    }
+    juce::StringArray skipped;
+    for(size_t i=0;i<indices.size();++i)
+        if(result.fits[i].outcome==Outcome::nothingToFit)
+            skipped.add(source.responses[indices[i]].direction.id);
+    juce::String summary;
+    if(result.outcome==Outcome::nothingToFit)
+        summary=juce::String::fromUTF8("보정할 잔향이 없어 입력 응답을 유지했습니다. 더 긴 측정 응답을 선택하세요.");
+    else if(result.outcome==Outcome::lateEnergyFallback)
+        summary=juce::String::fromUTF8("보정 후 저역 잔향이 늘어 입력 응답을 유지했습니다. 측정 구간을 확인하세요.");
+    else if(result.outcome==Outcome::identity)
+        summary=juce::String::fromUTF8("저역 보정을 적용하지 않았습니다. 측정 응답을 확인하세요.");
+    else
+        summary=juce::String::fromUTF8("양귀 저역 MIMO 보정 완료 · 공간 구성에서 적용하세요.");
+    if(!skipped.isEmpty())
+        summary+=juce::String::fromUTF8(" · 보정할 잔향이 없는 방향 ") + skipped.joinIntoString(", ");
+    source.report+=juce::String(result.report)+"\n"+summary+"\n";
     return source;
+}
+
+juce::String binauralPreparationSummary(const BrirSourcePreparationResult& source)
+{
+    return source.report.trimEnd().fromLastOccurrenceOf("\n",false,false);
 }
 }

@@ -19,15 +19,6 @@ constexpr int topInset = 26;
 constexpr int bottomGutter = 30;
 constexpr int maximumCachedMagnitudeDisplayPoints = 4096;
 
-int impulseOriginSample (const MeasurementPlotSeries& source) noexcept
-{
-    // Hardware timing is measured between direct peaks. Keep BRIR's existing
-    // IR-start presentation, and never substitute an unvalidated peak.
-    return source.hardwareOutput ? source.directPeakSample.value_or (-1)
-                                 : source.rewStyleIrStartSample.value_or (-1);
-}
-
-
 std::vector<double> makeLinear125Ticks (double start, double end, double intervals = 6.0)
 {
     std::vector<double> result;
@@ -62,10 +53,10 @@ MeasurementResultPlotComponent::MeasurementResultPlotComponent()
     addChildComponent (smoothingSelector);
     smoothingSelector.setComponentID ("magnitudeDisplaySmoothing");
     int id = 1;
-    for (const auto* text : { "Off", "1/48 Oct", "1/24 Oct", "1/12 Oct", "1/6 Oct", "1/3 Oct" })
-        smoothingSelector.addItem (text, id++);
+    for (const auto* text : { "끔", "1/48 옥타브", "1/24 옥타브", "1/12 옥타브", "1/6 옥타브", "1/3 옥타브" })
+        smoothingSelector.addItem (juce::String::fromUTF8 (text), id++);
     smoothingSelector.setSelectedId (smoothingComboId (smoothing), juce::dontSendNotification);
-    smoothingSelector.setTooltip ("Display smoothing only. Impulse data and generated filters are unchanged.");
+    smoothingSelector.setTooltip (juce::String::fromUTF8 ("화면에 그리는 곡선만 부드럽게 합니다. 임펄스 응답과 생성한 필터는 바뀌지 않습니다."));
     smoothingSelector.onChange = [this]
     {
         setMagnitudeSmoothing (smoothingModeFromComboId (smoothingSelector.getSelectedId()));
@@ -176,24 +167,7 @@ void MeasurementResultPlotComponent::setPlotInput (std::vector<MeasurementPlotSe
         }
         cachedSeries.push_back (std::move (cached));
     }
-    std::vector<ImpulsePreviewTimingSeries> timingSeries;
-    timingSeries.reserve (cachedSeries.size());
-    for (const auto& item : cachedSeries)
-        timingSeries.push_back ({ item.source.visible, item.source.hardwareOutput,
-                                  item.source.hardwareOutputIndex,
-                                  (int) item.source.impulse.size(),
-                                  impulseOriginSample (item.source),
-                                  item.source.acousticTiming });
-    impulseTimingAlignment = resolveImpulsePreviewTimingAlignment (timingSeries);
-    impulseOriginWarning.clear();
-    for (const auto& item : cachedSeries)
-        if (item.source.visible && impulseOriginSample (item.source) < 0
-            && ! (impulseTimingAlignment.commonReferenceAvailable && item.source.hardwareOutput
-                  && measurements::isUsableAcousticTiming (item.source.acousticTiming)))
-        {
-            impulseOriginWarning = "Time origin unavailable; showing stored sample time.";
-            break;
-        }
+    rebuildImpulseTiming();
     rebuildAnalysisData();
     const auto retainsExistingSeries = std::any_of (
         oldIds.begin(), oldIds.end(), [&newIds] (const auto& id)
@@ -384,23 +358,7 @@ void MeasurementResultPlotComponent::setSeriesVisible (const juce::String& stabl
         {
             if (item.source.visible == shouldBeVisible) return;
             item.source.visible = shouldBeVisible;
-            std::vector<ImpulsePreviewTimingSeries> timingSeries;
-            for (const auto& candidate : cachedSeries)
-                timingSeries.push_back ({ candidate.source.visible, candidate.source.hardwareOutput,
-                                          candidate.source.hardwareOutputIndex,
-                                          (int) candidate.source.impulse.size(),
-                                          impulseOriginSample (candidate.source),
-                                          candidate.source.acousticTiming });
-            impulseTimingAlignment = resolveImpulsePreviewTimingAlignment (timingSeries);
-            impulseOriginWarning.clear();
-            for (const auto& candidate : cachedSeries)
-                if (candidate.source.visible && impulseOriginSample (candidate.source) < 0
-                    && ! (impulseTimingAlignment.commonReferenceAvailable && candidate.source.hardwareOutput
-                          && measurements::isUsableAcousticTiming (candidate.source.acousticTiming)))
-                {
-                    impulseOriginWarning = "Time origin unavailable; showing stored sample time.";
-                    break;
-                }
+            rebuildImpulseTiming();
             if (! presentationOptions.preserveViewForStableSeries && ! yRangeManual) yRange = automaticYRange();
             if (seriesVisibilityCallback) seriesVisibilityCallback (stableId, shouldBeVisible);
             rebuildPaintCache();
@@ -753,6 +711,70 @@ int MeasurementResultPlotComponent::preferredVisibleSeriesIndex() const noexcept
     return -1;
 }
 
+int MeasurementResultPlotComponent::impulseOriginSample (const MeasurementPlotSeries& source) const noexcept
+{
+    // Hardware timing is measured between direct peaks. BRIR curves share one
+    // crop, so only one common zero keeps the delays between them visible.
+    // Never substitute an unvalidated peak.
+    return source.hardwareOutput ? source.directPeakSample.value_or (-1) : commonBrirOriginSample;
+}
+
+void MeasurementResultPlotComponent::rebuildImpulseTiming()
+{
+    // The earliest start is the near ear's. Hidden curves count too, otherwise
+    // hiding one would move the others.
+    commonBrirOriginSample = -1;
+    auto ownPeakFound = false;
+    for (const auto& item : cachedSeries)
+    {
+        const auto start = item.source.rewStyleIrStartSample.value_or (-1);
+        const auto& impulse = item.source.impulse;
+        const auto peak = item.source.directPeakSample.value_or (-1);
+        if (item.source.hardwareOutput || start < 0 || ! juce::isPositiveAndBelow (peak, (int) impulse.size()))
+            continue;
+        // A far ear can carry the near ear's peak. Its start then lies in the
+        // pre-ringing, so curves whose peak is their own take precedence.
+        const auto range = juce::FloatVectorOperations::findMinAndMax (impulse.data(), (int) impulse.size());
+        const auto ownPeak = std::abs (impulse[(size_t) peak]) >= 0.5f * std::max (std::abs (range.getStart()), std::abs (range.getEnd()));
+        if (commonBrirOriginSample < 0 || (ownPeak && ! ownPeakFound)
+            || (ownPeak == ownPeakFound && start < commonBrirOriginSample))
+            commonBrirOriginSample = start;
+        ownPeakFound |= ownPeak;
+    }
+
+    std::vector<ImpulsePreviewTimingSeries> timingSeries;
+    timingSeries.reserve (cachedSeries.size());
+    for (const auto& item : cachedSeries)
+        timingSeries.push_back ({ item.source.visible, item.source.hardwareOutput,
+                                  item.source.hardwareOutputIndex,
+                                  (int) item.source.impulse.size(),
+                                  impulseOriginSample (item.source),
+                                  item.source.acousticTiming });
+    impulseTimingAlignment = resolveImpulsePreviewTimingAlignment (timingSeries);
+    impulseOriginWarning.clear();
+    for (const auto& item : cachedSeries)
+        if (item.source.visible && impulseOriginSample (item.source) < 0
+            && ! (impulseTimingAlignment.commonReferenceAvailable && item.source.hardwareOutput
+                  && measurements::isUsableAcousticTiming (item.source.acousticTiming)))
+        {
+            impulseOriginWarning = juce::String::fromUTF8 ("시간 기준을 찾지 못해 저장된 시간으로 표시합니다.");
+            break;
+        }
+}
+
+juce::String MeasurementResultPlotComponent::windowNotice() const
+{
+    juce::StringArray names, reasons;
+    for (const auto& item : cachedSeries)
+        if (item.source.visible && item.source.windowWarning.isNotEmpty())
+        {
+            names.addIfNotAlreadyThere (item.source.name);
+            reasons.addIfNotAlreadyThere (item.source.windowWarning);
+        }
+    return names.isEmpty() ? juce::String()
+        : juce::String::fromUTF8 ("시간 창 미적용: ") + names.joinIntoString (", ") + ". " + reasons.joinIntoString (" ");
+}
+
 double MeasurementResultPlotComponent::impulseTimeMs (const CachedSeries& item, int sample) const noexcept
 {
     const auto irStart = impulseOriginSample (item.source);
@@ -1086,10 +1108,12 @@ void MeasurementResultPlotComponent::paint (juce::Graphics& g)
     }
     plotFrame.drawLabels (g);
     g.setFont (juce::FontOptions (14.0f));
-    xtc::ui::drawText (g, mode == Mode::magnitude ? "dB" : "linear",
+    xtc::ui::drawText (g, mode == Mode::magnitude ? "dB" : juce::String::fromUTF8 ("선형"),
         getYAxisArea().withY (plotArea.getY() - topInset).withHeight (16), juce::Justification::left);
     xtc::ui::drawText (g, mode == Mode::magnitude ? "Hz" : "ms",
         getXAxisArea().withTrimmedTop (20).withHeight (16), juce::Justification::right);
+    if (const auto notice = windowNotice(); notice.isNotEmpty())
+        xtc::ui::drawFittedText (g, notice, plotArea.withY (plotArea.getY() - topInset).withHeight (20), juce::Justification::left, 1);
     const auto& timingWarning = impulseTimingAlignment.warning.isNotEmpty()
         ? impulseTimingAlignment.warning : impulseOriginWarning;
     if (mode == Mode::impulse && timingWarning.isNotEmpty())
@@ -1115,7 +1139,7 @@ void MeasurementResultPlotComponent::mouseWheelMove (const juce::MouseEvent& eve
     if (! hasVisibleData()) return;
     if (getYAxisArea().contains (event.getPosition())) { const auto anchor = juce::jmap ((double) event.getPosition().y, (double) plotArea.getBottom(), (double) plotArea.getY(), yRange.getStart(), yRange.getEnd()); const auto factor = juce::jlimit (0.35, 2.5, std::exp (-wheel.deltaY * 0.8)); yRange = { anchor - (anchor - yRange.getStart()) * factor, anchor + (yRange.getEnd() - anchor) * factor }; yRangeManual = true; }
     else if (getXAxisArea().contains (event.getPosition())) { const auto anchor = xFromPosition ((float) event.getPosition().x); const auto factor = juce::jlimit (0.35, 2.5, std::exp (-wheel.deltaY * 0.8)); if (mode == Mode::magnitude) xRange = { std::pow (10.0, std::log10 (anchor) - (std::log10 (anchor) - std::log10 (xRange.getStart())) * factor), std::pow (10.0, std::log10 (anchor) + (std::log10 (xRange.getEnd()) - std::log10 (anchor)) * factor) }; else xRange = { anchor - (anchor - xRange.getStart()) * factor, anchor + (xRange.getEnd() - anchor) * factor }; panX (0.0); }
-    else if (plotArea.contains (event.getPosition())) { if (event.mods.isShiftDown()) panX (-wheel.deltaY * 0.12); else { const auto shift = -wheel.deltaY * yRange.getLength() * 0.14; yRange = { yRange.getStart() + shift, yRange.getEnd() + shift }; yRangeManual = true; } }
+    else if (plotArea.contains (event.getPosition())) { if (event.mods.isShiftDown()) panX (-(wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY) * 0.12); else { const auto shift = -wheel.deltaY * yRange.getLength() * 0.14; yRange = { yRange.getStart() + shift, yRange.getEnd() + shift }; yRangeManual = true; } }
     if (mode == Mode::impulse && ! yRangeManual) yRange = automaticYRange();
     rebuildPaintCache(); repaint();
 }
@@ -1138,7 +1162,7 @@ void MeasurementResultPlotComponent::mouseDown (const juce::MouseEvent& event)
     if (event.getPosition().y >= legendY && event.getPosition().y < legendY + getLegendRows() * 18)
     {
         const auto column = (event.getPosition().x - getLocalBounds().reduced (10).getX()) / 120, row = (event.getPosition().y - legendY) / 18, index = row * getLegendColumns() + column;
-        if (juce::isPositiveAndBelow (index, (int) cachedSeries.size()))
+        if (juce::isPositiveAndBelow (column, getLegendColumns()) && juce::isPositiveAndBelow (index, (int) cachedSeries.size()))
             event.mods.isCommandDown() ? notifySelection (cachedSeries[(size_t) index].source.stableId) : setSeriesVisible (index, ! cachedSeries[(size_t) index].source.visible);
         return;
     }

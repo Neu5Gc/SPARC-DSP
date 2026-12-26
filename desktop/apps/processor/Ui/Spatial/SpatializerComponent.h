@@ -164,7 +164,7 @@ private:
     juce::Slider gainTrim, bypassGain;
     juce::Label bypassGainLabel { {}, "Bypass gain offset" };
     juce::ComboBox speakerSource;
-    juce::TextButton resetPeak { "Reset" };
+    juce::TextButton resetPeak { juce::String::fromUTF8("기록 지우기") };
     juce::ComboBox playbackLength;
     juce::Label headphoneRendering { {}, "Speaker Virtualization" };
     juce::Label directionHeader { {}, "Direction" }, brirHeader { {}, "BRIR file" }, leftHeader { {}, "L channel" }, rightHeader { {}, "R channel" }, clearHeader;

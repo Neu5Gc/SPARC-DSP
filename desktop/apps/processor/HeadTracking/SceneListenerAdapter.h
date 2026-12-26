@@ -35,7 +35,9 @@ inline std::optional<spatial::ListenerRotation> sceneListenerRotation(
     }
     return q.valid()?std::optional<spatial::ListenerRotation>(q):std::nullopt;
 }
-inline std::optional<spatial::ListenerPose> sceneListenerPose(
+// The tracked pose without the movement range of the headphone filter model, for
+// guides that have to tell a listener who moved too far how to come back.
+inline std::optional<spatial::ListenerPose> trackedListenerPose(
     const HeadTrackingRuntimeSnapshot& tracker,const shared_dummy_head::TrackingSettings& settings)noexcept
 {
     const auto q=sceneListenerRotation(tracker,settings.yawDirectionSign);if(!q)return {};
@@ -55,6 +57,13 @@ inline std::optional<spatial::ListenerPose> sceneListenerPose(
     result.position={position.zCm*.01,-position.xCm*.01,position.yCm*.01};result.positionEstimated=position.estimated;
     if(tracker.config.inputSource==HeadTrackingInputSource::managedWebcam&&tracker.referenceSample)
         result.position=cameraHeadRotationFromNeutral(tracker.referenceSample->pose,settings.yawDirectionSign).inverse().apply(result.position);
-    return result.valid()?std::optional<spatial::ListenerPose>(result):std::nullopt;
+    for(double metres:result.position)if(!std::isfinite(metres))return {};
+    return result;
+}
+inline std::optional<spatial::ListenerPose> sceneListenerPose(
+    const HeadTrackingRuntimeSnapshot& tracker,const shared_dummy_head::TrackingSettings& settings)noexcept
+{
+    const auto pose=trackedListenerPose(tracker,settings);
+    return pose&&pose->valid()?pose:std::nullopt;
 }
 }

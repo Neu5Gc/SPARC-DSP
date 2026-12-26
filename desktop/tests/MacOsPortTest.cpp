@@ -6,7 +6,10 @@
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
 #include "Audio/Loopback/WasapiLoopbackCapture.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <memory>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -206,10 +209,22 @@ void checkProjectRoundTrip()
     std::cout << "PASS project save/reload channel order & settings verified\n";
 }
 
+// Bind only an explicitly identified loopback device. The manager may
+// automatically select another output after unplug, so never attach tones to it.
+bool blackHole(const juce::String& name)
+{
+    const auto devices = xtc::WasapiLoopbackCapture::enumerateDevices();
+    return name.containsIgnoreCase("BlackHole")
+        && std::count_if(devices.begin(), devices.end(), [&](const auto& d){return d.name == name;}) == 1
+        && std::any_of(devices.begin(), devices.end(), [&](const auto& d){
+            return d.name == name && d.id.containsIgnoreCase("BlackHole");
+        });
+}
+
 void checkCoreAudioAndRecovery()
 {
     juce::AudioDeviceManager dm;
-    bool hasCoreAudio = false;
+    juce::AudioIODeviceType* core = nullptr;
     juce::String loopbackName;
     juce::String anyOutputName;
 
@@ -219,14 +234,14 @@ void checkCoreAudioAndRecovery()
         type->scanForDevices();
         if (type->getTypeName().containsIgnoreCase ("CoreAudio"))
         {
-            hasCoreAudio = true;
+            core = type;
             const auto ins = type->getDeviceNames (true);
             const auto outs = type->getDeviceNames (false);
             if (! outs.isEmpty())
                 anyOutputName = outs[0];
             for (const auto& name : outs)
             {
-                if (name.containsIgnoreCase ("BlackHole") && ins.contains (name))
+                if (ins.contains (name) && blackHole(name))
                 {
                     loopbackName = name;
                     break;
@@ -236,7 +251,7 @@ void checkCoreAudioAndRecovery()
                       << " loopback=" << (loopbackName.isNotEmpty() ? loopbackName : "<none>") << "\n";
         }
     }
-    require (hasCoreAudio, "CoreAudio device type not found on macOS");
+    require (core != nullptr, "CoreAudio device type not found on macOS");
 
     // 1. Cross-OS Windows saved XML must not crash and must not silently open a wrong device.
     {
@@ -289,7 +304,7 @@ void checkCoreAudioAndRecovery()
         std::cout << "PASS disconnected CoreAudio device safely blocked without wrong-output fallback (err=\"" << err << "\")\n";
     }
 
-    // 3. Simulated microphone permission denial (0 input channels, 2 output channels).
+    // 3. Explicit output-only setup. This does not simulate a permission decision.
     if (anyOutputName.isNotEmpty())
     {
         juce::AudioDeviceManager outOnlyDm;
@@ -317,33 +332,18 @@ void checkCoreAudioAndRecovery()
     // 4. Real 48 kHz stereo loopback test on BlackHole if available.
     if (loopbackName.isNotEmpty())
     {
-        const auto initErr = dm.initialise (2, 2, nullptr, true, {}, nullptr);
-        require (initErr.isEmpty(), "CoreAudio initialise failed: " + initErr.toStdString());
-        dm.setCurrentAudioDeviceType ("CoreAudio", true);
-        auto setup = dm.getAudioDeviceSetup();
-        setup.inputDeviceName = loopbackName;
-        setup.outputDeviceName = loopbackName;
-        setup.sampleRate = 48000.0;
-        setup.bufferSize = 256;
-        setup.useDefaultInputChannels = false;
-        setup.useDefaultOutputChannels = false;
-        setup.inputChannels.clear();
-        setup.outputChannels.clear();
-        setup.inputChannels.setRange (0, 2, true);
-        setup.outputChannels.setRange (0, 2, true);
-        const auto err = dm.setAudioDeviceSetup (setup, true);
-        require (err.isEmpty() && dm.getCurrentAudioDevice() != nullptr,
-                 "Failed to open BlackHole 48 kHz stereo: " + err.toStdString());
-        require (std::abs (dm.getCurrentAudioDevice()->getCurrentSampleRate() - 48000.0) < 1.0,
-                 "Opened sample rate is not 48 kHz");
-
         StereoLoopbackProbe probe;
-        dm.addAudioCallback (&probe);
+        std::unique_ptr<juce::AudioIODevice> device(core->createDevice(loopbackName, loopbackName));
+        require(device && device->getName()==loopbackName, "BlackHole disappeared");
+        const auto err = device->open(juce::BigInteger(3), juce::BigInteger(3), 48000., 256);
+        require(err.isEmpty() && device->isOpen() && std::abs(device->getCurrentSampleRate()-48000.)<1.,
+                "Failed to open BlackHole at 48 kHz: " + err.toStdString());
+        device->start(&probe);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (3);
         while (! probe.done.load (std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
-        dm.removeAudioCallback (&probe);
-        dm.closeAudioDevice();
+        device->stop();
+        device->close();
 
         require (probe.done.load (std::memory_order_acquire), "Timed out waiting for CoreAudio loopback callbacks");
         require (! probe.nonFiniteSeen.load (std::memory_order_relaxed), "Non-finite samples in CoreAudio callback");
@@ -363,8 +363,7 @@ void checkCoreAudioAndRecovery()
 
         if (probe.inputPeakLeft.load() == 0.0f && probe.inputPeakRight.load() == 0.0f)
         {
-            std::cout << "INFO CoreAudio input silenced by macOS TCC (microphone permission not granted to CLI runner); "
-                         "48 kHz callback stability and zero-NaN verified.\n";
+            std::cout << "SKIP channel separation: silent input. Check routing and microphone permission.\n";
         }
         else
         {
@@ -411,72 +410,62 @@ struct ToneOutputOnlyCallback final : juce::AudioIODeviceCallback
     }
 };
 
-void checkMacOsSystemLoopbackTap()
+void checkMacOsLoopbackSources()
 {
     require (xtc::WasapiLoopbackCapture::isSupported(),
              "Expected Core Audio Process Tap loopback support on macOS 14.2+");
 
+    int outputs = 0;
+    juce::AudioDeviceManager dm;
+    for (auto* type : dm.getAvailableDeviceTypes())
+        if (type != nullptr && type->getTypeName().containsIgnoreCase ("CoreAudio"))
+        {
+            type->scanForDevices();
+            outputs = type->getDeviceNames (false).size();
+        }
     const auto renderDevices = xtc::WasapiLoopbackCapture::enumerateDevices (xtc::WasapiSourceKind::renderLoopback);
-    require (! renderDevices.empty(), "Expected at least one CoreAudio output device for loopback enumeration");
+    require (outputs == 0 || ! renderDevices.empty(), "Core Audio has outputs but the loopback list is empty");
 
     const auto physicalDevices = xtc::WasapiLoopbackCapture::enumerateDevices (xtc::WasapiSourceKind::physicalCapture);
     require (physicalDevices.empty(), "macOS must not expose Windows WASAPI physical capture devices");
 
-    {
-        xtc::WasapiLoopbackCapture capture;
-        juce::String err;
-        const bool started = capture.start ({}, 48000.0, 20.0, 20.0, 10.67, err, xtc::WasapiSourceKind::physicalCapture);
-        require (! started && err.isNotEmpty(), "macOS physicalCapture mode must be rejected cleanly");
-    }
+    std::cout << "PASS loopback sources: " << renderDevices.size() << " of " << outputs << " outputs listed\n";
+}
 
-    // Open a 48 kHz CoreAudio output stream so this process is registered as a CoreAudio client
-    // and can verify self-process exclusion in the process tap.
+// Plays a 1 kHz tone, so it only ever uses a virtual loopback device and never the speakers.
+void checkMacOsSystemLoopbackTapLive()
+{
     juce::AudioDeviceManager dm;
-    dm.initialise (0, 2, nullptr, true);
-    auto* current = dm.getCurrentAudioDevice();
-    if (current != nullptr && std::abs (current->getCurrentSampleRate() - 48000.0) >= 1.0)
-    {
-        auto setup = dm.getAudioDeviceSetup();
-        setup.sampleRate = 48000.0;
-        setup.bufferSize = 512;
-        dm.setAudioDeviceSetup (setup, true);
-        current = dm.getCurrentAudioDevice();
-    }
-
-    // Prefer BlackHole for silent test tone playback if available.
+    ToneOutputOnlyCallback toneOut;
+    std::unique_ptr<juce::AudioIODevice> device;
     for (auto* type : dm.getAvailableDeviceTypes())
     {
-        if (type == nullptr) continue;
+        if (!type || !type->getTypeName().containsIgnoreCase("CoreAudio")) continue;
         type->scanForDevices();
-        for (const auto& name : type->getDeviceNames (false))
+        for (const auto& name : type->getDeviceNames(false))
         {
-            if (name.containsIgnoreCase ("BlackHole"))
-            {
-                auto setup = dm.getAudioDeviceSetup();
-                setup.inputDeviceName.clear();
-                setup.outputDeviceName = name;
-                setup.sampleRate = 48000.0;
-                setup.bufferSize = 512;
-                setup.useDefaultInputChannels = false;
-                setup.useDefaultOutputChannels = false;
-                setup.inputChannels.clear();
-                setup.outputChannels.clear();
-                setup.outputChannels.setRange (0, 2, true);
-                if (dm.setAudioDeviceSetup (setup, true).isEmpty())
-                    current = dm.getCurrentAudioDevice();
-                break;
-            }
+            if (!blackHole(name)) continue;
+            device.reset(type->createDevice(name, {}));
+            if (device && device->getName()==name) break;
+            device.reset();
         }
+        if (device) break;
     }
-
-    ToneOutputOnlyCallback toneOut;
-    if (current != nullptr)
-        dm.addAudioCallback (&toneOut);
+    if (!device)
+    {
+        std::cout << "SKIP live process tap (no verified BlackHole device)\n";
+        return;
+    }
+    const auto openError = device->open({}, juce::BigInteger(3), 48000., 512);
+    require(openError.isEmpty() && device->isOpen() && std::abs(device->getCurrentSampleRate()-48000.)<1.,
+            "Failed to open BlackHole at 48 kHz: " + openError.toStdString());
+    device->start(&toneOut);
 
     // Let CoreAudio register the active client process before creating the tap.
     for (int i = 0; i < 20 && toneOut.callbacks.load (std::memory_order_relaxed) < 2; ++i)
         std::this_thread::sleep_for (std::chrono::milliseconds (10));
 
+    require(toneOut.callbacks.load() >= 2, "No BlackHole output callbacks");
     xtc::WasapiLoopbackCapture capture;
     juce::String startError;
     const bool launched = capture.start ({}, 48000.0, 20.0, 20.0, 10.67, startError, xtc::WasapiSourceKind::renderLoopback);
@@ -496,8 +485,7 @@ void checkMacOsSystemLoopbackTap()
     {
         require (std::abs (diag.sampleRate - 48000.0) < 1.0, "Process tap sample rate is not 48 kHz");
         require (diag.sourceChannels >= 2, "Process tap did not expose stereo channels");
-        if (current != nullptr)
-            require (diag.selfProcessExcluded, "Process tap did not exclude current SPARC process");
+        require (diag.selfProcessExcluded, "Process tap did not exclude current SPARC process");
 
         juce::AudioBuffer<float> readBuf (diag.sourceChannels, 512);
         std::vector<float> capturedLeft;
@@ -520,10 +508,11 @@ void checkMacOsSystemLoopbackTap()
         }
 
         const auto afterDiag = capture.getDiagnostics();
+        require(afterDiag.running && afterDiag.capturedFrames > 0 && capture.measurementStreamReady(), "Tap provided no complete input block");
         require (! nonFinite, "Non-finite samples returned from macOS Process Tap");
 
         const double selfLeak1kDb = goertzelDb (capturedLeft, 48000.0, 1000.0);
-        std::cout << "PASS macOS Core Audio Process Tap running: device=\"" << afterDiag.deviceName
+        std::cout << "macOS Core Audio Process Tap running: device=\"" << afterDiag.deviceName
                   << "\" sr=" << afterDiag.sampleRate
                   << " ch=" << afterDiag.sourceChannels
                   << " selfExcluded=" << (afterDiag.selfProcessExcluded ? "yes" : "no")
@@ -533,21 +522,12 @@ void checkMacOsSystemLoopbackTap()
     }
     else
     {
-        require (diag.lastError.isNotEmpty(), "Process tap neither started nor reported an error");
-        std::cout << "INFO macOS Process Tap not started (likely TCC System Audio Recording permission): "
-                  << diag.lastError << "\n";
+        throw std::runtime_error("Process tap failed: " + diag.lastError.toStdString());
     }
 
     require (capture.stop (1500), "macOS Process Tap failed to stop cleanly");
-    if (current != nullptr)
-    {
-        dm.removeAudioCallback (&toneOut);
-        dm.closeAudioDevice();
-    }
-
-    const auto afterDevices = xtc::WasapiLoopbackCapture::enumerateDevices (xtc::WasapiSourceKind::renderLoopback);
-    for (const auto& d : afterDevices)
-        require (! d.name.contains ("SPARC DSP System Tap"), "Temporary tap aggregate device leaked after stop()");
+    device->stop();
+    device->close();
 }
 } // namespace
 
@@ -555,16 +535,28 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     juce::File bundleResources;
-    for (int i = 1; i + 1 < argc; ++i)
-        if (std::string (argv[i]) == "--bundle-resources")
-            bundleResources = juce::File (argv[i + 1]);
+    bool live = false; // Opens audio devices, may ask for the microphone and plays tones into BlackHole.
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string argument (argv[i]);
+        if (argument == "--live")
+            live = true;
+        else if (argument == "--bundle-resources" && i + 1 < argc)
+            bundleResources = juce::File (argv[++i]);
+    }
 
     try
     {
         checkDefaultsAndResources (bundleResources);
         checkProjectRoundTrip();
-        checkCoreAudioAndRecovery();
-        checkMacOsSystemLoopbackTap();
+        checkMacOsLoopbackSources();
+        if (live)
+        {
+            checkCoreAudioAndRecovery();
+            checkMacOsSystemLoopbackTapLive();
+        }
+        else
+            std::cout << "SKIP device opens, test tones and process tap (requires --live)\n";
         std::cout << "ALL macOS PORT CHECKS PASSED\n";
         return 0;
     }

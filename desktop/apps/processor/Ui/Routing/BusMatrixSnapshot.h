@@ -130,15 +130,15 @@ inline std::array<BusMatrixStageSnapshot, 3> makeBusMatrixSnapshots (
     if(rendererWorkflow)
     {
         upmix.visible=false; // Scene / bass owns named sources and arbitrary poses.
-        upmix.title="Input -> Scene";upmix.bypassAvailable=false;upmix.bypassed=false;upmix.vstActive=false;
-        upmix.direct.title="Source placement inside Renderer";
+        upmix.title=juce::String::fromUTF8("입력 -> 장면");upmix.bypassAvailable=false;upmix.bypassed=false;upmix.vstActive=false;
+        upmix.direct.title=juce::String::fromUTF8("렌더러 안의 음원 배치");
         const bool spatial=configuration.rendererMode==spatial::RendererMode::spatial;
-        upmix.status=spatial?juce::String::fromUTF8("BED / 오브젝트 소스 배치: 레벨과 방향만 조정합니다."):juce::String::fromUTF8("Scene 배치를 편집하려면 Renderer에서 Spatial을 선택하세요. Stereo / Direct 다채널은 입력 채널을 그대로 유지합니다.");
+        upmix.status=spatial?juce::String::fromUTF8("BED·오브젝트 음원 배치: 레벨과 방향만 조정합니다."):juce::String::fromUTF8("장면 배치를 편집하려면 청취 처리에서 공간 음향을 선택하세요. 스테레오와 다채널 직접 재생은 입력 채널을 그대로 씁니다.");
         for(auto& cell:upmix.direct.cells){cell.firEditable=false;cell.firOwner.clear();cell.firDescription.clear();cell.editable=spatial;}
         middle.visible=false;
-        final.title="Virtual outputs -> Hardware";
-        final.direct.title="Renderer output connections";
-        final.status="Room FIR / EQ / delay follow Renderer. Imported room mapping is compiled into this output stage.";
+        final.title=juce::String::fromUTF8("가상 출력 -> 장치");
+        final.direct.title=juce::String::fromUTF8("렌더러 출력 연결");
+        final.status=juce::String::fromUTF8("실내 보정 FIR·EQ·지연은 렌더러 다음에 적용됩니다.");
         for(int i=0;i<spatial::outputRoutingWidth;++i)final.direct.sourceLabels[(size_t)i]=i<2?juce::String(i==0?"Renderer L":"Renderer R"):i<18?"Input "+juce::String(i-1)+" aux":"Unused "+juce::String(i+1);
         // Old Projects can carry a nonidentity room transform. Do not label its
         // output as an unchanged input merely because that lane number matches.
@@ -151,20 +151,20 @@ inline std::array<BusMatrixStageSnapshot, 3> makeBusMatrixSnapshots (
         }
         for(auto& cell:final.direct.cells)if(cell.firOwner.isNotEmpty())cell.firOwner="Room / output";
         const auto full=final.direct;
-        final.direct={};final.title="Custom convolution";final.direct.title="Active virtual outputs -> Custom outputs";
-        final.status="Output Setup defines geometry and common Direct/Early/Late/LFE contributions for every endpoint. Only Custom outputs have an editable FIR matrix.";
+        final.direct={};final.title=juce::String::fromUTF8("사용자 지정 믹스");final.direct.title=juce::String::fromUTF8("재생 채널 -> 사용자 지정 출력");
+        final.status=juce::String::fromUTF8("칸을 클릭해 연결하고, 오른쪽 클릭으로 음량과 FIR를 설정합니다.");
         final.direct.sourceIds=spatial::activeRendererOutputLanes(configuration,&routing);
-        for(auto id:final.direct.sourceIds)final.direct.sourceLabels.push_back("Rendered "+routing.outputChannels[(size_t)id].speakerPosition+" / "+juce::String(id+1));
+        for(auto id:final.direct.sourceIds)final.direct.sourceLabels.push_back(routing.outputChannels[(size_t)id].speakerPosition+" / "+juce::String(id+1));
         for(int o=0;o<(int)routing.outputChannels.size()&&o<32;++o)if(routing.outputChannels[(size_t)o].role==OutputRole::custom)
-        {final.direct.destinationIds.push_back(o);final.direct.destinationLabels.push_back("Output "+juce::String(o+1)+" (Custom)");}
+        {final.direct.destinationIds.push_back(o);final.direct.destinationLabels.push_back(juce::String::fromUTF8("출력 ")+juce::String(o+1)+juce::String::fromUTF8(" (사용자)"));}
         for(auto out:final.direct.destinationIds)for(auto in:final.direct.sourceIds)
         {
-            auto cell=*full.cellAt(in,out);cell.connected=false;
-            for(const auto& r:configuration.customOutputRoutes)if(r.input==in&&r.output==out){cell.connected=true;cell.gain=r.gain;cell.firDescription=juce::File(r.impulseFile).getFileName();}
+            auto cell=*full.cellAt(in,out);cell.connected=cell.firEditable=false;
+            for(const auto& r:configuration.customOutputRoutes)if(r.input==in&&r.output==out){cell.connected=true;cell.gain=r.gain;cell.firEditable=true;cell.firDescription=juce::File(r.impulseFile).getFileName();}
             final.direct.cells.push_back(cell);
         }
-        if(final.direct.destinationIds.empty())final.status+=" No Custom output assigned.";
-        if(!configuration.roleManagedOutputs)final.status+=" Legacy routes are retained until Generate & apply in Renderer.";
+        if(final.direct.destinationIds.empty())final.status+=juce::String::fromUTF8(" 재생 구성에서 사용자 지정 출력을 먼저 배정하세요.");
+        if(!configuration.roleManagedOutputs)final.status+=juce::String::fromUTF8(" 이전 형식의 연결은 렌더러를 다시 생성해 적용할 때까지 유지됩니다.");
     }
     return stages;
 }

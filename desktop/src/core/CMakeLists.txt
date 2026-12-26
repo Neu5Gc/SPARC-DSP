@@ -208,6 +208,8 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/RoutingCompiler.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/TrOutputProcessing.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/TrOutputProcessing.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/Routing/CorrectionRows.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/Routing/OutputPortOrder.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/LinkGroupOperations.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/LinkGroupOperations.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Routing/RoutingPresetOperations.cpp

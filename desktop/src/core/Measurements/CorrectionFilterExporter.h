@@ -9,14 +9,15 @@
 
 namespace xtc::measurements
 {
-/** An immutable export snapshot. Alignment delay is routing metadata, and is
-    deliberately not added to or otherwise baked into the FIR samples. */
+/** An immutable export snapshot. Alignment delay and output gain are routing metadata,
+    and are deliberately not added to or otherwise baked into the FIR samples. */
 struct CorrectionFilterExport
 {
     std::vector<float> impulse;
     double sampleRate = 0.0;
     double alignmentDelayMs = 0.0;
     juce::String sourceLabel;
+    double outputGainDb = 0.0; // The FIR is designed for this gain, which it does not contain.
 };
 
 /** Float32 mono FIR WAV with a standard INFO comment describing its independent
@@ -32,19 +33,24 @@ inline bool exportCorrectionFilter (const CorrectionFilterExport& snapshot,
         || snapshot.sampleRate > 1000000.0 || std::floor (snapshot.sampleRate) != snapshot.sampleRate
         || ! std::isfinite (snapshot.alignmentDelayMs) || snapshot.alignmentDelayMs < 0.0
         || ! std::all_of (snapshot.impulse.begin(), snapshot.impulse.end(),
-                         [] (float sample) { return std::isfinite (sample); }))
+                         [] (float sample) { return std::isfinite (sample); })
+        || ! std::isfinite (snapshot.outputGainDb))
     {
-        error = "The correction FIR or sample rate is invalid.";
+        error = juce::String::fromUTF8 ("내보낼 FIR이 유효하지 않습니다. 미리 보기를 다시 생성하세요.");
         return false;
     }
     if (target.isDirectory() || ! target.getParentDirectory().isDirectory())
     {
-        error = "Choose a writable FIR WAV file location.";
+        error = juce::String::fromUTF8 ("쓸 수 있는 폴더와 WAV 파일 이름을 선택하세요.");
         return false;
     }
     const auto comment = "SPARC DSP correction FIR; alignment delay "
                        + juce::String (snapshot.alignmentDelayMs, 9)
-                       + " ms (not included in FIR samples); source: "
+                       + " ms (not included in FIR samples); "
+                       + (snapshot.outputGainDb != 0.0
+                              ? "output gain " + juce::String (snapshot.outputGainDb, 3) + " dB (not included in FIR samples); "
+                              : juce::String())
+                       + "source: "
                        + snapshot.sourceLabel.substring (0, 4096);
     const auto text = comment.toUTF8();
     const auto textBytes = (std::uint32_t) text.sizeInBytes();
@@ -55,7 +61,7 @@ inline bool exportCorrectionFilter (const CorrectionFilterExport& snapshot,
     auto stream = temporary.getFile().createOutputStream();
     if (stream == nullptr || stream->failedToOpen())
     {
-        error = "Could not create the temporary FIR export.";
+        error = juce::String::fromUTF8 ("임시 FIR 파일을 만들지 못했습니다. 저장 공간과 쓰기 권한을 확인하세요.");
         return false;
     }
     const auto uint32 = [&] (std::uint32_t value) { return stream->writeInt ((int) value); };
@@ -77,12 +83,12 @@ inline bool exportCorrectionFilter (const CorrectionFilterExport& snapshot,
     stream.reset();
     if (! written)
     {
-        error = "Could not finish the FIR export; the previous file was preserved.";
+        error = juce::String::fromUTF8 ("FIR 저장을 끝내지 못했습니다. 이전 파일은 유지했습니다. 저장 공간을 확인하세요.");
         return false;
     }
     if (! temporary.getFile().replaceFileIn (target))
     {
-        error = "Could not replace the FIR WAV. Close any application using that file and try again.";
+        error = juce::String::fromUTF8 ("기존 FIR WAV를 바꾸지 못했습니다. 그 파일을 쓰는 앱을 닫고 다시 시도하세요.");
         return false;
     }
     return true;

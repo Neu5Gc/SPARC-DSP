@@ -36,9 +36,9 @@ juce::File findRuntime()
 juce::var loadSchema(const juce::File& runtime,juce::String& error)
 {
     const auto file=runtime.getChildFile("app_schema.json");
-    if(!file.existsAsFile()||file.getSize()>65536){error="MIMO generator resources are missing from this app build.";return {};}
+    if(!file.existsAsFile()||file.getSize()>65536){error=juce::String::fromUTF8("앱에 MIMO 생성기 파일이 없습니다. 앱을 다시 설치하세요.");return {};}
     const auto schema=juce::JSON::parse(file);
-    if((int)schema["version"]!=1||!schema["fields"].isArray()){error="Invalid MIMO option schema.";return {};}
+    if((int)schema["version"]!=1||!schema["fields"].isArray()){error=juce::String::fromUTF8("앱의 MIMO 설정 파일이 손상됐습니다. 앱을 다시 설치하세요.");return {};}
     return schema;
 }
 juce::var emptyRecipe(bool source)
@@ -98,6 +98,15 @@ bool visitRecipeFiles(juce::var& recipe,const std::function<bool(juce::String&)>
         if(recipe.hasProperty(key))
         {if(!recipe[key].isString())return false;auto path=recipe[key].toString();if(path.isNotEmpty()&&!callback(path))return false;recipe.getDynamicObject()->setProperty(key,path);}
     return true;
+}
+void forgetMissingDesign(juce::var& recipe)
+{
+    if(!recipe.isObject())return;
+    const auto gone=[&](const char* key)
+    {const auto path=recipe[key].toString();return juce::File::isAbsolutePath(path)&&!juce::File(path).existsAsFile();};
+    if(!gone("candidate_file")&&!gone("review_file"))return;
+    recipe=copy(recipe);
+    for(auto* key:{"candidate_file","review_file","candidate_key"})recipe.getDynamicObject()->removeProperty(key);
 }
 juce::var mergeCaptures(const juce::var& current,const juce::var& added)
 {

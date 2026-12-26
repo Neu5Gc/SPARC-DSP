@@ -51,6 +51,8 @@ struct MeasurementPlotSeries
     bool applyMicrophoneFrequencyResponse = false;
     bool followOutputGain = false;
     double outputGainDb = 0.0;
+    /** Why the requested time window was not applied; empty when it was, or when none was requested. */
+    juce::String windowWarning;
 };
 
 using MeasurementResultSeries = MeasurementPlotSeries;
@@ -148,6 +150,8 @@ public:
         if (magnitudeCorrectionRange != range) { magnitudeCorrectionRange = range; repaint(); }
     }
     void resetView();
+    /** Names the visible curves whose requested time window could not be applied; empty when none. */
+    juce::String windowNotice() const;
     /** Call before supplying a newly captured measurement to request its automatic view. */
     void requestAutoViewForNextDataChange() noexcept { autoViewOnNextDataChange = true; }
     /** Selection-only changes preserve both axes, even when derived series IDs change.
@@ -188,6 +192,8 @@ private:
     void panX (double normalizedDelta);
     void notifySelection (const juce::String& stableId);
     int preferredVisibleSeriesIndex() const noexcept;
+    void rebuildImpulseTiming();
+    int impulseOriginSample (const MeasurementPlotSeries&) const noexcept;
     double impulseTimeMs (const CachedSeries&, int sample) const noexcept;
     int impulseSampleAtMs (const CachedSeries&, double timeMs) const noexcept;
     void saveCurrentView();
@@ -211,6 +217,7 @@ private:
     bool autoViewOnNextDataChange = false;
     ImpulsePreviewTimingAlignment impulseTimingAlignment;
     juce::String impulseOriginWarning;
+    int commonBrirOriginSample = -1;
     juce::Point<int> dragStart;
     juce::Range<double> dragStartXRange;
     juce::Rectangle<int> plotArea;

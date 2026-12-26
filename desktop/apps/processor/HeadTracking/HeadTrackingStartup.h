@@ -77,6 +77,7 @@ public:
             return;
 
         const auto request = service.reserveConfigRequest();
+        service.announceStartup (config);
         pool.addJob (new Job (service, request, std::move (config), cancellation, checkpoint), true);
     }
 

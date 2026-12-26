@@ -183,6 +183,7 @@
     },
     {
       "key": "iir_max_decay_ms",
+      "active_when": {"backend": "iir", "iir_pole_strategy": "adaptive"},
       "label": "Maximum IIR decay (ms)",
       "group": "FIR / IIR realization",
       "default": 500,

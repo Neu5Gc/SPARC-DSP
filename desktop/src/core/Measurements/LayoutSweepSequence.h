@@ -73,7 +73,12 @@ struct LayoutSweepRecoveryOptions
 {
     std::optional<LayoutSweepClockMap> knownClock;
     double maxStartOffsetSeconds = 10.0, maxDriftPpm = 400.0;
+    // Isolated headphone couplers can have zero crosstalk. Only L->L
+    // and R->R are measured in the simultaneous stereo headphone mode.
+    bool headphoneDiagonalOnly = false;
 };
+
+bool layoutSweepChannelHasSignal (const std::vector<float>& response) noexcept;
 
 struct LayoutSweepResponse
 {

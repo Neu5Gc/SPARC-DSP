@@ -29,7 +29,7 @@ OptionsTerminalComponent::OptionsTerminalComponent()
     outputEditor.setPopupMenuEnabled (true);
     ui::styleTextEditor (outputEditor);
     outputEditor.setColour (juce::CaretComponent::caretColourId, juce::Colours::transparentBlack);
-    ui::restyleEditorContent (outputEditor, juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+    ui::restyleEditorContent (outputEditor, ui::consoleFont());
 
     inputEditor.setMultiLine (false, false);
     inputEditor.setReturnKeyStartsNewLine (false);
@@ -102,7 +102,7 @@ void OptionsTerminalComponent::appendLine (const juce::String& line)
         outputLines.remove (0);
     ui::setStyledEditorText (outputEditor,
                              outputLines.joinIntoString ("\n"),
-                             juce::FontOptions ("Consolas", 16.0f, juce::Font::plain));
+                             ui::consoleFont());
     outputEditor.moveCaretToEnd();
 }
 } // namespace xtc

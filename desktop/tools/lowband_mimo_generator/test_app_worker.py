@@ -10,6 +10,30 @@ from .app_worker import schema, run
 
 
 class AppWorker(unittest.TestCase):
+    def test_review_uses_full_holdout_and_runtime_latency(self):
+        import numpy as np
+        from .test_generator import wav
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = fixture(root, positions=2, speakers=1)
+            echo = np.zeros(70000)
+            echo[104] = 1
+            echo[104+65536] = .5
+            wav(root/'p1.wav', echo)
+            config['settings'] = dict(reference_delay_ms=400/48, new_runtime_latency_ms=320/48,
+                                      fir_basis_count=8, iterations=1, direct_enabled=False)
+            request = root/'request.json'
+            request.write_text(json.dumps(dict(domain='physical', measurement=config)))
+            self.assertEqual(run(request), 0, (root/'status.json').read_text())
+            review = json.loads((root/'review.json').read_text())
+            with self.subTest('holdout'):
+                self.assertAlmostEqual(review['curves'][1]['magnitude'][0][0], 20*np.log10(1.5))
+            with self.subTest('latency'):
+                self.assertAlmostEqual(review['added_delay_ms']*48, 656)
+                self.assertAlmostEqual(review['reserved_delay_ms']*48, 720)
+            with self.subTest('decay'):
+                self.assertIs(review.get('iir_decay_limit_active'), False)
+
     def test_isolated_worker_matches_shipped_schema(self):
         import subprocess
         import sys
@@ -30,6 +54,7 @@ class AppWorker(unittest.TestCase):
         self.assertEqual(specs['max_row_gain_db']['kind'], 'number')
         self.assertEqual(specs['fir_basis_count']['kind'], 'integer')
         self.assertEqual(specs['new_runtime_latency_ms']['default'] * 48, 256)
+        self.assertEqual(specs['iir_max_decay_ms']['active_when'], dict(backend='iir', iir_pole_strategy='adaptive'))
 
     def test_real_source_and_physical_review_keep_qualification_separate(self):
         for source in (True, False):
