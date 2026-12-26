@@ -3,6 +3,7 @@
 #include "Ui/Routing/PlaybackInputMonitor.h"
 #include "ProcessorWindow.h"
 #include "SignalWorkbench.h"
+#include "ListeningWizards.h"
 #include "Ui/Workflow/SetupAssistant.h"
 #include "SpatialTabOrder.h"
 #include "TabPageEditLock.h"
@@ -1619,6 +1620,10 @@ public:
                 workbench->go(ui::WorkbenchPage::xtc);
             }
         };
+        workbench->openRoom=[this]{
+            if(!playbackOutputs->editsLocked())
+                ui::StudioModal::show(*workbench,studio::tr("자동 보정 마법사"),std::make_unique<studio::RoomPreview>());
+        };
         workbench->openMaterials=[this]{showMaterials();};
         spatialPage->xtcOverview().chooseResult=workbench->openMaterials;
         spatialPage->xtcOverview().onLoadError=[this](juce::String error){
@@ -1860,6 +1865,18 @@ public:
     }
     bool showReviewRoute(const juce::String& route)
     {
+        if(ux_lab::isReviewMode()&&workbench&&route.startsWith("wave9-"))
+        {
+            if(route=="wave9-hrtf-modal")
+            {
+                if(!showReviewRoute("rev5-materials")||!materialModal)return false;
+                auto* action=dynamic_cast<juce::Button*>(reviewVisibleControl(*materialModal,"studio.materials.4"));
+                if(!action||!action->onClick)return false;
+                action->onClick();
+                return personalModal&&!personalModal->isOnDesktop()&&reviewVisibleControl(*personalModal,"studio.personal")!=nullptr;
+            }
+            return showReviewRoute("rev5-"+route.substring(6));
+        }
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("rev5-"))
         {
             ui::StudioModal::dismissTop(*workbench);
@@ -2600,14 +2617,14 @@ private:
             if(response.stereoFile.isNotEmpty())return juce::File(response.stereoFile).getFileName();
         return {};
     }
-    juce::Component::SafePointer<ui::StudioModal> materialModal;
+    juce::Component::SafePointer<ui::StudioModal> materialModal,personalModal;
     void showMaterials()
     {
         using namespace studio;
         struct MaterialPanel final : juce::Component { ~MaterialPanel() override {deleteAllChildren();} };
         auto panel=std::make_unique<MaterialPanel>();
         panel->setComponentID("studio.materials");
-        panel->setSize(480,274);
+        panel->setSize(480,322);
         const bool hp=playbackOutputs->state().selected==PlaybackOutputType::headphones;
         const auto name=materialName();
         auto* heading=new juce::Label();
@@ -2628,6 +2645,23 @@ private:
                 using P=ui::WorkbenchPage;
                 if(i==3){safe->workbench->go(P::binauralMeasurement);return;}
                 if(safe->playbackOutputs->editsLocked())return;
+                if(i==4)
+                {
+                    auto wizard=std::make_unique<studio::PersonalListening>(safe->audioEngine,[safe]{
+                        return safe&&!safe->playbackOutputs->editsLocked()
+                            &&safe->playbackOutputs->state().selected==PlaybackOutputType::headphones
+                            &&safe->audioEngine.getActiveOutputChannelCount()>0&&!safe->audioEngine.isPlaybackOutputHeld()&&safe->audioEngine.getCurrentOutputSampleRate()==48000;
+                    });
+                    wizard->headphones=[safe]{return safe&&safe->playbackOutputs->state().selected==PlaybackOutputType::headphones;};
+                    wizard->connected=[safe]{
+                        return safe&&!ux_lab::isReviewMode()&&safe->audioEngine.getActiveOutputChannelCount()>0
+                            &&safe->audioEngine.getCurrentOutputSampleRate()==48000&&!safe->audioEngine.isPlaybackOutputHeld();
+                    };
+                    wizard->openSettings=[safe]{if(safe&&safe->workbench)safe->workbench->go(ui::WorkbenchPage::preferences);};
+                    wizard->switchOutput=[safe]{if(safe&&safe->workbench)safe->workbench->chooseHeadphones();};
+                    safe->personalModal=ui::StudioModal::show(*safe->workbench,studio::tr("내 귀에 맞는 입체음 찾기 (약 1분)"),std::move(wizard));
+                    return;
+                }
                 if(i==2){safe->spatialPage->stereoMeasurement().useStudioResult();return;}
                 if(i==1){safe->showSpatialImport();return;}
                 safe->spatialPage->xtcOverview().chooseWav();
@@ -2639,10 +2673,11 @@ private:
         action(1,"BRIR / HRIR WAV 가져오기  ·  공간 응답",editable);
         action(2,recent?"최근 양 귀 측정 결과 선택  ·  물리 XTC":"최근 양 귀 측정 결과 없음",editable&&recent&&!hp);
         action(3,"양 귀 측정으로 이동",true);
+        action(4,"60초 개인 HRTF 찾기...",editable);
         auto* note=new juce::Label();
         panel->addAndMakeVisible(note);
         note->setText(tr(hp?"물리 XTC와 최근 4채널 측정은 스피커 출력에서 사용합니다.":"연결한 응답은 설계 화면에서 재생에 반영할 수 있습니다."),juce::dontSendNotification);
-        note->setJustificationType(juce::Justification::centred);note->setBounds(6,240,468,26);note->setFont(ui::StudioTheme::font(13));
+        note->setJustificationType(juce::Justification::centred);note->setBounds(6,288,468,26);note->setFont(ui::StudioTheme::font(13));
         materialModal=ui::StudioModal::show(*workbench,tr("BRIR·HRIR 재료 장착"),std::move(panel));
         if(materialModal)
         {
@@ -3035,6 +3070,8 @@ bool ProcessorWindow::showUxLabReviewRoute(const juce::String& route)
 }
 juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
 {
+    if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--wave9-review"))
+        return {"wave9-xtc","wave9-rc","wave9-spatial","wave9-hrtf-modal"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--phase5-review"))
         return {"rev5-devices","rev5-routing","rev5-spatial","rev5-spatial-dark","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side",
                 "rev5-tracking","rev5-tracking-scroll","rev5-rc","rev5-xtc","rev5-peaks","rev5-xtc-report","rev5-measurement","rev5-omni","rev5-sequential","rev5-materials","rev5-import",

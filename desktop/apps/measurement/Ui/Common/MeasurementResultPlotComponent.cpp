@@ -62,10 +62,10 @@ MeasurementResultPlotComponent::MeasurementResultPlotComponent()
     addChildComponent (smoothingSelector);
     smoothingSelector.setComponentID ("magnitudeDisplaySmoothing");
     int id = 1;
-    for (const auto* text : { "Off", "1/48 Oct", "1/24 Oct", "1/12 Oct", "1/6 Oct", "1/3 Oct" })
-        smoothingSelector.addItem (text, id++);
+    for (const auto* text : { "끄기", "1/48 옥타브", "1/24 옥타브", "1/12 옥타브", "1/6 옥타브", "1/3 옥타브" })
+        smoothingSelector.addItem (juce::String::fromUTF8(text), id++);
     smoothingSelector.setSelectedId (smoothingComboId (smoothing), juce::dontSendNotification);
-    smoothingSelector.setTooltip ("Display smoothing only. Impulse data and generated filters are unchanged.");
+    smoothingSelector.setTooltip (juce::String::fromUTF8("그래프에만 적용됩니다. 측정값과 필터는 그대로 유지됩니다."));
     smoothingSelector.onChange = [this]
     {
         setMagnitudeSmoothing (smoothingModeFromComboId (smoothingSelector.getSelectedId()));

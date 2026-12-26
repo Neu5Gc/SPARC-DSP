@@ -30,7 +30,11 @@ inline juce::File profileRoot()
     return root;
 }
 inline juce::File dataRoot()
-{ return isReviewMode() ? profileRoot().getChildFile ("Review") : profileRoot(); }
+{
+    if(isReviewMode() && juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--wave9-review"))
+        return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("Wave9Review");
+    return isReviewMode() ? profileRoot().getChildFile ("Review") : profileRoot();
+}
 inline juce::File projectDirectory() { return dataRoot().getChildFile ("Projects"); }
 inline juce::String instanceLockName (bool capture)
 { return juce::String ("SPARC_DSP_DESKTOP_Open") + (capture ? "_capture" : "_processor") + (isReviewMode() ? "_review" : ""); }

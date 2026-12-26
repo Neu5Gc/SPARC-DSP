@@ -377,6 +377,12 @@ struct ProcessorApplication::ReviewCapture final : private juce::Timer
             for (const auto& route : routes)
                 frames.push_back ({ route, 1280, 900, 1.0f });
         }
+        if(juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--wave9-review"))
+        {
+            frames.clear();
+            for(const auto width:{1280,1920})
+                for(const auto& route:routes)frames.push_back({route,width,width==1280?900:1080,1.f});
+        }
         juce::Array<juce::var> routeNames;
         for (const auto& frame : frames) routeNames.addIfNotAlreadyThere (frame.route);
         o->setProperty ("requiredRoutes", routeNames);

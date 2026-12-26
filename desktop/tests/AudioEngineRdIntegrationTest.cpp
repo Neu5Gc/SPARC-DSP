@@ -18,6 +18,9 @@
 #include "Audio/Engine/AudioEngine.h"
 #include "Routing/PlaybackOutputState.h"
 #include "VirtualRoomFixture.h"
+#include "Ui/MainWindow/ListeningWizards.h"
+#include "Ui/MainWindow/StudioTheme.h"
+#include "Ui/Xtc/StudioXtc.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -197,6 +200,124 @@ struct AudioEngineTestAccess
         CHECK(e.getNextGenSigma().flags&head_tracking::PoseUncertaintySnapshot::invalid);
         CHECK(e.spatialGraph->upmixOutput().getMagnitude(2,0,128)==0);
         CHECK(std::abs(outL[127]-base)<1.e-6f);
+        // Audition only on headphones. Check transitions and cancel through
+        // real device callbacks, including the short (63 sample) tail.
+        e.speakerModeSelected=false;
+        e.selectPersonalProfile(4);
+        CHECK(std::abs(cycle()-base)<1.e-6f);
+        e.selectPersonalProfile(-1);
+        e.setPlaybackOutputGains(playbackOutputGains(output),true);
+        const float dry=cycle();
+        for(int id=0;id<9;++id)
+        {
+            e.selectPersonalProfile(id);
+            CHECK(std::abs(cycle()-dry)>.001f);
+            CHECK(e.auditioned(id));
+        }
+        e.selectPersonalProfile(-1);
+        CHECK(std::abs(cycle()-dry)<1.e-6f);
+        counting=false;
+        {
+            ui::StudioTheme theme;
+            bool hp=false,device=false;
+            studio::PersonalListening wizard(e,[&]{return hp&&device;});
+            wizard.setLookAndFeel(&theme);
+            wizard.headphones=[&]{return hp;};
+            wizard.connected=[&]{return device;};
+            wizard.switchOutput=[&]{hp=true;};
+            wizard.timerCallback();
+            CHECK(wizard.output.isVisible() && wizard.settings.isVisible() && !wizard.listen[0].isVisible());
+            wizard.output.onClick();
+            CHECK(!wizard.output.isVisible() && wizard.settings.isVisible());
+            device=true;
+            wizard.timerCallback();
+            CHECK(wizard.listen[0].isVisible() && !wizard.settings.isVisible());
+            for(int i=0;i<8;++i)
+            {
+                const auto pair=wizard.selector.pendingPair();
+                for(auto& button:wizard.listen)
+                {
+                    button.onClick();
+                    counting=true;cycle();counting=false;
+                    wizard.timerCallback();
+                }
+                CHECK(wizard.skip.isEnabled());
+                if(i==0 && std::getenv("SPARC_WAVE9_CAPTURE"))
+                {
+                    juce::Image image(juce::Image::RGB,wizard.getWidth(),wizard.getHeight(),true);
+                    {
+                        juce::Graphics g(image);
+                        g.fillAll(ui::cardColour());
+                        wizard.paintEntireComponent(g,true);
+                    }
+                    juce::MemoryOutputStream png;
+                    CHECK(juce::PNGImageFormat().writeImageToStream(image,png));
+                    CHECK(juce::File::getCurrentWorkingDirectory().getChildFile("wave9-compare.png")
+                        .replaceWithData(png.getData(),png.getDataSize()));
+                }
+                wizard.skip.onClick();
+                CHECK(wizard.selector.completed()==i+1 && wizard.selector.answered()==0);
+                CHECK(pair!=wizard.selector.pendingPair());
+                for(double probability:wizard.posterior)CHECK(probability==1./9.);
+            }
+            CHECK(wizard.finished && !wizard.apply.isVisible() && wizard.restart.isVisible());
+            wizard.restart.onClick();
+            CHECK(wizard.selector.completed()==0);
+            for(int i=0;i<8;++i)
+            {
+                CHECK(!wizard.prefer[0].isEnabled());
+                for(auto& button:wizard.listen)
+                {
+                    button.onClick();
+                    counting=true;cycle();counting=false;
+                    wizard.timerCallback();
+                }
+                CHECK(wizard.prefer[0].isEnabled());
+                wizard.prefer[i%2].onClick();
+            }
+            CHECK(wizard.winner>=0 && wizard.apply.isVisible());
+            wizard.apply.onClick();
+        }
+        const int applied=e.personalProfile();
+        CHECK(applied>=0);
+        {
+            studio::PersonalListening wizard(e,[]{return true;});
+            wizard.listen[0].onClick();
+        }
+        CHECK(e.personalProfile()==applied);
+        e.selectPersonalProfile(-1);
+        cycle();
+        e.setPlaybackOutputGains(playbackOutputGains(output),false);
+        e.speakerModeSelected=true;
+        cycle();
+        std::shared_ptr<BrirData> modeFixture;
+        {
+            std::array<std::vector<float>,4> ir;
+            for(int c=0;c<4;++c)
+            {
+                ir[c].resize(512);
+                const bool direct=c==0||c==3;
+                ir[c][direct?100:112]=direct?1.f:.6f;
+                ir[c][350]=.3f;
+            }
+            auto brir=BrirData::createFromChannels("stereo",48000,std::move(ir));
+            CHECK(brir);
+            modeFixture=brir;
+            using Mode=AudioEngine::ListeningMode;
+            const auto seat=[&](Mode mode)
+            {
+                auto bank=StudioXtc::makeBank(*brir,mode==Mode::livingRoom);
+                CHECK(bank && e.selectListeningMode(mode,bank));
+                counting=true;
+                const auto level=cycle();
+                counting=false;
+                return level;
+            };
+            const auto front=seat(Mode::front),protectedRoom=seat(Mode::livingRoom),tracked=seat(Mode::tracking);
+            CHECK(front<protectedRoom && protectedRoom<tracked && std::abs(tracked-base)<1.e-5f);
+            std::printf("wizard=%d front=%g room=%g tracking=%g\n",applied,front,protectedRoom,tracked);
+        }
+        counting=true;
         static VirtualRoomFixture fixture;
         CHECK(fixture.setup());
         float h[4*AudioEngine::StereoPipeline::Beat::activeTaps]{};
@@ -260,6 +381,63 @@ struct AudioEngineTestAccess
             cycle();
         }
         counting=false;
+        if(std::getenv("SPARC_WAVE9_CAPTURE"))
+        {
+            e.speakerModeSelected=false;
+            e.setPlaybackOutputGains(playbackOutputGains(output),true);
+            const auto fixtures=juce::File::getCurrentWorkingDirectory().getChildFile("wave9-room");
+            if(fixtures.isDirectory())
+            {
+                const auto files=fixtures.findChildFiles(juce::File::findFiles,false,"*.wav");
+                const auto result=studio::RoomPreview::solve(files);
+                CHECK(result.result.profile.channels==3);
+                CHECK(result.result.profile.channel[1].gain<0);
+                CHECK(result.result.crossoverHz>=60 && result.result.crossoverHz<=120);
+                std::printf("room preview crossover=%d Hz, middle channel inverted\n",result.result.crossoverHz);
+            }
+            std::array<double,750> times{};
+            for(int take=0;take<3;++take)
+            {
+                auto* file=std::fopen(take==2?"seats.f32":take?"personal.f32":"reference.f32","wb");
+                if(take==2)
+                {
+                    e.speakerModeSelected=true;
+                    e.setPlaybackOutputGains(playbackOutputGains(output),false);
+                    e.setNextGenDspSettings({false,false,false,true});
+                    CHECK(e.selectListeningMode(AudioEngine::ListeningMode::front,StudioXtc::makeBank(*modeFixture,false)));
+                }
+                CHECK(file);
+                e.selectPersonalProfile(-1);
+                std::fill_n(left,cap,0.f);std::fill_n(right,cap,0.f);
+                cycle();
+                unsigned seed=11;
+                for(int b=0;b<750;++b)
+                {
+                    if(take==1 && b%75==0)e.selectPersonalProfile(b/75-1);
+                    if(take==2 && b==375)
+                        CHECK(e.selectListeningMode(AudioEngine::ListeningMode::livingRoom,StudioXtc::makeBank(*modeFixture,true)));
+                    for(int i=0;i<128;++i)
+                    {
+                        const auto noise=[&](){seed=1664525u*seed+1013904223u;return float(int(seed>>16)-32768)*.000003f;};
+                        left[i]=noise();right[i]=noise();
+                    }
+                    counting=true;
+                    const auto t0=std::chrono::steady_clock::now();
+                    block(128);
+                    times[b]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count();
+                    counting=false;
+                    for(int i=0;i<128;++i)
+                    {
+                        const float pair[]{outL[i],outR[i]};
+                        CHECK(std::fwrite(pair,sizeof(pair),1,file)==1);
+                    }
+                }
+                std::fclose(file);
+                std::sort(times.begin(),times.end());
+                std::printf("take%d_p99_us=%.3f\n",take,times[742]);
+            }
+
+        }
         std::printf("near=%g room=%g\n",nearLevel,roomLevel);
         std::printf("dual=%g fine=%g wet=%g safe=%g restored=%g sigma=%g->%g flags=%u new=%u\n",
             dual,fine,wet,safe,restored,good.sigma_pos_mm,bad.sigma_pos_mm,bad.flags,allocations);

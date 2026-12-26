@@ -7,10 +7,77 @@ namespace xtc
 {
 class StudioXtc final:public juce::Component,private juce::Timer
 {
+    friend struct AudioEngineTestAccess;
     MainComponent& expert;
     AudioEngine& engine;
     spatial::SpatialRendererComponent& renderer;
     studio::Button load{"BRIR WAV 가져오기",true},result{"측정 결과에서 선택"},remove{"소스 제거"},apply{"재생에 반영",true};
+    using Mode=AudioEngine::ListeningMode;
+    using Beat=AudioEngine::StereoPipeline::Beat;
+    struct SeatCard final : juce::TextButton
+    {
+        juce::String description;
+        void paintButton(juce::Graphics& g,bool over,bool down) override
+        {
+            const bool selected=getToggleState();
+            auto box=getLocalBounds().toFloat().reduced(1);
+            g.setOpacity(isEnabled()?1.f:.6f);
+            g.setColour(selected?ui::selectionColour():over||down?ui::bodyColour():ui::cardColour());
+            g.fillRoundedRectangle(box,9.f);
+            g.setColour(selected||hasKeyboardFocus(true)?ui::signalColour():over?ui::strongBorderColour():ui::borderColour());
+            g.drawRoundedRectangle(box,9.f,selected?2.f:1.f);
+            g.setColour(selected?ui::signalColour():ui::metaColour());
+            g.drawEllipse(16.f,15.f,14.f,14.f,1.5f);
+            if(selected)g.fillEllipse(19.f,18.f,8.f,8.f);
+            g.setColour(ui::textColour());
+            g.setFont(juce::FontOptions(16.f,juce::Font::bold));
+            g.drawText(getButtonText(),40,6,getWidth()-52,32,juce::Justification::centredLeft);
+            g.setColour(ui::mutedTextColour());
+            g.setFont(juce::FontOptions(15.f));
+            g.drawFittedText(description,16,39,getWidth()-30,getHeight()-46,juce::Justification::topLeft,2,.9f);
+        }
+    };
+    std::array<SeatCard,3> seats;
+    Mode mode=Mode::front;
+    std::shared_ptr<BrirData> installed;
+    bool modeReady=true;
+    // A bounded first-order inverse of the two measured cross paths.
+    // In reflective rooms reduce the correction as late energy increases.
+    static Beat::Bank makeBank(const BrirData& data,bool protective)
+    {
+        if(data.getSampleRate()!=48000)return {};
+        float matrix[4*Beat::activeTaps]{};
+        matrix[0]=matrix[3]=1.f;
+        const auto peak=[](const auto& v){
+            return int(std::max_element(v.begin(),v.end(),[](float a,float b){return std::abs(a)<std::abs(b);})-v.begin());
+        };
+        for(int input=0;input<2;++input)
+        {
+            const auto& direct=data.getChannel(ResponseChannel(input?0:3));
+            const auto& cross=data.getChannel(ResponseChannel(input?2:1));
+            if(direct.empty()||cross.empty())return {};
+            const int d=peak(direct),x=peak(cross),lag=x-d;
+            if(lag<0||lag>=Beat::activeTaps||std::abs(direct[d])<1.e-8f)return {};
+            double energy=0,late=0;
+            for(int k=0;k<int(cross.size());++k)
+            {
+                const double e=double(cross[k])*cross[k];
+                energy+=e;
+                if(k>x+96)late+=e;
+            }
+            const float limit=protective?float(.15/(1.+late/std::max(energy,1.e-15))):.30f;
+            matrix[4*lag+2-input]=-juce::jlimit(-limit,limit,cross[x]/direct[d]);
+        }
+        return Beat::Bank::certifyR3(matrix,std::size(matrix));
+    }
+    void updateSeat()
+    {
+        for(int i=0;i<3;++i)seats[i].setToggleState(i==int(mode),juce::dontSendNotification);
+        const bool fixed=installed && mode!=Mode::tracking;
+        const auto bank=fixed?makeBank(*installed,mode==Mode::livingRoom):Beat::Bank{};
+        modeReady=engine.selectListeningMode(mode,bank)&&(!fixed||bool(bank));
+        repaint();
+    }
     studio::Button reset{"피크 초기화"},clear{"기록 초기화"};
     studio::Fold diagnosis{"상세 진단"},advanced{"전문 XTC 설정"};
     studio::Meters meters;
@@ -33,13 +100,19 @@ class StudioXtc final:public juce::Component,private juce::Timer
             apply.setButtonText(studio::tr(active?"XTC 끄기":"재생에 반영"));
             resized();repaint();
         }
+        for(auto& button:seats)button.setEnabled(selection.editable&&!expert.designJobInFlight);
+        // Staging a different WAV must not change the playing filter.
+        const auto current=(selection.xtc||selection.stereoXtc)&&!engine.isXtcBypassed()
+            &&engine.hasActiveFilters()&&expert.isPersonalizedStaticModeSelected()&&!expert.designJobInFlight
+            ?expert.getMeasurement():nullptr;
+        if(installed!=current){installed=current;updateSeat();}
         apply.setEnabled(selection.editable&&!expert.designJobInFlight);
         if(!draft&&!gain.isMouseButtonDown())gain.setValue(engine.studioGainDb(),juce::dontSendNotification);
     }
     void timerCallback() override
     {
-        if(!isShowing()){stopTimer();return;}
         sync();
+        if(!isShowing())return;
         meters.update(juce::Decibels::gainToDecibels(engine.takeStudioPeak(0),-160.f),
                       juce::Decibels::gainToDecibels(engine.takeStudioPeak(1),-160.f));
         if(diagnosis.getToggleState())
@@ -97,6 +170,21 @@ public:
     {
         for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&remove,&apply,&gain,&meters,&reset,&clear,&diagnosis,&advanced,&message})
             addAndMakeVisible(c);
+        const char* titles[]={"정면 초정밀","잔향 거실 보호","이동 추적 안전"};
+        const char* descriptions[]={"정면에 앉아 들을 때 좌우 소리를 가장 또렷하게 분리",
+                                    "거실 울림이 있어도 원래 음색을 자연스럽게 유지",
+                                    "고개를 움직이거나 추적이 끊겨도 끊김 없이 보호"};
+        for(int i=0;i<3;++i)
+        {
+            auto& button=seats[i];
+            addAndMakeVisible(button);
+            button.setComponentID("studio.xtc.seat."+juce::String(i));
+            button.setButtonText(studio::tr(titles[i]));
+            button.description=studio::tr(descriptions[i]);
+            button.setDescription(button.description);
+            button.setToggleState(i==0,juce::dontSendNotification);
+            button.onClick=[this,i]{mode=Mode(i);updateSeat();};
+        }
         addChildComponent(expert);
         advanced.setComponentID("studio.xtc.expert");diagnosis.setComponentID("studio.xtc.diagnostics");
         load.setComponentID("studio.xtc.import");result.setComponentID("studio.xtc.result");
@@ -142,12 +230,14 @@ public:
     }
     void visibilityChanged() override
     {
-        if(isShowing()){sync();startTimerHz(24);}else stopTimer();
+        if(isShowing())sync();
+        // A design can finish after leaving this page.
+        startTimerHz(isShowing()?24:5);
     }
     bool expanded() const {return advanced.getToggleState();}
     int preferredHeight(int width) const
     {
-        return 548+(diagnosis.getToggleState()?52:0)+(expanded()?expert.getPreferredContentHeight(width)+12:0);
+        return 600+(diagnosis.getToggleState()?52:0)+(expanded()?expert.getPreferredContentHeight(width)+12:0);
     }
     void resized() override
     {
@@ -155,33 +245,41 @@ public:
         const bool ready=bool(shown);
         load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
-        load.setBounds(centre-200,202,190,38);result.setBounds(centre+4,202,196,38);
-        message.setBounds(20,242,w-40,30);
-        remove.setBounds(w-140,116,120,38);gain.setBounds(116,159,w-140,38);apply.setBounds(22,210,w-44,38);
-        reset.setBounds(w-152,298,130,38);meters.setBounds(22,342,w-44,88);
-        diagnosis.setBounds(0,436,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,486,130,38);
-        advanced.setBounds(0,494+extra,w,48);
+        const int stride=(w-44+12)/3;
+        for(int i=0;i<3;++i)
+        {
+            const int x=22+i*stride;
+            seats[i].setBounds(x,218,i==2?w-22-x:stride-12,90);
+        }
+        load.setBounds(centre-200,158,190,38);result.setBounds(centre+4,158,196,38);
+        message.setBounds(20,194,w-40,22);
+        remove.setBounds(w-140,104,120,38);gain.setBounds(116,158,w-336,38);apply.setBounds(w-200,158,178,38);
+        reset.setBounds(w-152,350,130,38);meters.setBounds(22,394,w-44,88);
+        diagnosis.setBounds(0,488,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,538,130,38);
+        advanced.setBounds(0,546+extra,w,48);
         expert.setVisible(expanded());
-        if(expanded())expert.setBounds(0,560+extra,w,expert.getPreferredContentHeight(w));
+        if(expanded())expert.setBounds(0,612+extra,w,expert.getPreferredContentHeight(w));
     }
     void paint(juce::Graphics& g) override
     {
         using namespace studio;
         const int w=getWidth();
         steps(g,{0,0,w,56},!shown?1:active?3:2,{"BRIR 소스 준비","설계 검토","재생 반영"});
-        card(g,{0,70,w,204},shown?tr("설계 검토"):juce::String());
+        card(g,{0,70,w,256},shown?tr("설계 검토"):juce::String());
         if(!shown)
         {
-            text(g,tr("BRIR 소스를 준비하세요"),{0,108,w,36},22,true,juce::Justification::centred);
-            text(g,tr("두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다."),{10,150,w-20,30},16,false,juce::Justification::centred);
+            text(g,tr("BRIR 소스를 준비하세요"),{0,82,w,36},22,true,juce::Justification::centred);
+            text(g,tr("두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다."),{10,118,w-20,30},16,false,juce::Justification::centred);
         }
         else
         {
             text(g,name,{22,116,w-180,30});
             text(g,tr("보정 이득"),{22,159,92,36});
         }
-        card(g,{0,288,w,146},tr("실시간 출력 피크"));
-        if(diagnosis.getToggleState())text(g,counts,{22,484,w-190,40});
+        if(!modeReady&&shown)
+            text(g,tr("응답의 형식과 좌우 도착 순서를 확인하세요."),{22,196,w-44,22},15,false,juce::Justification::centred);
+        card(g,{0,340,w,146},tr("실시간 출력 피크"));
+        if(diagnosis.getToggleState())text(g,counts,{22,536,w-190,40});
     }
 };
 }

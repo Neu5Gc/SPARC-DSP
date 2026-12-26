@@ -214,6 +214,11 @@ public:
         addAndMakeVisible(bodyViewport);bodyViewport.setComponentID("workbench.bodyViewport");
         bodyViewport.setViewedComponent(&body,false);bodyViewport.setScrollBarsShown(true,true);
         bodyViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);body.addAndMakeVisible(host);body.addChildComponent(playbackContext);
+        addChildComponent(autoRoom);
+        stylePrimaryButton(autoRoom);
+        autoRoom.setButtonText(juce::String::fromUTF8("자동 보정 시작"));
+        autoRoom.setComponentID("studio.room.auto");
+        autoRoom.onClick=[this]{if(openRoom)openRoom();};
         const char* stages[]={"① 장치·입출력","② BRIR·HRIR 재료","③ 공간 구성","④ 룸·스피커 보정","⑤ XTC"};
         for(int i=0;i<5;++i)
         {
@@ -248,7 +253,7 @@ public:
             b.setButtonText(juce::String::fromUTF8(i?"헤드폰":"스피커"));
             b.onClick=[this,i]{if(!controller.editsLocked())selectOutputExplicit((PlaybackOutputType)i);};
         }
-        addChildComponent(xtcBadge);xtcBadge.setJustificationType(juce::Justification::centred);
+        addChildComponent(xtcBadge);xtcBadge.setJustificationType(juce::Justification::centredLeft);
         for(auto* button:{&trackingChip,&xtcMode,&channelTab,&extraLevels})
         {addChildComponent(button);styleSecondaryButton(*button);}
         channelTab.setButtonText(juce::String::fromUTF8("채널 배정"));
@@ -408,7 +413,8 @@ public:
     }
     ~SignalWorkbench() override
     {shortcuts.setLookAndFeel(nullptr);stopTimer();sharedEditors.reset();bodyViewport.setViewedComponent(nullptr,false);functionViewport.setViewedComponent(nullptr,false);body.removeChildComponent(&host);if(outputAssignments)body.removeChildComponent(outputAssignments.getComponent());}
-    std::function<void()> openMaterials;
+    void chooseHeadphones(){selectOutputExplicit(PlaybackOutputType::headphones);}
+    std::function<void()> openMaterials,openRoom;
     void showMaterialStep(bool open)
     {
         materialStep=open;
@@ -425,6 +431,7 @@ public:
     std::function<void(bool)> themeChanged;
     std::function<void(juce::String)> displayMode;
     juce::Label xtcBadge;
+    bool xtcLive=false;
     void setDark(bool dark)
     {
         const bool changed=studioDark!=dark;
@@ -619,6 +626,13 @@ public:
         auto heading=editor.removeFromTop(trackingPage?0:39);
         if(current.page==P::playback)details.setBounds(heading.removeFromRight(134).reduced(0,4));
         const auto selected=menuFor(current.page);
+        autoRoom.setVisible(selected==Menu::correction&&!headphones);
+        if(autoRoom.isVisible())
+        {
+            heading.removeFromRight(bodyViewport.getScrollBarThickness());
+            autoRoom.setBounds(heading.removeFromRight(192).withHeight(38));
+            autoRoom.setEnabled(!controller.editsLocked());
+        }
         const bool xtcPage=selected==Menu::xtc;
         const bool withTracker=xtcPage||selected==Menu::space;
         trackingChip.setVisible(withTracker);xtcMode.setVisible(xtcPage);
@@ -631,7 +645,7 @@ public:
             {
                 xtcMode.setBounds(chips.removeFromLeft(178));
                 chips.removeFromRight(bodyViewport.getScrollBarThickness());
-                xtcBadge.setBounds(chips.removeFromRight(158));
+                xtcBadge.setBounds(chips.removeFromRight(xtcLive?154:94));
             }
             heading.setWidth(xtcPage?186:110);
         }
@@ -766,8 +780,8 @@ public:
         graphics.setColour(palette.bar());graphics.fillRect(dockBounds.withHeight(34));
         if(xtcBadge.isVisible())
         {
-            graphics.setColour(palette.choice());
-            graphics.fillRoundedRectangle(xtcBadge.getBounds().toFloat(),14.f);
+            graphics.setColour(xtcLive?okColour():metaColour());
+            graphics.fillEllipse(float(xtcBadge.getX()-12),float(xtcBadge.getBounds().getCentreY()-4),8.f,8.f);
         }
         for(auto well:{deviceWell,modeWell,segmentWell,channelWell})
         {
@@ -846,6 +860,12 @@ public:
         if(readDockStatus)
         {
             auto health=readDockStatus();
+            if(xtcLive!=health.xtcLive)
+            {
+                xtcLive=health.xtcLive;
+                resized();
+                repaint();
+            }
             xtcBadge.setText(juce::String::fromUTF8(health.xtcLive?(health.stereoXtc?"스테레오 XTC 적용 중":"공간음향 XTC 적용 중"):"XTC 미적용"),juce::dontSendNotification);
             trackingChip.setButtonText(juce::String::fromUTF8(health.trackerReceiving?"머리 추적: 수신 중 · 보기":health.trackerEnabled?"머리 추적: 대기 · 확인":"머리 추적: 꺼짐 · 연결"));
             connection.getProperties().set("connected",health.connected);
@@ -1345,7 +1365,7 @@ private:
     std::array<FlowStep,5> flow;
     std::array<juce::TextButton,2> methods,outputButtons;
     juce::Rectangle<int> tabBounds,segmentWell,channelWell;
-    juce::TextButton details,connection,channelTab,trackingChip,xtcMode,extraLevels;
+    juce::TextButton autoRoom,details,connection,channelTab,trackingChip,xtcMode,extraLevels;
     float peaks[2]{-160.f,-160.f};
     juce::Rectangle<int> meters,deviceWell,modeWell;
     juce::Component body,functionContent;juce::Viewport bodyViewport,functionViewport;

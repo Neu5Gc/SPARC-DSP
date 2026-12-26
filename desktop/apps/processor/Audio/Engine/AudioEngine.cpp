@@ -182,6 +182,17 @@ struct AudioEngine::RoutingFrontEndRuntime
     InputStageProcessor inputStage, upper;
 };
 
+bool AudioEngine::selectListeningMode(ListeningMode mode,const StereoPipeline::Beat::Bank& bank)
+{
+    // Bank certification runs before this short, control-thread publication.
+    const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+    const bool fixed=mode!=ListeningMode::tracking && bool(bank);
+    if(fixed && !installNextGenBeat(bank))return false;
+    if(!setNextGenStereo({StereoPipeline::Space::off,fixed}))return false;
+    useStaticSeat.store(fixed);
+    return true;
+}
+
 void AudioEngine::setNextGenDspSettings(NextGenDspSettings s) noexcept
 {
     nextGenBits.store(s.bits());
@@ -3406,10 +3417,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         &&!xtcBypassed.load()&&!staticFilterTransitionActive;
     if(!anchorAllowed)outputChainProcessor.resetAnchor();
     const bool anchorActive=anchorAllowed&&outputChainProcessor.renderAnchor(programBusBlock,postXtcBlock,
-        callbackPose,callbackSettings.anchorXtcRenderer);
+        callbackPose,callbackSettings.anchorXtcRenderer&&!useStaticSeat.load());
     if (stereoAllowed)
         stereoPipeline->processBeat(programBusBlock.getReadPointer(0), programBusBlock.getReadPointer(1),
             postXtcBlock.getWritePointer(0), postXtcBlock.getWritePointer(1), numSamples, anchorAllowed);
+    if(!measurementActive && headphoneOutput.load() && !isPlaybackOutputHeld() && callbackSampleRate.load()==48000.
+       && postXtcBlock.getNumChannels()>=2)
+        personal.process(postXtcBlock.getWritePointer(0),postXtcBlock.getWritePointer(1),numSamples);
+    else if(personal.heard.load()!=-1 || personal.selected.load()!=-1)personal.reset();
     if(!unifiedScene)observeChain(5,postXtcBlock);
     if(spatialGraph&&spatialEnabled.load()&&spatialEnableMix>=1.f)for(int i=0;i<4;++i)
     {const auto& stage=spatialGraph->stageDiagnostics()[(size_t)i];chainPeaks[(size_t)i+1].peak=juce::Decibels::decibelsToGain(stage.peakDb,-160.f);if(stage.state==3)++chainPeaks[(size_t)i+1].nonFiniteSamples;}
@@ -3858,6 +3873,7 @@ void AudioEngine::audioDeviceStopped()
 void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockSize)
 {
     cancelSpatialModeForDevice();
+    personal.reset();
     stereoPipeline->prepare(sampleRate, maximumBlockSize);
     inputPeaks.clear();
     refreshOutputTransport (true);

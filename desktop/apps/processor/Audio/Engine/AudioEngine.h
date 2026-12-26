@@ -2,6 +2,7 @@
 
 #include "JuceIncludes.h"
 #include "Spatialization/NextGenStereoPipeline.h"
+#include "PersonalStereo.h"
 #include "ChainHeadroomMonitor.h"
 #include "InputPeakBank.h"
 #include "AtmosProgrammeGain.h"
@@ -124,6 +125,15 @@ public:
     bool installNextGenRoom(const spatial::VirtualRoomBank& bank) noexcept {return stereoPipeline->installRoom(bank);}
     bool installNextGenBeat(const StereoPipeline::Beat::Bank& bank) noexcept {return stereoPipeline->setBeatBank(bank);}
     bool setNextGenStereo(StereoPipeline::Config c) noexcept {return stereoPipeline->setConfig(c);}
+    enum class ListeningMode { front, livingRoom, tracking };
+    bool selectListeningMode(ListeningMode, const StereoPipeline::Beat::Bank&);
+    int personalProfile() const noexcept {return personal.selected.load();}
+    void selectPersonalProfile(int id) noexcept
+    {
+        personal.heard.store(-1);
+        personal.selected.store(id>=0 && id<9?id:-1);
+    }
+    bool auditioned(int id) const noexcept {return personal.heard.load()==id && recentProgramBusPeakDb.load()>-75.f;}
     void setNextGenDspSettings(NextGenDspSettings) noexcept;
     NextGenDspSettings getNextGenDspSettings() const noexcept;
     NextGenSigma getNextGenSigma() const noexcept;
@@ -343,8 +353,11 @@ public:
     void setPlaybackOutputManaged(bool value) noexcept{playbackOutputManaged.store(value);}
     bool needsPlaybackOutputRevalidation() const noexcept{return playbackOutputRevalidation.load();}
     void acknowledgePlaybackOutputRevalidation() noexcept{playbackOutputRevalidation.store(false);}
-    void setPlaybackOutputGains(const std::array<float,32>& gains) noexcept
-    {for(size_t i=0;i<gains.size();++i)playbackOutputGains[i].store(std::isfinite(gains[i])?std::clamp(gains[i],0.f,1.f):0.f,std::memory_order_release);}
+    void setPlaybackOutputGains(const std::array<float,32>& gains,bool headphones=false) noexcept
+    {
+        headphoneOutput.store(headphones);
+        for(size_t i=0;i<gains.size();++i)playbackOutputGains[i].store(std::isfinite(gains[i])?std::clamp(gains[i],0.f,1.f):0.f,std::memory_order_release);
+    }
     void setSystemPresetMuted(bool mute) noexcept { systemPresetMuteRequested.store(mute); }
     bool isAudioDeviceRunning() const noexcept { return audioDeviceRunning.load (std::memory_order_acquire); }
     bool isSystemPresetMuteSettled() const noexcept { return systemPresetMuteRequested.load() && (systemPresetGain.load() <= 0.000001f || !audioDeviceRunning.load()); }
@@ -434,6 +447,9 @@ public:
 private:
     static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
+    PersonalStereo personal;
+    std::atomic<bool> headphoneOutput{false};
+    std::atomic<bool> useStaticSeat{false};
     std::atomic<unsigned> nextGenBits{NextGenDspSettings{}.bits()};
     std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
     head_tracking::RobustPoseTracker poseTracker;

@@ -126,7 +126,7 @@ struct StudioTheme final : public SparcLookAndFeel
         auto bounds=b.getLocalBounds().reduced(3,0);
         if(b.getComponentID()=="workbench.connection")
         {
-            g.setColour(bool(b.getProperties()["connected"])?okColour():metaColour());
+            g.setColour(bool(b.getProperties()["connected"])?okColour():studioColour(0xffd97706,0xffd97706));
             g.fillEllipse(12.f,b.getHeight()*.5f-4.f,8.f,8.f);
             g.setColour(ink());bounds.removeFromLeft(14);
         }

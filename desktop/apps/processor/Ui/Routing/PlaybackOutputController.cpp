@@ -147,7 +147,7 @@ void PlaybackOutputController::migrate()
     if(data.selected==PlaybackOutputType::headphones)
     {bank.includedSubCount=bank.includedTrCount=0;engine.setPlaybackOutputHeld(true);pending=true;bankInstalled=false;}
     retainDeclaredOptionalCounts(data);
-    engine.setPlaybackOutputGains(playbackOutputGains(data));
+    engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     retainedRouting=engine.getRoutingState();retainedType=data.selected;
 }
 void PlaybackOutputController::captureActive()
@@ -231,7 +231,7 @@ void PlaybackOutputController::restore(const persistence::SystemPresetSnapshot& 
     const auto actual=engine.getRoutingState();const auto desired=playbackOutputRouting(data,actual);
     const bool matches=(!accepted.graph||retainedType==data.selected)&&(!snapshot.playbackOutputs||persistence::serialiseRoutingState(actual)==persistence::serialiseRoutingState(desired));
     installing=false;pending=!matches||data.active().mimoEnabled||engine.matrixCorrectionStatus().active;waiting=false;bankInstalled=matches;observedRoute=engine.getRoutingRevision();observedRoom=workspace->changeRevision();
-    engine.setPlaybackOutputGains(playbackOutputGains(data));
+    engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     const auto error=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
     engine.setPlaybackOutputHeld(error.isNotEmpty()||pending);syncEditDestination();setMessage(error);++editRevision;sendChangeMessage();
 }
@@ -239,7 +239,7 @@ void PlaybackOutputController::setMessage(juce::String text)
 {if(message!=text){message=std::move(text);sendChangeMessage();}}
 void PlaybackOutputController::changed(bool route)
 {
-    ++editRevision;engine.setPlaybackOutputGains(playbackOutputGains(data));
+    ++editRevision;engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     if(route){cancelMatrixPreparation();destinationRequestFailed=destinationRequestWasBusy=false;engine.setPlaybackOutputHeld(true);pending=true;waiting=false;bankInstalled=false;}
     sendChangeMessage();
 }

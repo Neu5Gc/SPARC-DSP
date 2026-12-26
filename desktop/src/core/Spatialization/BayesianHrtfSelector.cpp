@@ -159,7 +159,7 @@ bool BayesianHrtfSelector::prepare(const Catalog& catalog, double* posterior,
 void BayesianHrtfSelector::reset() noexcept
 {
     pending = -1;
-    count = 0;
+    count = skipped = 0;
     if (p)
         std::fill_n(p, data.n, 1.0 / data.n);
 }
@@ -209,6 +209,15 @@ int BayesianHrtfSelector::ask() noexcept
         }
     }
     return pending;
+}
+
+bool BayesianHrtfSelector::skip() noexcept
+{
+    if (pending < 0) return false;
+    used[count++] = pending;
+    ++skipped;
+    pending = -1;
+    return true;
 }
 
 bool BayesianHrtfSelector::answer(bool preferA) noexcept

@@ -59,7 +59,10 @@ public:
     int ask() noexcept; // stable pending pair index, -1 if inactive or exhausted
     Pair pendingPair() const noexcept { return pending < 0 ? Pair { -1, -1 } : data.ab[pending]; }
     bool answer(bool preferA) noexcept;
-    int answered() const noexcept { return count; }
+    // Consume a comparison without adding evidence to the posterior.
+    bool skip() noexcept;
+    int answered() const noexcept { return count-skipped; }
+    int completed() const noexcept { return count; }
     Recommendation result(int k = maxBlendProfiles) const noexcept;
 
     // Setup thread, one direction and ear at a time. Supply one dB spectrum
@@ -72,7 +75,7 @@ private:
     Catalog data;
     double* p = nullptr;
     std::array<int, maxQuestions> used {};
-    int count = 0, pending = -1;
+    int count = 0, skipped = 0, pending = -1;
     bool includeRisk = true;
 };
 }
