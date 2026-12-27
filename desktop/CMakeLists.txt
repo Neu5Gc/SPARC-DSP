@@ -126,6 +126,7 @@ function(xtc_apply_common_definitions target_name)
 endfunction()
 
 add_subdirectory(src/core)
+add_subdirectory(src/core/AdaptiveXtc)
 add_subdirectory(apps/processor/Audio/VirtualAvr)
 add_subdirectory(apps/processor)
 
@@ -144,5 +145,26 @@ if(BUILD_TESTING)
     add_test(NAME desktop_native_mimo COMMAND desktop_receiver_test --native-mimo)
     set_tests_properties(desktop_native_mimo PROPERTIES TIMEOUT 240)
     add_test(NAME desktop_xtc COMMAND desktop_receiver_test --xtc)
-    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test)
+    set(rd_tests RobustPoseTrackerTest DualPathUpmixerTest Fine32DynamicRendererTest
+                 AnchorXtcRendererTest UnifiedRdPipelineTest
+                 NearfieldDistanceProcessorTest BeatBacchXtcRendererTest
+                 DynamicVirtualRoomProcessorTest BayesianHrtfSelectorTest
+                 AutoRoomCalibratorTest ReverberantXtcRendererTest
+                 LowLatencyPartitionedConvolverTest UnifiedNextGenPipelineTest
+                 SpeakerProtectionProcessorTest HeadphoneHpTfProcessorTest VocalLockUpmixerTest
+                 MasterFlagshipXtcRendererTest BrirQualityVerifierTest FrontalExternalizationProcessorTest
+                 BlindBrirQualityVerifierTest SpeakerHeadphoneBridgeTest MultiRateXtcRendererTest
+                 AsymmetricRoomXtcRendererTest MultiListener3PersonXtcRendererTest MasterFlagshipV2RendererTest)
+    foreach(test IN LISTS rd_tests)
+        add_executable(${test} tests/${test}.cpp)
+        set_target_properties(${test} PROPERTIES CXX_STANDARD 17)
+        target_include_directories(${test} PRIVATE src/core/HeadTracking
+            src/core/Spatialization src/core/Xtc/Adaptive)
+        target_link_libraries(${test} PRIVATE xtc_core)
+        xtc_register_smoke_test(${test})
+    endforeach()
+    # Fine32 writes its standalone parity fixture relative to the working directory.
+    set_tests_properties(Fine32DynamicRendererTest PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(${rd_tests} PROPERTIES RUN_SERIAL TRUE)
+    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test ${rd_tests})
 endif()

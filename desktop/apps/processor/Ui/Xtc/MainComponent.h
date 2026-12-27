@@ -1,4 +1,5 @@
 #pragma once
+#include "../StudioModal.h"
 
 #include "JuceIncludes.h"
 #include "GeneratorSettingsComponent.h"
@@ -35,6 +36,7 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
+    friend class StudioXtc;
     using AnalysisStateChangedCallback = std::function<void()>;
 
     MainComponent (AppStateStore&, AudioEngine&, head_tracking::HeadTrackingService&,
@@ -232,7 +234,6 @@ private:
     void refreshBypassButton();
     void refreshDelayRange();
     void rebuildModeOptions();
-    void refreshPresetOptions();
     // A design job cannot be safely interrupted inside the solver. Mark its
     // result stale instead, then let the single worker finish before the
     // latest queued request starts.
@@ -254,10 +255,7 @@ private:
     void flushStateToStore (bool forceSave);
     adaptive::Settings buildCurrentSettings() const;
     XtcPreset buildCurrentPreset (juce::String name) const;
-    void applyPreset (const XtcPreset&, bool regenerate = true);
-    void savePresetAsNew();
-    void savePresetOverwrite();
-    void deleteSelectedPreset();
+    void restorePresetSettings (const XtcPreset&);
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
     void timerCallback() override;
     int getMeasurementCardHeight (int width) const;
@@ -320,6 +318,7 @@ private:
     juce::ThreadPool cacheLoadPool { 1 };
     MeasurementCacheLoadCoordinator cacheLoadCoordinator;
     std::atomic<int> latestDesignGeneration { 0 };
+    int studioApplyGeneration=-1;
     std::shared_ptr<std::atomic<bool>> designCancellation = std::make_shared<std::atomic<bool>>(false);
     std::uint64_t designInputRevision = 0;
     int activeHeadTrackedBankGeneration = 0;
@@ -336,8 +335,6 @@ private:
         HeadTrackedCleanBypassReason::none;
     std::unique_ptr<juce::FileChooser> measurementChooser;
     std::unique_ptr<juce::FileChooser> exportChooser;
-    std::vector<XtcPreset> xtcPresets;
-    juce::String selectedPresetName;
     juce::String baseStatusText;
     bool autoDesignRefreshPending = false;
     bool startupAutoGeneratePending = false;
@@ -363,8 +360,8 @@ private:
     double persistedAdaptiveWindowMs = 20.0;
     double persistedAdaptiveHopMs = 10.0;
     std::vector<double> persistedResidualCrossTargetBandsDb;
-    juce::Component::SafePointer<juce::DialogWindow> sharedHrirSettingsWindow;
-    juce::Component::SafePointer<juce::DialogWindow> sharedTrackingSettingsWindow;
+    juce::Component::SafePointer<ui::StudioModal> sharedHrirSettingsWindow;
+    juce::Component::SafePointer<ui::StudioModal> sharedTrackingSettingsWindow;
     juce::String headTrackedRuntimeStatus;
     uint32_t lastSlowTimerRefreshMs = 0;
 
@@ -377,10 +374,6 @@ private:
     juce::TextButton bypassXtcFilterButton { juce::String::fromUTF8("XTC 우회") };
     juce::ToggleButton muteLeftToggle { juce::String::fromUTF8("L 음소거") };
     juce::ToggleButton muteRightToggle { juce::String::fromUTF8("R 음소거") };
-    juce::TextButton newPresetButton { juce::String::fromUTF8("새 설정") };
-    juce::TextButton savePresetButton { juce::String::fromUTF8("저장") };
-    juce::TextButton deletePresetButton { juce::String::fromUTF8("삭제") };
-    juce::ComboBox presetBox;
 
     juce::TextEditor measurementSummaryEditor;
     juce::TextEditor statusEditor;
@@ -388,17 +381,16 @@ private:
     juce::TextButton sourceDetailsButton { juce::String::fromUTF8("소스 상세…") };
     juce::TextButton generationDetailsButton { juce::String::fromUTF8("생성 결과…") };
     juce::TextButton itdDetailsButton { juce::String::fromUTF8("ITD 결과…") };
-    juce::Component::SafePointer<juce::DialogWindow> diagnosticWindow;
+    juce::Component::SafePointer<ui::StudioModal> diagnosticWindow;
     juce::Label preampLabel;
     std::unique_ptr<RuntimePeakMeterComponent> runtimePeakMeter;
     juce::Slider preampSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
-    juce::Label trGainLabel;
-    juce::Slider trGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     double legacyBypassGainOffsetDb = 0.0;
     juce::Label bypassGainLabel;
     juce::Slider bypassGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     GeneratorSettingsComponent generatorControls;
     juce::Label filterLengthLabel;
+    juce::ToggleButton autoWindow { juce::String::fromUTF8("자동") };
     juce::ComboBox filterLengthBox;
     juce::Label designDelayLabel;
     juce::Label automaticDelayValue;

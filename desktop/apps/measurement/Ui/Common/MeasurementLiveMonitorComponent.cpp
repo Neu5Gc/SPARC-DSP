@@ -105,7 +105,7 @@ void MeasurementLiveMonitorComponent::rebuildLayout()
     auto area = getLocalBounds().reduced (10);
     area.removeFromTop (22);
 
-    const juce::Font labelFont { juce::FontOptions (14.0f) };
+    const juce::Font labelFont { juce::FontOptions (15.f) };
     auto widestAxisLabel = 0.0f;
     for (const auto db : { -90, -72, -54, -36, -18, 0 })
         widestAxisLabel = juce::jmax (widestAxisLabel,
@@ -204,7 +204,7 @@ void MeasurementLiveMonitorComponent::paint (juce::Graphics& g)
         if (numericReadoutsVisible && index < numericReadoutBounds.size())
         {
             auto readout = numericReadoutBounds[index].getSmallestIntegerContainer();
-            g.setFont (juce::FontOptions (14.0f));
+            g.setFont (juce::FontOptions (15.f));
             g.setColour (ui::textColour().withAlpha (0.84f));
             if (! observed)
             {
@@ -236,7 +236,7 @@ void MeasurementLiveMonitorComponent::paint (juce::Graphics& g)
             }
             g.setColour (levels[index].clipped ? juce::Colour (0xffa83c35)
                                                : ui::textColour().withAlpha (0.58f));
-            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (15.f, juce::Font::bold));
             const auto thirdLine = levels[index].clipped
                 ? juce::String { "NEAR FS" }
                 : levels[index].rmsDbSpl.has_value()
@@ -255,7 +255,7 @@ void MeasurementLiveMonitorComponent::paint (juce::Graphics& g)
         const auto y = juce::jmap ((float) db, minimumDbfs, maximumDbfs, (float) historyBounds.getBottom(), (float) historyBounds.getY());
         g.drawHorizontalLine ((int) y, (float) historyBounds.getX(), (float) historyBounds.getRight());
         g.setColour (ui::textColour().withAlpha (0.68f));
-        g.setFont (juce::FontOptions (14.0f));
+        g.setFont (juce::FontOptions (15.f));
         xtc::ui::drawText (g, juce::String (db) + " dBFS", historyBounds.getX() - axisLabelWidth - 4,
                     (int) y - 9, axisLabelWidth, 18, juce::Justification::centredRight, false);
         g.setColour (ui::textColour().withAlpha (0.12f));

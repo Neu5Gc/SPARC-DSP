@@ -1,5 +1,6 @@
 #include "Persistence/UxLabProfile.h"
 #include "AudioEngine.h"
+#include "Spatialization/CausalTrackingHrtf.h"
 #include "PlaybackOutputLevels.h"
 #include "Audio/ProjectAudioDevices.h"
 #include "Audio/VirtualAvr/OutputSafety.h"
@@ -181,11 +182,129 @@ struct AudioEngine::RoutingFrontEndRuntime
     InputStageProcessor inputStage, upper;
 };
 
+bool AudioEngine::selectListeningMode(ListeningMode,const StereoPipeline::Beat::Bank& bank,bool tracking)
+{
+    // Bank certification runs before this short, control-thread publication.
+    const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+    const bool fixed=bool(bank);
+    if(fixed && !stereoPipeline->installMaster(bank))return false;
+    if(!setNextGenStereo({StereoPipeline::Space::off,fixed}))return false;
+    trackSeat.store(tracking);
+    useStaticSeat.store(fixed);
+    return true;
+}
+
+void AudioEngine::setNextGenDspSettings(NextGenDspSettings s) noexcept
+{
+    nextGenBits.store(s.bits());
+}
+NextGenDspSettings AudioEngine::getNextGenDspSettings() const noexcept
+{
+    const auto v=nextGenBits.load();
+    return {bool(v&1),bool(v&2),bool(v&4),bool(v&8)};
+}
+NextGenSigma AudioEngine::getNextGenSigma() const noexcept
+{
+    const auto v=nextGenSigma.load();
+    return {float((v>>8)&0xfffffff)*.001f,float(v>>36)*.001f,unsigned(v&255)};
+}
+void AudioEngine::receiveNextGenPose(const head_tracking::RobustPoseInput& input,double end) noexcept
+{
+    if(!getNextGenDspSettings().robustPoseTracker)return;
+    if(!std::isfinite(end))return;
+    if(end<=lastPoseTime||end-lastPoseTime>.65)poseTracker.reset();
+    lastPoseTime=end;
+    (void)poseTracker.process(input,end);
+}
+void AudioEngine::receiveListener(const spatial::ListenerPose& p) noexcept
+{
+    lastListener=p.rotation; // Serialized by the existing device callback lock.
+    if(!getNextGenDspSettings().robustPoseTracker)return;
+    const auto f=p.rotation.apply({1,0,0}), l=p.rotation.apply({0,1,0}), u=p.rotation.apply({0,0,1});
+    head_tracking::RobustPoseInput input;
+    input.cameraSeconds=juce::Time::getMillisecondCounterHiRes()*.001;
+    input.camera={100*p.position[1],100*p.position[2],100*p.position[0],
+        juce::radiansToDegrees(std::atan2(f[1],f[0])),
+        juce::radiansToDegrees(std::atan2(f[2],std::hypot(f[0],f[1]))),
+        juce::radiansToDegrees(std::atan2(l[2],u[2]))};
+    receiveNextGenPose(input,input.cameraSeconds);
+}
+void AudioEngine::beginNextGenBlock(double now,bool measurement) noexcept
+{
+    using Snap=head_tracking::PoseUncertaintySnapshot;
+    callbackSettings=measurement?NextGenDspSettings::bypass():getNextGenDspSettings();
+    (void)poseTracker.poll(callbackPose);
+    if(!callbackSettings.robustPoseTracker)callbackPose={};
+    if(!callbackPose.sequence||!(now>=callbackPose.timeSeconds&&now-callbackPose.timeSeconds<=.075))
+        callbackPose.flags|=Snap::stale|Snap::invalid;
+    const auto pack=[](double v){return std::uint64_t(std::clamp(std::isfinite(v)?v*1000+.5:268435455.,0.,268435455.));};
+    nextGenSigma.store((pack(callbackPose.sigmaRotationDegrees)<<36)
+        |(pack(callbackPose.sigmaPositionMillimetres)<<8)|(callbackPose.flags&255u));
+    const auto& p=callbackPose.pose;
+    const auto rotation=(callbackPose.flags&Snap::invalid)?lastListener:
+        spatial::ListenerRotation::fromDegrees(p.yawDegrees,p.pitchDegrees,p.rollDegrees);
+    for(auto* graph:{spatialGraph.get(),previousSpatialGraph.get()})
+        if(graph)graph->configureNextGen(callbackSettings.dualPathUpmixer,callbackSettings.fine32DynamicRenderer,
+            graph->design().physicalXtc&&!trackSeat.load()?spatial::ListenerRotation{}:rotation,measurement);
+}
+
+// Only the control timer starts/collects jobs. A retired graph never receives
+// a bank built for a replacement and the audio thread never owns a future.
+void AudioEngine::serviceFine32()
+{
+    if(fineBuild.valid())
+    {
+        if(fineBuild.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        const auto bank=fineBuild.get();
+        if(auto graph=fineTarget.lock())
+        {
+            const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+            graph->installFine32(bank);
+        }
+    }
+    if(!getNextGenDspSettings().fine32DynamicRenderer||!juce::SystemStats::hasAVX2()||!juce::SystemStats::hasFMA3())return;
+    auto graph=getSpatialGraph();
+    if(!graph||graph==fineTarget.lock())return;
+    const auto& design=graph->design();
+    if(!design.trackedField||!design.trackedField->hrtf||design.physicalXtc||design.trackedField->physicalXtc)return;
+    fineTarget=graph;
+    auto build=[this,source=design.trackedField->hrtf]()
+    {
+        using Bank=spatial::Fine32PackedBank;
+        try
+        {
+            spatial::CausalTrackingHrtf context;
+            return Bank::create([&](double az,double el,Bank::Response& r)
+            {
+                if(cancelFine.load())return false;
+                const auto q=source->query(az,el,context);
+                if(!q||!std::isfinite(q.itdSamples)||std::abs(q.itdSamples)>80)return false;
+                for(int e=0;e<2;++e)
+                {
+                    // Preserve fractional ITD in the body. Move integer delay
+                    // out of the 512-centred response, keeping 64 pre-samples.
+                    const int shift=int(std::round((e?.5:-.5)*q.itdSamples));
+                    const int start=spatial::ContinuousHrtfField::centreSample-64+shift;
+                    const auto& h=q.response.ears[e];
+                    if(int(h.size())<start+Bank::taps)return false;
+                    std::copy_n(h.data()+start,Bank::taps,r.h[e]);
+                    r.delay[e]=float(62+shift);
+                }
+                return true;
+            });
+        }
+        catch(...){return std::shared_ptr<const Bank>{};}
+    };
+    try { fineBuild=std::async(std::launch::async,std::move(build)); }
+    catch(...) { /* No worker available. Keep the original renderer. */ }
+}
+
 AudioEngine::AudioEngine()
     : frontEndRuntime (
           std::make_unique<RoutingFrontEndRuntime>()),
       outputChainProcessor (formatManager)
 {
+    poseTracker.prepare();
     for(auto& gain:playbackOutputGains)gain.store(1.f);
     formatManager.registerBasicFormats();
     measurementSession.attachToExternalDeviceManager (deviceManager);
@@ -376,6 +495,8 @@ void AudioEngine::serviceFixedRmsCalibration()
 
 AudioEngine::~AudioEngine()
 {
+    cancelFine.store(true);
+    if(fineBuild.valid())fineBuild.wait();
     if(rmsJob)rmsJob->cancelled.store(true);
     rmsPool.removeAllJobs(true,5000);
     stopTimer();
@@ -564,6 +685,7 @@ void AudioEngine::audioDeviceError (const juce::String&)
 
 void AudioEngine::timerCallback()
 {
+    serviceFine32();
     serviceFixedRmsCalibration();
     reclaimSpatialTransition();
     {
@@ -760,7 +882,10 @@ bool AudioEngine::enqueueSceneListener(const spatial::ListenerRotation& rotation
 {
     if(!rotation.valid())return false;
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
-    const bool accepted=spatialGraph&&spatialGraph->enqueueListener(rotation);
+    receiveListener({rotation});
+    const auto listener=spatialGraph&&spatialGraph->design().physicalXtc&&!trackSeat.load()
+        ?spatial::ListenerRotation{}:rotation;
+    const bool accepted=spatialGraph&&spatialGraph->enqueueListener(listener);
     if(previousSpatialGraph)previousSpatialGraph->enqueueListener(rotation);
     return accepted;
 }
@@ -770,6 +895,8 @@ bool AudioEngine::enqueueScenePhysicalListener(const std::shared_ptr<spatial::Sp
     if(!graph||!rotation.valid())return false;
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
     if(graph!=spatialGraph||!graph->design().trackedField||!graph->design().physicalXtc)return false;
+    receiveListener({rotation});
+    if(!trackSeat.load())return graph->enqueueListener({});
     if(!cell)return graph->enqueueListener(rotation);
     if(!staticStftProcessor||graph->design().physicalXtc!=staticStftProcessor->rmsCoefficients())return false;
     return graph->enqueuePhysicalListener(rotation,std::move(cell));
@@ -778,7 +905,10 @@ bool AudioEngine::enqueueSceneListenerPose(const spatial::ListenerPose& pose)
 {
     if(!pose.valid())return false;
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
-    const bool accepted=spatialGraph&&spatialGraph->enqueueListenerPose(pose);
+    receiveListener(pose);
+    const auto listener=spatialGraph&&spatialGraph->design().physicalXtc&&!trackSeat.load()
+        ?spatial::ListenerPose{}:pose;
+    const bool accepted=spatialGraph&&spatialGraph->enqueueListenerPose(listener);
     if(previousSpatialGraph)previousSpatialGraph->enqueueListenerPose(pose);
     return accepted;
 }
@@ -2921,19 +3051,30 @@ RealtimeAudioDiagnostics AudioEngine::getRealtimeAudioDiagnostics() const noexce
     diagnostics.lastTransportCallbackEpochMs = lastTransportCallbackEpochMs.load (std::memory_order_acquire);
     for (int attempt=0;attempt<3;++attempt)
     {
-        const auto before = transportEventSequence.load (std::memory_order_acquire);
+        const auto before = transportEventSequence.load (std::memory_order_seq_cst);
         if ((before & 1u) != 0) continue;
-        diagnostics.lastTransportChangeMs = lastTransportChangeMs.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryBufferFrames = lastPrimaryBufferFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDriverLatencyFrames = lastPrimaryDriverLatencyFrames.load (std::memory_order_relaxed);
-        diagnostics.lastLargestBufferFrames = lastLargestBufferFrames.load (std::memory_order_relaxed);
-        diagnostics.lastLargestDriverLatencyFrames = lastLargestDriverLatencyFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPresentationBeforeFrames = lastPresentationBeforeFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPresentationAfterFrames = lastPresentationAfterFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDelayBeforeFrames = lastPrimaryDelayBeforeFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDelayAfterFrames = lastPrimaryDelayAfterFrames.load (std::memory_order_relaxed);
-        diagnostics.lastTransportTransitionReason = lastTransportTransitionReason.load (std::memory_order_relaxed);
-        if (before == transportEventSequence.load (std::memory_order_acquire)) break;
+        const auto snapshot_lastTransportChangeMs = lastTransportChangeMs.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryBufferFrames = lastPrimaryBufferFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDriverLatencyFrames = lastPrimaryDriverLatencyFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastLargestBufferFrames = lastLargestBufferFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastLargestDriverLatencyFrames = lastLargestDriverLatencyFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPresentationBeforeFrames = lastPresentationBeforeFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPresentationAfterFrames = lastPresentationAfterFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDelayBeforeFrames = lastPrimaryDelayBeforeFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDelayAfterFrames = lastPrimaryDelayAfterFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastTransportTransitionReason = lastTransportTransitionReason.load (std::memory_order_seq_cst);
+        if (before != transportEventSequence.load (std::memory_order_seq_cst)) continue;
+        diagnostics.lastTransportChangeMs = snapshot_lastTransportChangeMs;
+        diagnostics.lastPrimaryBufferFrames = snapshot_lastPrimaryBufferFrames;
+        diagnostics.lastPrimaryDriverLatencyFrames = snapshot_lastPrimaryDriverLatencyFrames;
+        diagnostics.lastLargestBufferFrames = snapshot_lastLargestBufferFrames;
+        diagnostics.lastLargestDriverLatencyFrames = snapshot_lastLargestDriverLatencyFrames;
+        diagnostics.lastPresentationBeforeFrames = snapshot_lastPresentationBeforeFrames;
+        diagnostics.lastPresentationAfterFrames = snapshot_lastPresentationAfterFrames;
+        diagnostics.lastPrimaryDelayBeforeFrames = snapshot_lastPrimaryDelayBeforeFrames;
+        diagnostics.lastPrimaryDelayAfterFrames = snapshot_lastPrimaryDelayAfterFrames;
+        diagnostics.lastTransportTransitionReason = snapshot_lastTransportTransitionReason;
+        break;
     }
     if(!audioDeviceRunning.load(std::memory_order_acquire))
     {
@@ -3022,6 +3163,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const auto callbackStartMs = juce::Time::getMillisecondCounterHiRes();
     measurementSession.observeHardwareInput (inputChannelData, numInputChannels, numSamples, isUsingExternalInput());
     const auto measurementActive = measurementSession.isMeasurementCaptureActive();
+    beginNextGenBlock(callbackStartMs*.001,measurementActive);
     const auto measurementRoute = measurementSession.getMeasurementSignalRoute();
     const bool rawDeviceResponse = measurementActive
         && (measurementRoute==MeasurementSignalRoute::deviceOutput
@@ -3038,16 +3180,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         ? juce::jmax (1, compiledRoutingPlan.activeInputCount)
         : juce::jmin (WasapiLoopbackCapture::maximumCapturedChannels, juce::jmax (1, numInputChannels));
     const auto sourceChannels = juce::jmax (programBusWidth, compiledRoutingPlan.activeInputCount);
-    const auto primaryOutputChannels = juce::jmax (0, numOutputChannels);
-    const auto auxOutputChannels = getAuxOutputChannelCount();
-    const auto aggregateOutputChannels = juce::jmax (primaryOutputChannels + auxOutputChannels,
-                                                      (int) compiledRoutingPlan.outputChannels.size());
+    const auto logicalOutputs = (int) compiledRoutingPlan.outputChannels.size();
     if (! hasPreparedCapacity (inputBuffer, inputChannels, numSamples)
         || ! hasPreparedCapacity (programBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (fadingProgramBusBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (postXtcBuffer, sourceChannels, numSamples)
         || ! hasPreparedCapacity (staticTransitionOldPostXtcBuffer, programBusWidth, numSamples)
-        || ! hasPreparedCapacity (renderedOutputBuffer, juce::jmax (1, aggregateOutputChannels), numSamples))
+        || logicalOutputs <= 0 || (size_t) logicalOutputs >= outputViewsByWidth.size()
+        || ! hasPreparedCapacity (renderedOutputBuffer, logicalOutputs, numSamples))
     {
         inputPeaks.clear();
         for (int channel = 0; channel < numOutputChannels; ++channel)
@@ -3062,7 +3202,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     auto& programBusBlock = programBusBlockView;
     auto& fadingProgramBusBlock = fadingProgramBusBlockView;
     auto& postXtcBlock = postXtcBlockView;
-    auto& renderedOutputBlock = renderedOutputBlockView;
+    auto& views = outputViewsByWidth[(size_t) logicalOutputs];
+    auto& renderedOutputBlock = views.rendered;
+    auto& correctedExcitationView = views.excitation;
+    auto& rawReferenceView = views.reference;
     inputBlock.setDataToReferTo (inputBuffer.getArrayOfWritePointers(), inputChannels, numSamples);
     programBusBlock.setDataToReferTo (programBusBuffer.getArrayOfWritePointers(), sourceChannels, numSamples);
     fadingProgramBusBlock.setDataToReferTo (
@@ -3075,7 +3218,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         programBusWidth,
         numSamples);
     renderedOutputBlock.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                          renderedOutputBuffer.getNumChannels(),
+                                          logicalOutputs,
                                           numSamples);
     inputBlock.clear();
     programBusBlock.clear();
@@ -3271,12 +3414,40 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     for (int channel = 0; channel < programBusWidth; ++channel)
         programBusBlock.applyGain (channel, 0, numSamples, neutralMiddle?1.0f:xtcInputGainLinear.load (std::memory_order_acquire));
     recentProgramBusPeakDb.store (peakDbForBuffer (matScene?programBusBuffer:programBusBlock,numSamples), std::memory_order_release);
+    const bool stereoAllowed = !measurementActive && !unifiedScene && programBusBlock.getNumChannels() >= 2
+        && postXtcBlock.getNumChannels() >= 2 && !outputChainProcessor.matrixCorrection();
+    if (stereoAllowed)
+    {
+        const bool valid = !(callbackPose.flags & head_tracking::PoseUncertaintySnapshot::invalid);
+        stereoPipeline->processSpace(programBusBlock.getWritePointer(0), programBusBlock.getWritePointer(1),
+            numSamples, valid ? callbackPose.pose.yawDegrees : 0., valid ? callbackPose.pose.pitchDegrees : 0.);
+    }
+    else stereoPipeline->reset();
     const auto xtcStarted=juce::Time::getMillisecondCounterHiRes();
     if (!unifiedScene && (isSpeakerModeActive() || staticFilterTransitionActive))
         renderPostXtcBus (programBusBlock, postXtcBlock);
     if (!isSpeakerModeActive() || unifiedScene)
         for (int channel=0; channel<juce::jmin(programBusWidth, postXtcBlock.getNumChannels()); ++channel)
             postXtcBlock.copyFrom(channel,0,programBusBlock,channel,0,numSamples);
+    const bool anchorAllowed=!measurementActive&&!unifiedScene&&isSpeakerModeActive()
+        &&!outputChainProcessor.matrixCorrection()&&!isSpeakerOutputSuppressed()
+        &&!xtcBypassed.load()&&!staticFilterTransitionActive;
+    if(!anchorAllowed)outputChainProcessor.resetAnchor();
+    const bool anchorActive=anchorAllowed&&outputChainProcessor.renderAnchor(programBusBlock,postXtcBlock,
+        callbackPose,callbackSettings.anchorXtcRenderer&&trackSeat.load()&&!useStaticSeat.load());
+    if (stereoAllowed)
+    {
+        // Fail towards the dry stereo pair when the tracker loses the sweet spot.
+        const bool protect=trackSeat.load() && ((callbackPose.flags & head_tracking::PoseUncertaintySnapshot::invalid)
+            || std::abs(callbackPose.pose.yawDegrees)>15. || std::abs(callbackPose.pose.pitchDegrees)>15.);
+        stereoPipeline->processBeat(programBusBlock.getReadPointer(0), programBusBlock.getReadPointer(1),
+            postXtcBlock.getWritePointer(0), postXtcBlock.getWritePointer(1), numSamples, anchorAllowed, protect,
+            trackSeat.load()?float(callbackPose.pose.xCentimetres*10.):0.f);
+    }
+    if(!measurementActive && headphoneOutput.load() && !isPlaybackOutputHeld() && callbackSampleRate.load()==48000.
+       && postXtcBlock.getNumChannels()>=2)
+        personal.process(postXtcBlock.getWritePointer(0),postXtcBlock.getWritePointer(1),numSamples);
+    else if(personal.heard.load()!=-1 || personal.selected.load()!=-1)personal.reset();
     if(!unifiedScene)observeChain(5,postXtcBlock);
     if(spatialGraph&&spatialEnabled.load()&&spatialEnableMix>=1.f)for(int i=0;i<4;++i)
     {const auto& stage=spatialGraph->stageDiagnostics()[(size_t)i];chainPeaks[(size_t)i+1].peak=juce::Decibels::decibelsToGain(stage.peakDb,-160.f);if(stage.state==3)++chainPeaks[(size_t)i+1].nonFiniteSamples;}
@@ -3284,13 +3455,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const bool xtcActive=!unifiedScene&&staticStftProcessor->hasFilters()&&!staticStftProcessor->isDirectBypassActive()&&isSpeakerModeActive();
     const bool includedXtc=unifiedScene&&!spatialGraph->design().configuration.spatialBypassed
         &&(spatial::rendererUsesXtc(spatialGraph->design().configuration)||spatial::isVirtualXtc(spatialGraph->design().configuration));
-    publishedStages[4].state.store(includedXtc?4:xtcActive?1:0);
-    publishedStages[4].latencySamples.store(xtcActive?staticStftProcessor->getTotalLatencySamples():0);
+    publishedStages[4].state.store(includedXtc?4:(anchorActive||xtcActive||stereoPipeline->beatActive()||stereoPipeline->spaceDelay())?1:0);
+    const int stereoDelay = stereoPipeline->spaceDelay() + (stereoPipeline->beatSelected() ? 0
+        : anchorActive ? adaptive::AnchorXtcRenderer::dryDelay : xtcActive ? staticStftProcessor->getTotalLatencySamples() : 0);
+    publishedStages[4].latencySamples.store(stereoDelay);
     publishedStages[4].peakDb.store(peakDbForBuffer(postXtcBlock));
     if (!unifiedScene && (explicitOutputRouting || (rawSpatial && (spatialEnabled.load() || spatialStart>0.0f || spatialEnableMix>0.0f))))
     {
-        const int delay=isSpeakerModeActive() && staticStftProcessor->hasFilters() && !staticStftProcessor->isDirectBypassActive()
-            ? staticStftProcessor->getTotalLatencySamples() : 0;
+        const int delay=stereoDelay;
         const int dryInputBusDelay=explicitOutputRouting && rawSpatial && spatialGraph
             ? spatialGraph->upmixLatencySamples() : 0;
         const int ring=spatialAuxiliaryXtcDelay.getNumSamples();
@@ -3439,7 +3611,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const auto trGainStep = (float) (numSamples / (0.02 * juce::jmax (1.0, callbackSampleRate.load())));
     currentTrGainLinear += juce::jlimit (-trGainStep, trGainStep, trGainTarget - currentTrGainLinear);
     const auto currentXtc=!unifiedScene&&isSpeakerModeActive()&&!xtcBypassed.load()&&staticStftProcessor->hasFilters()?staticStftProcessor->rmsReferenceCoefficients().get():nullptr;
-    const auto* acceptedRmsMatrices=outputMatrixRuntime.accepted(false).get();
+    const auto* acceptedRmsMatrices=outputMatrixRuntime.acceptedIdentity(false);
     const bool calibratedMatrices=rmsMatrices==acceptedRmsMatrices
         ||(rmsTransitionMatrices&&rmsTransitionMatrices==acceptedRmsMatrices&&(previousSpatialGraph||outputMatrixRuntime.transitionActive()));
     const bool preparedRmsRollback=preparedRmsSourceJob&&spatialFault.load()==1
@@ -3477,7 +3649,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                  postXtcBlock,
                                  1.0f,
                                  renderedOutputBlock.getArrayOfWritePointers(),
-                                 renderedOutputBlock.getNumChannels(),
+                                 logicalOutputs,
                                  numSamples,
                                  false,
                                  correctedVerification ? &correctedExcitationView : nullptr,
@@ -3516,6 +3688,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if(measurementActive)
         measurementSession.notePhysicalMeasurementOutputDiagnostics(outputChainProcessor.getRecentProtectedSampleCount(),outputChainProcessor.getRecentNonFiniteSampleCount());
 
+    // Display actual primary L/R peaks after output processing. One callback
+    // writer, one UI reader. Independent of the aggregate protection counters.
+    for(int ch=0;ch<std::min(2,renderedOutputBlock.getNumChannels());++ch)
+    {
+        const float peak=renderedOutputBlock.getMagnitude(ch,0,numSamples);
+        if(std::isfinite(peak)&&peak>studioPeaks[ch].load(std::memory_order_relaxed))
+            studioPeaks[ch].store(peak,std::memory_order_relaxed);
+    }
     // Include every logical primary/aux output after routing, PEQ, TR and FIR.
     // Per-output measurement overrides replace the renderer's block, so observe
     // their actual samples instead of the discarded program output.
@@ -3528,7 +3708,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     chainPeaks[7]=outputChainProcessor.intermediatePeaks()[0];chainPeaks[8]=outputChainProcessor.intermediatePeaks()[1];
     chainPeaks[9]=outputChainProcessor.getRuntimePeakBlock();
     const std::array<std::uintptr_t,5> chainKey{(std::uintptr_t)spatialGraph.get(),(std::uintptr_t)currentXtc,
-        (std::uintptr_t)outputMatrixRuntime.accepted(false).get(),(std::uintptr_t)routingPlanRevision.load(),(std::uintptr_t)((fixedPolicy&&fixedValid?1:0)|(spatialEnabled.load()?2:0))};
+        (std::uintptr_t)outputMatrixRuntime.acceptedIdentity(false),(std::uintptr_t)routingPlanRevision.load(),(std::uintptr_t)((fixedPolicy&&fixedValid?1:0)|(spatialEnabled.load()?2:0))};
     const bool chainReady=inputSettledAtBlockStart&&atmosProgrammeGain.isSettled()&&(spatialEnableMix==0.f||spatialEnableMix>=1.f)&&!measurementActive&&!isSpeakerOutputSuppressed()&&spatialFault.load()==0
         &&recentNonFiniteInputSamples.load()==0&&!staticFilterTransitionActive&&!outputMatrixRuntime.transitionActive()
         &&!outputChainProcessor.hasPendingRuntimeTransitions()&&spatialWarmup==0&&spatialGraphMix>=1.f
@@ -3716,6 +3896,8 @@ void AudioEngine::audioDeviceStopped()
 void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockSize)
 {
     cancelSpatialModeForDevice();
+    personal.reset();
+    stereoPipeline->prepare(sampleRate, maximumBlockSize);
     inputPeaks.clear();
     refreshOutputTransport (true);
     currentTrGainLinear = juce::Decibels::decibelsToGain (trGainOffsetDb.load());
@@ -3750,8 +3932,17 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
     const auto retiredOutputMatrices=outputMatrixRuntime.resetForDevice();
     correctedExcitationBuffer.setSize(outputBufferChannels, maximumBlockSize);
     rawReferenceBuffer.setSize(outputBufferChannels, maximumBlockSize);
-    correctedExcitationView.setDataToReferTo(correctedExcitationBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
-    rawReferenceView.setDataToReferTo(rawReferenceBuffer.getArrayOfWritePointers(), outputBufferChannels, maximumBlockSize);
+    // JUCE can allocate a channel pointer array when a narrowed view grows
+    // again. Prepare each reconnect width here, then only vary sample length.
+    outputViewsByWidth.clear();
+    outputViewsByWidth.resize ((size_t) outputBufferChannels + 1);
+    for (int width = 1; width <= outputBufferChannels; ++width)
+    {
+        auto& views = outputViewsByWidth[(size_t) width];
+        views.rendered.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+        views.excitation.setDataToReferTo (correctedExcitationBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+        views.reference.setDataToReferTo (rawReferenceBuffer.getArrayOfWritePointers(), width, maximumBlockSize);
+    }
     inputBlockView.setDataToReferTo (inputBuffer.getArrayOfWritePointers(),
                                      inputBuffer.getNumChannels(),
                                      maximumBlockSize);
@@ -3769,9 +3960,6 @@ void AudioEngine::prepareProcessingObjects (double sampleRate, int maximumBlockS
         staticTransitionOldPostXtcBuffer.getArrayOfWritePointers(),
         staticTransitionOldPostXtcBuffer.getNumChannels(),
         maximumBlockSize);
-    renderedOutputBlockView.setDataToReferTo (renderedOutputBuffer.getArrayOfWritePointers(),
-                                              renderedOutputBuffer.getNumChannels(),
-                                              maximumBlockSize);
     // Audio is stopped on this lifecycle path, so a superseded transition can
     // be destroyed and the active front end can be re-prepared in place.
     fadingFrontEndRuntime.reset();
@@ -4013,77 +4201,101 @@ int AudioEngine::getAuxOutputChannelCountBefore (int index) const noexcept
 
 void AudioEngine::refreshOutputTransport (bool force)
 {
-    const juce::ScopedLock primaryLock (deviceManager.getAudioCallbackLock());
-    auto* primary = deviceManager.getCurrentAudioDevice();
-    const int block = primary != nullptr ? std::max (1, primary->getCurrentBufferSizeSamples()) : 512;
-    const int latency = primary != nullptr ? std::max (0, primary->getOutputLatencyInSamples()) : 0;
-    int largestBlock = block, largestLatency = latency;
-    int requiredPresentation = OutputTransportTiming::devicePresentationFloor (block, latency);
-    std::uint64_t signature = (std::uint64_t) block * 65537 + latency;
-    bool hasAux = false;
+    // Declare owners before the lock so retirement also runs unlocked.
+    std::unique_ptr<juce::AudioBuffer<float>> prepared;
     std::vector<std::pair<AuxOutputDeviceSink*, std::uint64_t>> timingSnapshots;
-    for (const auto& sink : auxOutputSinks)
+    for (;;)
     {
-        if (sink == nullptr || sink->getAssignedOutputChannelCount() <= 0) continue;
-        const auto timing = sink->getTimingSnapshot();
-        const auto revision = timing.revision;
-        timingSnapshots.emplace_back (sink.get(), revision);
-        hasAux = true;
-        largestBlock = std::max (largestBlock, timing.block);
-        largestLatency = std::max (largestLatency, timing.latency);
-        // Each device needs its own buffer headroom plus its driver delay.
-        // Combining the largest block of one device with the largest delay of
-        // another adds latency that neither output actually requires.
-        requiredPresentation = std::max (requiredPresentation,
-            OutputTransportTiming::devicePresentationFloor (timing.block, timing.latency));
-        signature = signature * 1099511628211ULL + revision + 1;
-    }
-    const int presentation = hasAux ? requiredPresentation : 0;
-    const int delay = hasAux ? presentation - latency : 0;
-    const int channels = std::max (1, getPrimaryOutputChannelCount());
-    const OutputTransportTiming::InstalledShape installed {
-        commonOutputPresentationFrames.load(), primaryTransportDelay,
-        primaryTransportHistory.getNumChannels(), outputTransportSignature
-    };
-    const OutputTransportTiming::InstalledShape requested {
-        presentation, delay, channels, signature
-    };
-    const auto transition = OutputTransportTiming::classifyTransition (
-        installed, requested, force);
-    if (! transition.publishAuxiliaryTiming) return;
+        const juce::ScopedLock primaryLock (deviceManager.getAudioCallbackLock());
+        if (timingSnapshots.capacity() < auxOutputSinks.size())
+        {
+            const auto count = auxOutputSinks.size();
+            const juce::ScopedUnlock unlock (deviceManager.getAudioCallbackLock());
+            timingSnapshots.reserve (count);
+            continue;
+        }
+        timingSnapshots.clear();
+        auto* primary = deviceManager.getCurrentAudioDevice();
+        const int block = primary != nullptr ? std::max (1, primary->getCurrentBufferSizeSamples()) : 512;
+        const int latency = primary != nullptr ? std::max (0, primary->getOutputLatencyInSamples()) : 0;
+        int largestBlock = block, largestLatency = latency;
+        int requiredPresentation = OutputTransportTiming::devicePresentationFloor (block, latency);
+        std::uint64_t signature = (std::uint64_t) block * 65537 + latency;
+        bool hasAux = false;
+        for (const auto& sink : auxOutputSinks)
+        {
+            if (sink == nullptr || sink->getAssignedOutputChannelCount() <= 0) continue;
+            const auto timing = sink->getTimingSnapshot();
+            const auto revision = timing.revision;
+            timingSnapshots.emplace_back (sink.get(), revision);
+            hasAux = true;
+            largestBlock = std::max (largestBlock, timing.block);
+            largestLatency = std::max (largestLatency, timing.latency);
+            // Each device needs its own buffer headroom plus its driver delay.
+            // Combining the largest block of one device with the largest delay of
+            // another adds latency that neither output actually requires.
+            requiredPresentation = std::max (requiredPresentation,
+                OutputTransportTiming::devicePresentationFloor (timing.block, timing.latency));
+            signature = signature * 1099511628211ULL + revision + 1;
+        }
+        const int presentation = hasAux ? requiredPresentation : 0;
+        const int delay = hasAux ? presentation - latency : 0;
+        const int channels = std::max (1, getPrimaryOutputChannelCount());
+        const OutputTransportTiming::InstalledShape installed {
+            commonOutputPresentationFrames.load(), primaryTransportDelay,
+            primaryTransportHistory ? primaryTransportHistory->getNumChannels() : 0, outputTransportSignature
+        };
+        const OutputTransportTiming::InstalledShape requested {
+            presentation, delay, channels, signature
+        };
+        const auto transition = OutputTransportTiming::classifyTransition (
+            installed, requested, force);
+        if (! transition.publishAuxiliaryTiming) return;
 
-    // This is a control boundary. Independent aux callbacks never take primaryLock.
-    // Do not join loopback here. All storage is prepared before callbacks resume.
-    if (transition.resetPrimaryHistory())
-    {
-        if (measurementSession.isMeasurementCaptureActive())
-            measurementSession.failMeasurementForDeviceLoss();
-        primaryTransportHistory.setSize (channels, std::max (1, delay + 1));
-        primaryTransportHistory.clear();
-        primaryTransportDelay = delay;
-        primaryTransportPosition = 0; primaryTransportValid = 0;
-        previousTransportCallbackMs = 0.0; previousTransportBlockSize = 0;
-        transportFadeSamples = hasAux ? 128 : 0;
-        publishedPrimaryTransportDelayFrames.store (delay, std::memory_order_release);
-        transportHistoryResetCount.fetch_add (1, std::memory_order_relaxed);
+        // This is a control boundary. Independent aux callbacks never take primaryLock.
+        // Do not join loopback here. All storage is prepared before callbacks resume.
+        if (transition.resetPrimaryHistory())
+        {
+            const int samples = std::max (1, delay + 1);
+            if (! prepared || prepared->getNumChannels() != channels
+                           || prepared->getNumSamples() != samples)
+            {
+                // Only the dimensions survive. Re-read devices, revisions and
+                // installed state on re-entry, even for a forced transition.
+                const juce::ScopedUnlock unlock (deviceManager.getAudioCallbackLock());
+                prepared = std::make_unique<juce::AudioBuffer<float>> (channels, samples);
+                prepared->clear();
+                continue;
+            }
+            if (measurementSession.isMeasurementCaptureActive())
+                measurementSession.failMeasurementForDeviceLoss();
+            primaryTransportHistory.swap (prepared);
+            primaryTransportDelay = delay;
+            primaryTransportPosition = 0; primaryTransportValid = 0;
+            previousTransportCallbackMs = 0.0; previousTransportBlockSize = 0;
+            transportFadeSamples = hasAux ? 128 : 0;
+            publishedPrimaryTransportDelayFrames.store (delay, std::memory_order_release);
+            transportHistoryResetCount.fetch_add (1, std::memory_order_relaxed);
+        }
+        else transportHistoryPreserveCount.fetch_add (1, std::memory_order_relaxed);
+        for (const auto& snapshot : timingSnapshots)
+            snapshot.first->setCommonPresentationFrames (presentation, snapshot.second);
+        commonOutputPresentationFrames.store (presentation);
+        outputTransportSignature = signature;
+        transportEventSequence.fetch_add (1, std::memory_order_seq_cst);
+        lastTransportChangeMs.store (juce::Time::currentTimeMillis(), std::memory_order_seq_cst);
+        lastPrimaryBufferFrames.store (block, std::memory_order_seq_cst);
+        lastPrimaryDriverLatencyFrames.store (latency, std::memory_order_seq_cst);
+        lastLargestBufferFrames.store (largestBlock, std::memory_order_seq_cst);
+        lastLargestDriverLatencyFrames.store (largestLatency, std::memory_order_seq_cst);
+        lastPresentationBeforeFrames.store (installed.presentationFrames, std::memory_order_seq_cst);
+        lastPresentationAfterFrames.store (presentation, std::memory_order_seq_cst);
+        lastPrimaryDelayBeforeFrames.store (installed.primaryDelayFrames, std::memory_order_seq_cst);
+        lastPrimaryDelayAfterFrames.store (delay, std::memory_order_seq_cst);
+        lastTransportTransitionReason.store ((int) transition.primary, std::memory_order_seq_cst);
+        transportEventSequence.fetch_add (1, std::memory_order_seq_cst);
+        return;
     }
-    else transportHistoryPreserveCount.fetch_add (1, std::memory_order_relaxed);
-    for (const auto& snapshot : timingSnapshots)
-        snapshot.first->setCommonPresentationFrames (presentation, snapshot.second);
-    commonOutputPresentationFrames.store (presentation);
-    outputTransportSignature = signature;
-    transportEventSequence.fetch_add (1, std::memory_order_acq_rel);
-    lastTransportChangeMs.store (juce::Time::currentTimeMillis(), std::memory_order_relaxed);
-    lastPrimaryBufferFrames.store (block, std::memory_order_relaxed);
-    lastPrimaryDriverLatencyFrames.store (latency, std::memory_order_relaxed);
-    lastLargestBufferFrames.store (largestBlock, std::memory_order_relaxed);
-    lastLargestDriverLatencyFrames.store (largestLatency, std::memory_order_relaxed);
-    lastPresentationBeforeFrames.store (installed.presentationFrames, std::memory_order_relaxed);
-    lastPresentationAfterFrames.store (presentation, std::memory_order_relaxed);
-    lastPrimaryDelayBeforeFrames.store (installed.primaryDelayFrames, std::memory_order_relaxed);
-    lastPrimaryDelayAfterFrames.store (delay, std::memory_order_relaxed);
-    lastTransportTransitionReason.store ((int) transition.primary, std::memory_order_relaxed);
-    transportEventSequence.fetch_add (1, std::memory_order_release);
 }
 
 bool AudioEngine::retireAvrInputHistory(int source,std::uint64_t epoch) noexcept
@@ -4153,15 +4365,15 @@ void AudioEngine::dispatchOutputTransport (juce::AudioBuffer<float>& source, flo
     }
     for (int sample = 0; sample < samples; ++sample)
     {
-        const auto read = (primaryTransportPosition + 1) % primaryTransportHistory.getNumSamples();
+        const auto read = (primaryTransportPosition + 1) % primaryTransportHistory->getNumSamples();
         for (int channel = 0; channel < channels; ++channel)
         {
             float value = 0.0f;
-            if (channel < primaryTransportHistory.getNumChannels())
+            if (channel < primaryTransportHistory->getNumChannels())
             {
                 if (primaryTransportValid >= primaryTransportDelay)
-                    value = primaryTransportHistory.getSample (channel, read);
-                primaryTransportHistory.setSample (channel, primaryTransportPosition,
+                    value = primaryTransportHistory->getSample (channel, read);
+                primaryTransportHistory->setSample (channel, primaryTransportPosition,
                     channel < source.getNumChannels() ? source.getSample (channel, sample) : 0.0f);
             }
             if (outputs != nullptr && outputs[channel] != nullptr) outputs[channel][sample] = value;

@@ -48,6 +48,11 @@ bool OutputMatrixRuntime::install(const Matrices& candidate, const SpatialOutput
 
 OutputMatrixRuntime::Matrices OutputMatrixRuntime::accepted(bool pairedGraphPending) const
 {
+    return acceptedSlot(pairedGraphPending);
+}
+
+const OutputMatrixRuntime::Matrices& OutputMatrixRuntime::acceptedSlot(bool pairedGraphPending) const noexcept
+{
     // The paired graph can still be pending after this matrix was restored.
     // Its previous slot is empty; the restored current matrix is authoritative.
     if (fault() == Fault::previousRestored)

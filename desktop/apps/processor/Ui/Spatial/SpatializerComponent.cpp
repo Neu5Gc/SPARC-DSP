@@ -26,7 +26,7 @@ void dismissFeature(juce::Component& content)
 {
     for(auto* parent=content.getParentComponent();parent;parent=parent->getParentComponent())
         if(auto* host=dynamic_cast<ui::InlineFeaturePresenter*>(parent);host&&host->dismissFeatureEditor(content))return;
-    if(auto* window=content.findParentComponentOfClass<juce::DialogWindow>())window->exitModalState(0);
+    if(auto* window=content.findParentComponentOfClass<ui::StudioModal>())window->finish();
 }
 juce::String postEqOwnerContext(const spatial::SpatialConfiguration& c)
 {
@@ -938,7 +938,7 @@ bool SpatializerComponent::showInlineEditor(std::unique_ptr<juce::Component>& co
 }
 void SpatializerComponent::closeMimoDesigner()
 {
-    mimoWindow.reset();
+    delete mimoWindow.getComponent();
     if(inlineMimoEditor)if(auto* host=inlineEditorHost())host->invalidateFeatureEditors();
 }
 
@@ -1233,6 +1233,7 @@ SpatializerComponent::~SpatializerComponent()
         removeChildComponent(speakerContent.getComponent());
     ++*headEstimateGeneration;
     chooser.reset();
+    delete mimoWindow.getComponent();
     if(voicingWindow!=nullptr)delete voicingWindow.getComponent();
     if(etcWindow!=nullptr)delete etcWindow.getComponent();
     if(preparationWindow!=nullptr)delete preparationWindow.getComponent();
@@ -1474,11 +1475,7 @@ void SpatializerComponent::showVoicingPopup()
     if (configuration.destination != spatial::RenderDestination::headphones || configuration.sharedModel) return;
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createHeadphoneVoicingEditor();showInlineEditor(content,juce::String::fromUTF8("BRIR 음색"));return;}
     if (voicingWindow != nullptr) { voicingWindow->toFront (true); return; }
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (createHeadphoneVoicingEditor().release()); options.dialogTitle = "Headphone BRIR sound";
-    options.dialogBackgroundColour = ui::bodyColour(); options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true; options.resizable = true; options.componentToCentreAround = this;
-    voicingWindow = options.launchAsync();
+    voicingWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("BRIR 음색"),createHeadphoneVoicingEditor());
 }
 
 bool SpatializerComponent::setHeadphoneCleanupOptions(bool removePreOnset,bool noiseTail)
@@ -1564,10 +1561,7 @@ void SpatializerComponent::showBrirPreparationPopup()
     if(configuration.destination!=spatial::RenderDestination::headphones)return;
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createBrirPreparationEditor();showInlineEditor(content,juce::String::fromUTF8("BRIR 전처리"));return;}
     if(preparationWindow!=nullptr){preparationWindow->toFront(true);return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(createBrirPreparationEditor().release());
-    options.dialogTitle="Headphone BRIR preparation";options.dialogBackgroundColour=ui::bodyColour();
-    options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;options.componentToCentreAround=this;
-    preparationWindow=options.launchAsync();if(preparationWindow!=nullptr)preparationWindow->setResizeLimits(760,600,1200,900);
+    preparationWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("BRIR 전처리"),createBrirPreparationEditor());
 }
 bool SpatializerComponent::setFilterLatencyOptions(const spatial::FilterLatencySettings& timing,const spatial::HeadphoneRoomSettings& room)
 {
@@ -1586,20 +1580,14 @@ void SpatializerComponent::showLatencyPopup()
     if(configuration.destination!=spatial::RenderDestination::headphones)return;
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createFilterLatencyEditor();showInlineEditor(content,juce::String::fromUTF8("기록 앞부분 · 프리링잉"));return;}
     if(latencyWindow!=nullptr){latencyWindow->toFront(true);return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(createFilterLatencyEditor().release());
-    options.dialogTitle="Headphone filter latency";options.dialogBackgroundColour=ui::bodyColour();
-    options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;options.componentToCentreAround=this;
-    latencyWindow=options.launchAsync();if(latencyWindow!=nullptr)latencyWindow->setResizeLimits(760,620,1200,1000);
+    latencyWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("기록 앞부분 · 프리링잉"),createFilterLatencyEditor());
 }
 void SpatializerComponent::showEtcPopup()
 {
     if(configuration.destination!=spatial::RenderDestination::headphones)return;
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createHeadphoneRoomEditor();showInlineEditor(content,juce::String::fromUTF8("직접음 추출 · 감쇠"));return;}
     if(etcWindow!=nullptr){etcWindow->toFront(true);return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(createHeadphoneRoomEditor().release());
-    options.dialogTitle=configuration.rawBrirPlayback?"Headphone BRIR decay":"Headphone BRIR cleanup and ETC";options.dialogBackgroundColour=ui::bodyColour();
-    options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;options.componentToCentreAround=this;
-    etcWindow=options.launchAsync();
+    etcWindow=ui::StudioModal::show(*this,juce::String::fromUTF8(configuration.rawBrirPlayback?"헤드폰 BRIR 감쇠":"헤드폰 BRIR 정리 및 ETC"),createHeadphoneRoomEditor());
 }
 bool SpatializerComponent::setHeadphoneItdPolicy(spatial::HeadphoneItdPolicy value)
 {
@@ -1872,12 +1860,7 @@ void SpatializerComponent::showCorrectionPopup()
     if(configuration.rawBrirPlayback){showBrirPreparationPopup();return;}
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=std::make_unique<CorrectionPopup>(*this);showInlineEditor(content,juce::String::fromUTF8("소스 공간 보정"));return;}
     if (correctionWindow != nullptr) { correctionWindow->toFront (true); return; }
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (new CorrectionPopup (*this));
-    options.dialogTitle = "System correction"; options.dialogBackgroundColour = ui::bodyColour();
-    options.escapeKeyTriggersCloseButton = true; options.useNativeTitleBar = true; options.resizable = false;
-    options.componentToCentreAround = this;
-    correctionWindow = options.launchAsync();
+    correctionWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("소스 공간 보정"),std::make_unique<CorrectionPopup>(*this));
 }
 
 std::unique_ptr<juce::Component> SpatializerComponent::createPostEqEditor(const juce::File& headphoneMeasurement)
@@ -1912,17 +1895,14 @@ std::unique_ptr<juce::Component> SpatializerComponent::createPostEqEditor(const 
         return true;
     };
     editor->onCancel=[safe,content=juce::Component::SafePointer<SpatialPostEqComponent>(editor.get())]
-    {if(safe&&content&&safe->postEqWindow&&safe->postEqWindow->getContentComponent()==content.getComponent())safe->postEqWindow->exitModalState(0);};
+    {if(safe&&content&&safe->postEqWindow&&safe->postEqWindow->getContentComponent()==content.getComponent())safe->postEqWindow->finish();};
     return editor;
 }
 void SpatializerComponent::showPostEq()
 {
     if(inlineEditorHost()){std::unique_ptr<juce::Component> content=createPostEqEditor();showInlineEditor(content,juce::String::fromUTF8("헤드폰 보정"));return;}
     if(postEqWindow!=nullptr){postEqWindow->toFront(true);return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(createPostEqEditor().release());
-    options.dialogTitle=configuration.rawBrirPlayback||configuration.destination==spatial::RenderDestination::headphones?"Headphone EQ":"Renderer post EQ";
-    options.dialogBackgroundColour=ui::bodyColour();options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;
-    options.resizable=true;options.componentToCentreAround=this;postEqWindow=options.launchAsync();
+    postEqWindow=ui::StudioModal::show(*this,juce::String::fromUTF8(configuration.rawBrirPlayback||configuration.destination==spatial::RenderDestination::headphones?"헤드폰 EQ":"렌더러 출력 EQ"),createPostEqEditor());
 }
 bool SpatializerComponent::importBrirFile(const juce::File& file,juce::String& error)
 {
@@ -2061,12 +2041,7 @@ void SpatializerComponent::showImpulseBatchImport()
     std::unique_ptr<juce::Component> content(configuration.rawBrirPlayback?static_cast<juce::Component*>(new ScrollableImpulseImport(editor)):editor);
     *editorLifetime=content.get();
     if(inlineEditorHost()){inlineImpulseEditor=content.get();showInlineEditor(content,juce::String::fromUTF8("BRIR / ORIR 가져오기"));return;}
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(content.release());
-    options.dialogTitle="Import BRIR / ORIR";
-    options.dialogBackgroundColour=ui::bodyColour();options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;
-    options.resizable=true;options.componentToCentreAround=this;impulseImportWindow=options.launchAsync();
-    if(impulseImportWindow!=nullptr)impulseImportWindow->setResizeLimits(configuration.rawBrirPlayback?800:1000,configuration.rawBrirPlayback?600:780,1800,1400);
+    impulseImportWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("BRIR · ORIR 가져오기"),std::move(content));
 }
 void SpatializerComponent::showSweepImport()
 {
@@ -2091,9 +2066,7 @@ void SpatializerComponent::showSweepImport()
     std::unique_ptr<juce::Component> content(editor);
     *editorLifetime=content.get();
     if(inlineEditorHost()){inlineSweepEditor=content.get();showInlineEditor(content,juce::String::fromUTF8("스윕 녹음 가져오기"));return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(content.release());options.dialogTitle="Import referenced sweeps";
-    options.dialogBackgroundColour=ui::bodyColour();options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;
-    options.resizable=true;options.componentToCentreAround=this;importWindow=options.launchAsync();
+    importWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("스윕 녹음 가져오기"),std::move(content));
 }
 void SpatializerComponent::estimateHeadSize()
 {
@@ -2140,11 +2113,7 @@ void SpatializerComponent::showResultDetails()
     editor->setText (appliedStatus, false); editor->setSize (820, 520);
     std::unique_ptr<juce::Component> content(editor);
     if(showInlineEditor(content,juce::String::fromUTF8("렌더러 결과 상세")))return;
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content.release()); options.dialogTitle = "Renderer result details";
-    options.dialogBackgroundColour = ui::bodyColour(); options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true; options.resizable = true; options.componentToCentreAround = this;
-    resultWindow = options.launchAsync();
+    resultWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("렌더링 결과 상세"),std::move(content));
 }
 
 void SpatializerComponent::paint (juce::Graphics& g)
@@ -2362,14 +2331,7 @@ void SpatializerComponent::showMimoDesigner()
     auto panel=std::make_unique<SourceMimoPanel>(*this,std::move(designer),inlineEditorHost()!=nullptr);*panelIdentity=panel.get();
     std::unique_ptr<juce::Component> editor=std::move(panel);
     if(inlineEditorHost()){inlineMimoEditor=editor.get();showInlineEditor(editor,juce::String::fromUTF8("가상 소스 ORIR MIMO 설계"));return;}
-    class SourceMimoWindow final:public juce::DocumentWindow
-    {
-    public:
-        explicit SourceMimoWindow(std::unique_ptr<juce::Component> content)
-            :DocumentWindow(juce::String::fromUTF8("SPARC DSP · 가상 소스 MIMO"),ui::bodyColour(),allButtons)
-        {setUsingNativeTitleBar(true);setResizable(true,true);setContentOwned(content.release(),true);centreWithSize(1080,800);setVisible(true);}
-        void closeButtonPressed()override{setVisible(false);clearContentComponent();}
-    };
-    mimoWindow=std::make_unique<SourceMimoWindow>(std::move(editor));
+    editor->setSize(1080,800);
+    mimoWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("가상 소스 ORIR MIMO 설계"),std::move(editor));
 }
 }

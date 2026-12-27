@@ -5,6 +5,8 @@
 #include "Measurements/LayoutSweepSequence.h"
 #include "Common/MeasurementWorkflowHeader.h"
 #include "Common/EarMeasurementSetup.h"
+#include "Common/MeasurementMicrophoneSelector.h"
+#include "Common/StudioCards.h"
 #include "JuceIncludes.h"
 #include "BrirPoseGuide.h"
 
@@ -135,6 +137,11 @@ private:
     spatial::SpatialLayout layout;
     std::vector<spatial::LayoutKind> presetKinds;
 
+    measurement_ui::MeasurementMicrophoneSelector studioMic;
+    studio::SweepSettings studioSettings;
+    studio::Meters studioMeters;
+    studio::Button reviewMapping{"출력 배정 확인 ↓"};
+    std::uint64_t lastInputBlock=0;
     juce::Viewport viewport;
     std::unique_ptr<Page> page;
     measurement_ui::MeasurementWorkflowHeader workflowHeader;

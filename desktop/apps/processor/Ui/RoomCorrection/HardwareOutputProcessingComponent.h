@@ -35,16 +35,23 @@ public:
     void setEligibleOutputIndices (const std::vector<int>& outputIndices);
     void clearOutputFilter();
     const std::vector<int>& getDisplayedOutputIndices() const noexcept { return displayedOutputIndices; }
+    void setDeviceAction (std::function<void()> action) { deviceSettings.onClick = std::move (action); resized(); }
     std::function<void(int)> onOutputSelected;
     std::function<void()> onPreferredHeightChanged;
 
 private:
     friend struct ToneControlTestAccess;
+    friend struct StagedRoomCorrectionTestAccess;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void handleAsyncUpdate() override;
     [[nodiscard]] bool rebuildRowsIfNeeded();
     void refreshHighlights();
+    void selectRow(int);
+    int selectedRow=0;
+    juce::ComboBox selector;
+    juce::TextButton previous {juce::String::fromUTF8("↑")}, following {juce::String::fromUTF8("↓")};
 
+    juce::TextButton deviceSettings { juce::String::fromUTF8 ("장치 설정") };
     RoutingComponent& routing;
     AudioEngine& audioEngine;
     std::vector<std::unique_ptr<ChannelPanelComponent>> rows;

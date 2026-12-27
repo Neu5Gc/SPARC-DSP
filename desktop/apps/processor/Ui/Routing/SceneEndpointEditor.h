@@ -177,7 +177,7 @@ private:
             {g.setColour(ui::textColour().withAlpha(.35f));g.drawLine(juce::Line<float>(n.floor,n.point),1.5f);g.drawEllipse(n.floor.x-3,n.floor.y-3,6,6,1);}
             for(bool selected:{false,true})for(const auto& n:nodes)if((n.output==owner.selected)==selected)
             {g.setColour(selected?juce::Colour(0xff008b9e):juce::Colour(0xff628b9c));g.fillEllipse(n.point.x-8,n.point.y-8,16,16);if(selected)g.drawEllipse(n.point.x-12,n.point.y-12,24,24,2);}
-            g.setFont(juce::FontOptions(14.f));
+            g.setFont(juce::FontOptions(15.f));
             for(const auto& tag:tags)
             {
                 const bool selected=tag.output>=0&&tag.output==owner.selected;

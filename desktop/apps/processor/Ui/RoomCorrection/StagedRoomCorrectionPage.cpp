@@ -17,7 +17,7 @@ using namespace measurement_ui;
 juce::String pageTitle (RoomCorrectionStage stage)
 {
     return stage == RoomCorrectionStage::subIntegration ? juce::String::fromUTF8("SUB 통합")
-         : stage == RoomCorrectionStage::crossover ? juce::String::fromUTF8("크로스오버") : juce::String::fromUTF8("보정");
+         : stage == RoomCorrectionStage::crossover ? juce::String::fromUTF8("크로스오버") : juce::String::fromUTF8("타깃 응답 설계");
 }
 juce::String displayStageStatus (const juce::String& raw)
 {
@@ -133,6 +133,11 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     : session (std::move (sessionToUse)), stage (stageToUse), hardware (session->routing, session->engine)
 {
     addAndMakeVisible (hardware); addAndMakeVisible (plot);
+    if(stage==RoomCorrectionStage::correction)
+    {
+        support.onBoundary=[this](double hz){plot.setSupportBoundary(hz);};
+        addAndMakeVisible(support);
+    }
     hardware.setComponentID ("stageHardwareOutputs"); plot.setComponentID ("stageResponsePlot");
     hardware.onPreferredHeightChanged = [this] { resized(); if (sizeChanged) sizeChanged(); };
     hardware.onOutputSelected = [this] (int output)
@@ -155,7 +160,7 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     {
         addAndMakeVisible (*label);
         label->setColour (juce::Label::textColourId, ui::textColour());
-        label->setFont (juce::FontOptions (18.0f));
+        label->setFont (juce::FontOptions (label == &statusLabel ? ui::secondaryFontSize : 18.0f));
     }
     statusLabel.setJustificationType (juce::Justification::topLeft);
     statusLabel.setMinimumHorizontalScale (1.0f);
@@ -178,7 +183,18 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     frequency.setComponentID ("stageCrossoverFrequency"); target.setComponentID ("stageTargetLevel");
     logarithmicRange (low, 10, 20000); logarithmicRange (high, 20, 21600);
     logarithmicRange (frequency, 20, 1000);
-    low.setTextValueSuffix (" Hz"); high.setTextValueSuffix (" Hz"); frequency.setTextValueSuffix (" Hz");
+    for (auto* limit : { &low, &high })
+    {
+        limit->textFromValueFunction = [] (double hz)
+        {
+            const juce::String digits (juce::roundToInt (hz));
+            const int split = digits.length() - 3;
+            return split > 0 ? digits.substring (0, split) + "," + digits.substring (split) : digits;
+        };
+        limit->valueFromTextFunction = [] (const juce::String& text) { return text.removeCharacters (",").getDoubleValue(); };
+        limit->setTextValueSuffix (" Hz");
+    }
+    frequency.setTextValueSuffix (" Hz");
     boost.setRange (0, 12, 0.1); boost.setTextValueSuffix (" dB");
     delay.setRange (5, 250, 1); delay.setTextValueSuffix (" ms");
     target.setRange (-120, 30, 0.1); target.setTextValueSuffix (" dB");
@@ -217,7 +233,8 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     };
     session->addChangeListener (this);
     ui::applyThemeRecursively (*this);
-    activatePage();
+    // The first paint can precede visibilityChanged, including during offscreen review.
+    refresh();
 }
 StagedRoomCorrectionComponent::~StagedRoomCorrectionComponent()
 {
@@ -230,49 +247,64 @@ void StagedRoomCorrectionComponent::handleAsyncUpdate() { if (isShowing()) refre
 
 int StagedRoomCorrectionComponent::getPreferredContentHeight (int width) const noexcept
 {
-    return 110 + hardware.getPreferredContentHeight (std::max (0, width - 48)) + 18 + (width < 900 ? 1100 : 700) + 24;
+    const bool wide=width>=740;
+    const int graph=width<1030?344:width<1200?400:500;
+    const int console=hardware.getPreferredContentHeight(wide?218:width-8);
+    const int response=graph+(stage==RoomCorrectionStage::correction?110:0);
+    return 76+(wide?std::max(response,console):response+18+console)+32
+          +(stage==RoomCorrectionStage::crossover?860:700);
 }
 void StagedRoomCorrectionComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::bodyColour()); g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
-    xtc::ui::drawText (g, pageTitle (stage), 28, 16, getWidth() - 56, 44, juce::Justification::left, false);
-    g.setFont (juce::FontOptions (18.0f));
+    g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+    xtc::ui::drawText (g, pageTitle (stage), 4, 4, getWidth() - 8, 26, juce::Justification::left, false);
+    g.setFont (juce::FontOptions (ui::bodyFontSize));
     const auto description = stage == RoomCorrectionStage::subIntegration
         ? juce::String::fromUTF8("설정한 출력 게인으로 SUB 출력을 정렬한 다음 크로스오버로 계속하세요.")
         : stage == RoomCorrectionStage::crossover
         ? juce::String::fromUTF8("L/R 벡터 평균과 통합 LFE 응답을 비교합니다. 먼저 음향 크로스오버를 생성하세요.")
         : juce::String::fromUTF8("각 크로스오버 응답에서 시작합니다. 고역은 분리한 직접음 응답으로 공통 필터를 설계하며, 최종 예측에는 실내 반사가 포함됩니다.");
-    xtc::ui::drawFittedText (g, description, 30, 62, getWidth() - 60, 36, juce::Justification::centredLeft, 2);
+    xtc::ui::drawFittedText (g, description, 4, 30, getWidth() - 8, 36, juce::Justification::centredLeft, 2);
 }
 void StagedRoomCorrectionComponent::resized()
 {
     const bool canonical=ui::usesCanonicalNavigation(*this);next.setVisible(!canonical);
     const auto base=statusLabel.getProperties().getWithDefault("sparc.stageStatus",juce::String{}).toString();
     const bool needsSubs=next.getButtonText().contains("SUB");
-    const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("SUB 통합"):juce::String::fromUTF8("출력 보정 설계");
-    statusLabel.setText(base+(canonical?juce::String::fromUTF8("\n다음 작업은 기능 목록의 ")+destination+juce::String::fromUTF8("에서 계속하세요."):juce::String{}),juce::dontSendNotification);
-    const auto width = std::max (0, getWidth() - 48);
-    const auto hardwareHeight = hardware.getPreferredContentHeight (width);
-    hardware.setBounds (24, 110, width, hardwareHeight);
-    const auto top = hardware.getBottom() + 18;
-    juce::Rectangle<int> controls;
-    if (getWidth() >= 900)
+    const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("저역 보정"):juce::String::fromUTF8("타깃 응답");
+    statusLabel.setText(base+(canonical?juce::String::fromUTF8("\n다음 작업은 상단 탭의 ")+destination+juce::String::fromUTF8("에서 계속하세요."):juce::String{}),juce::dontSendNotification);
+    const auto width = std::max (0, getWidth() - 8);
+    const bool wide=getWidth()>=740;
+    const int graphHeight=getWidth()<1030?344:getWidth()<1200?400:500;
+    const int consoleWidth=wide?218:width;
+    const int consoleHeight=hardware.getPreferredContentHeight(consoleWidth);
+    plot.setBounds(4,76,wide?width-consoleWidth-14:width,graphHeight);
+    int bottom=plot.getBottom();
+    if(stage==RoomCorrectionStage::correction)
     {
-        plot.setBounds (24, top, std::max (0, width - 338), 700);
-        controls = { getWidth() - 344, top, 320, 700 };
+        support.setBounds(4,bottom+12,plot.getWidth(),98);
+        bottom=support.getBottom();
+        juce::StringArray names;
+        for(int i=0;i<session->routing.getHardwareOutputCount();++i)
+        {
+            const auto role=session->routing.getHardwareOutputRole(i);
+            const auto name=session->routing.activeSpeakerPosition(i);
+            if((role==OutputRole::speaker || role==OutputRole::lfe) && name.isNotEmpty())
+                names.addIfNotAlreadyThere(name);
+        }
+        support.update(names);
     }
-    else
-    {
-        plot.setBounds (24, top, width, 440);
-        controls = { 24, top + 458, std::min (320, width), 642 };
-    }
+    hardware.setBounds(wide?getWidth()-consoleWidth-4:4,wide?76:bottom+18,consoleWidth,consoleHeight);
+    const int editorHeight=stage==RoomCorrectionStage::crossover?860:700;
+    const int controlWidth=wide?324:width;
+    juce::Rectangle<int> controls(getWidth()-controlWidth-4,std::max(bottom,hardware.getBottom())+32,controlWidth,editorHeight);
     const auto row = [&controls] (juce::Label& label, juce::Component& control)
     {
-        label.setBounds (controls.removeFromTop (24)); control.setBounds (controls.removeFromTop (30)); controls.removeFromTop (8);
+        label.setBounds (controls.removeFromTop (24)); control.setBounds (controls.removeFromTop (40)); controls.removeFromTop (8);
     };
     lowLabel.setBounds (controls.removeFromTop (24));
-    low.setBounds (controls.removeFromTop (30)); high.setBounds (controls.removeFromTop (30)); controls.removeFromTop (8);
+    low.setBounds (controls.removeFromTop (40)); high.setBounds (controls.removeFromTop (40)); controls.removeFromTop (8);
     if (stage != RoomCorrectionStage::subIntegration) row (boostLabel, boost);
     if (stage != RoomCorrectionStage::correction)
     {
@@ -281,8 +313,16 @@ void StagedRoomCorrectionComponent::resized()
     }
     if(stage!=RoomCorrectionStage::subIntegration)row (targetLabel, target);
     for (auto* button : { &generate, &useDelay, &apply, &exportPrediction, &next, &cancel })
-        if (button->isVisible()) { button->setBounds (controls.removeFromTop (30)); controls.removeFromTop (6); }
-    statusLabel.setBounds (controls);
+        if (button->isVisible()) { button->setBounds (controls.removeFromTop (40)); controls.removeFromTop (6); }
+    // Use the space below the graph so the guidance stays above the fold.
+    if (stage == RoomCorrectionStage::correction && getWidth() >= 900)
+    {
+        const int height = ui::calculateEditorHeight (statusLabel.getText(), controls.getX()-20,
+                                                      statusLabel.getFont(), 64, 12, editorHeight - 36);
+        statusLabel.setBounds (plot.getX(), bottom+32, controls.getX()-20, height);
+    }
+    else
+        statusLabel.setBounds (controls);
 }
 void StagedRoomCorrectionComponent::commit()
 {
@@ -363,7 +403,7 @@ void StagedRoomCorrectionComponent::refresh()
             : juce::String::fromUTF8("공통 설정을 조정한 다음 필터를 생성해 모든 예측 응답을 비교하세요."),
                          juce::dontSendNotification);
     statusLabel.getProperties().set("sparc.stageStatus",statusLabel.getText());
-    hardware.refreshFromRouting(); refreshPlot();
+    hardware.refreshFromRouting(); refreshPlot();resized();
     shownRevision = session->displayRevision; resized();
 }
 
@@ -490,6 +530,8 @@ std::vector<MeasurementPlotSeries> StagedRoomCorrectionComponent::buildPlotSerie
             }
         }
     }
+    // An analytic target by itself is not a measured response.
+    if(series.empty())return series;
     const auto addTarget = [&] (CrossoverType type, const char* id, juce::String name, juce::Colour colour)
     {
         MagnitudePreviewSeries curve;

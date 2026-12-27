@@ -63,7 +63,7 @@ public:
             for (int input = firstColumn; input < lastColumn; ++input)
             {
                 const auto x = labelWidth() + input * columnWidth;
-                g.setFont (juce::FontOptions (14.0f));
+                g.setFont (juce::FontOptions (15.f));
                 xtc::ui::drawText (g, hardware ? "Virtual" : input < 2 ? "Spatial" : "Original", x, 3, columnWidth, 20, juce::Justification::centred);
                 g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
                 xtc::ui::drawText (g, hardware ? juce::String (input + 1) : input < 2 ? (input == 0 ? "L" : "R") : juce::String (input - 1),
@@ -79,7 +79,7 @@ public:
                               juce::Justification::centredLeft, 1);
             if (hardware)
             {
-                g.setFont (juce::FontOptions (14.0f));
+                g.setFont (juce::FontOptions (15.f));
                 g.setColour (ui::textColour().withAlpha (0.8f));
                 xtc::ui::drawFittedText (g, rowDetails[row], 7, y + 20, labelWidth() - 14, 16, juce::Justification::centredLeft, 1);
             }

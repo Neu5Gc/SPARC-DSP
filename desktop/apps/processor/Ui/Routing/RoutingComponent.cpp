@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "SceneEndpointEditor.h"
 #include "RoutingComponent.h"
 #include "PlaybackOutputController.h"
@@ -187,7 +188,7 @@ private:
     {
         stopTimer();
         if(dismissEditor){dismissEditor();return;}
-        if (auto* window = findParentComponentOfClass<juce::DialogWindow>()) window->exitModalState (0);
+        if(auto* modal=findParentComponentOfClass<ui::StudioModal>())modal->finish();
     }
     const juce::String fullDescription=juce::String::fromUTF8("공간·장치 보정 전 모든 음원과 SUB/TR에 공통 적용됩니다. 측정 신호는 제외하며 출력 전환에도 유지됩니다. 증폭해도 음량이 자동으로 낮아지지 않으니 출력 피크를 확인하세요.");
     InputToneConfig draft;
@@ -553,7 +554,7 @@ void RoutingComponent::paint (juce::Graphics& g)
         ui::paintCard (g, card, (float) cardCorner);
 
     g.setColour (textColour);
-    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (26.f, juce::Font::bold));
     const auto frame = canonicalNavigation && workbenchInputMode
         ? ui::cardFrame (juce::jmax (1, getWidth())) : RoutingLayoutCalculator::contentFrame (getWidth());
     xtc::ui::drawText (g, workbenchInputMode ? juce::String::fromUTF8("입력 모니터") : juce::String::fromUTF8("재생"), frame.getX() + 4, frame.getY(),
@@ -820,8 +821,7 @@ void RoutingComponent::showSceneEndpoint(int outputIndex,juce::Component& anchor
         });
     const auto title=juce::String::fromUTF8("전체 스피커 3D 배치 · 위치와 공간 성분");
     if(canonicalNavigation){presentFeature(std::move(editor),title);return;}
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(editor.release());options.dialogTitle=title;
-    options.dialogBackgroundColour=ui::bodyColour();options.componentToCentreAround=&anchor;options.useNativeTitleBar=true;options.escapeKeyTriggersCloseButton=true;options.resizable=false;options.launchAsync();
+    ui::StudioModal::show(anchor,title,std::move(editor));
 }
 bool RoutingComponent::setRoomCorrectionDelays (const std::vector<std::pair<int, double>>& delays, juce::String& error)
 {
@@ -1020,16 +1020,11 @@ void RoutingComponent::openInputToneEditor()
         *identity=content.get();content->setSize(440,540);
         presentFeature(std::move(content),juce::String::fromUTF8("콘텐츠 EQ"));return;
     }
-    class ToneWindow final : public juce::DialogWindow
-    {
-    public:
-        ToneWindow():juce::DialogWindow(juce::String::fromUTF8("입력 · 음원 EQ"),ui::bodyColour(),true){}
-        void closeButtonPressed() override{if(auto* content=getContentComponent())content->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));}
-    };
-    auto* window=new ToneWindow;const juce::Component::SafePointer<ToneWindow> safeWindow(window);
-    auto content=createInputToneEditor(original,appStateStore,std::move(install),false,[safeWindow]{if(safeWindow)safeWindow->exitModalState(0);});
-    window->setUsingNativeTitleBar(true);window->setResizable(true,true);window->setContentOwned(content.release(),true);
-    window->setResizeLimits(680,540,1920,1400);window->centreAroundComponent(this,1040,760);window->enterModalState(true,nullptr,true);
+    auto content=createInputToneEditor(original,appStateStore,std::move(install),false,{});
+    content->setSize(1040,760);
+    const juce::Component::SafePointer<juce::Component> tone(content.get());
+    if(auto* modal=ui::StudioModal::show(*this,juce::String::fromUTF8("입력 · 음원 EQ"),std::move(content)))
+        modal->closeRequest=[tone]{if(tone)tone->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));};
 }
 
 bool RoutingComponent::setDeviceResponse (int index, bool tactile, const OutputResponseCalibration& calibration,
@@ -1061,10 +1056,10 @@ void RoutingComponent::chooseHardwareOutputConvolution (int outputIndex)
         chooseConvolutionFile (ChannelLayer::hardwareOutput, outputIndex);
 }
 
-void RoutingComponent::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices)
+void RoutingComponent::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current, std::function<void()> installed)
 {
     if (interactionController != nullptr)
-        interactionController->chooseHardwareOutputMultichannelConvolution (std::move (outputIndices));
+        interactionController->chooseHardwareOutputMultichannelConvolution (std::move (outputIndices),std::move(current),std::move(installed));
 }
 
 void RoutingComponent::clearHardwareOutputConvolution (int outputIndex)
@@ -1964,11 +1959,7 @@ void RoutingComponent::applyLinkedChannelCopies (ChannelLayer layer, int hostCha
         if (layer == ChannelLayer::inputSource)
             routingState.inputChannels[(size_t) member].convolution = routingState.inputChannels[(size_t) hostChannel].convolution;
         else if (layer == ChannelLayer::hardwareOutput)
-        {
-            routingState.outputChannels[(size_t) member].source = routingState.outputChannels[(size_t) hostChannel].source;
-            routingState.outputChannels[(size_t) member].role = routingState.outputChannels[(size_t) hostChannel].role;
             routingState.outputChannels[(size_t) member].convolution = routingState.outputChannels[(size_t) hostChannel].convolution;
-        }
     }
 
     refreshLinkState();

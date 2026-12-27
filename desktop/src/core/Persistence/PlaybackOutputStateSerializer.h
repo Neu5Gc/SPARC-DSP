@@ -45,7 +45,7 @@ inline bool deserialisePlaybackOutputs(const juce::var& value,PlaybackOutputStat
     const int selected=(int)value["selected"];if(selected<0||selected>1)return false;
     const auto finite=[](const juce::var& v,double lo,double hi){return (v.isDouble()||v.isInt()||v.isInt64())&&std::isfinite((double)v)&&(double)v>=lo&&(double)v<=hi;};
     if(!finite(value["systemDb"],-100,0)||!value["layout"].isObject())return false;
-    PlaybackOutputState state;state.selected=(PlaybackOutputType)selected;state.systemDb=(double)value["systemDb"];
+    PlaybackOutputState state;state.selected=(PlaybackOutputType)selected;state.systemDb=std::max(-60.0,(double)value["systemDb"]);
     const auto route=[](const juce::var& v,RoutingState& target){if(!v.isObject())return false;const auto json=juce::JSON::toString(v);target=deserialiseRoutingState(json);return serialiseRoutingState(target)==json&&target.outputChannels.size()<=32;};
     if(!route(value["layout"],state.layout))return false;
     for(int i=0;i<2;++i)

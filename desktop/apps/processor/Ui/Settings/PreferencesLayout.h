@@ -10,7 +10,7 @@ struct OptionsColumns
     juce::Rectangle<int> source;
 };
 
-inline bool usesSideBySideColumns (int width) noexcept { return width >= 900; }
+inline bool usesSideBySideColumns (int width) noexcept { return width >= 780; }
 
 inline OptionsColumns calculateOptionsColumns (juce::Rectangle<int> area) noexcept
 {
@@ -20,7 +20,7 @@ inline OptionsColumns calculateOptionsColumns (juce::Rectangle<int> area) noexce
         return { area, area };
     constexpr int columnGap = 18;
     const auto sourceWidth = juce::jmin (
-        area.getWidth(), juce::jlimit (390, 520, area.getWidth() / 3));
+        area.getWidth(), (area.getWidth()-columnGap)/2);
     auto source = area.removeFromRight (sourceWidth);
     area.removeFromRight (juce::jmin (columnGap, area.getWidth()));
     return { area, source };

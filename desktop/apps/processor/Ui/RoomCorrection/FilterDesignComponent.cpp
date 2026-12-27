@@ -21,8 +21,8 @@ namespace xtc
 namespace
 {
 constexpr int headerHeight = 84;
-constexpr int settingsWidth = 320;
-constexpr int plotHeight = 820;
+
+constexpr int plotHeight = 1080;
 
 void setFrequencyRange (juce::Slider& slider, double minimum, double maximum, double interval)
 {
@@ -675,43 +675,41 @@ FilterDesignComponent::~FilterDesignComponent()
 
 int FilterDesignComponent::getPreferredContentHeight (int width) const noexcept
 {
-    return headerHeight + hardwareOutputStrip.getPreferredContentHeight (juce::jmax (1, width - 48))
-         + 14 + plotHeight + 24;
+    return headerHeight + std::max(486,hardwareOutputStrip.getPreferredContentHeight(std::min(width,218))) + 14 + plotHeight + 24;
 }
 
 void FilterDesignComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::bodyColour());
-    g.setColour (ui::textColour()); g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    g.setColour (ui::textColour()); g.setFont (juce::FontOptions (25.0f, juce::Font::bold));
     xtc::ui::drawText (g, juce::String::fromUTF8("측정 응답별 보정 설계"), 24, 16, getWidth() - 48, 34, juce::Justification::left);
     g.setFont (juce::FontOptions (16.0f));
     xtc::ui::drawText (g, juce::String::fromUTF8("대상 출력을 선택한 뒤 측정 응답과 목표 곡선을 비교하고 룸 보정 필터를 설계하세요."),
                 26, 51, getWidth() - 52, 22, juce::Justification::left);
-    const auto panel = juce::Rectangle<int> (plot.getRight() + 12, plot.getY(),
-                                            getWidth() - 24 - plot.getRight() - 12, plot.getHeight());
+    const auto panel = juce::Rectangle<int> (24, std::max(plot.getBottom(),hardwareOutputStrip.getBottom())+14, getWidth()-48, plotHeight);
     ui::paintCard (g, panel);
 }
 
 void FilterDesignComponent::resized()
 {
     auto body = getLocalBounds().reduced (24).withTop (headerHeight);
-    hardwareOutputStrip.setBounds (body.removeFromTop (hardwareOutputStrip.getPreferredContentHeight (body.getWidth())));
-    body.removeFromTop (14);
-    auto editor = body.removeFromTop (plotHeight);
-    auto controls = editor.removeFromRight (juce::jmin (settingsWidth, editor.getWidth() / 2)).reduced (12);
-    editor.removeFromRight (12);
-    plot.setBounds (editor);
+    auto editor=body.removeFromTop(std::max(486,hardwareOutputStrip.getPreferredContentHeight(218)));
+    auto strip=editor.removeFromRight(218);
+    hardwareOutputStrip.setBounds(strip.removeFromTop(hardwareOutputStrip.getPreferredContentHeight(218)));
+    plot.setBounds(editor.withTrimmedRight(14).withHeight(486));
+    body.removeFromTop(14);
+    auto controls=body.removeFromTop(plotHeight).reduced(12);
 
     const auto labelled = [&controls] (juce::Label& label, juce::Component& component)
     {
         label.setBounds (controls.removeFromTop (18));
-        component.setBounds (controls.removeFromTop (28));
+        component.setBounds (controls.removeFromTop (40));
         controls.removeFromTop (6);
     };
     const auto paired = [&controls] (juce::Label& label, juce::Component& first, juce::Component& second)
     {
         label.setBounds (controls.removeFromTop (18));
-        auto row = controls.removeFromTop (28);
+        auto row = controls.removeFromTop (40);
         first.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
         row.removeFromLeft (8);
         second.setBounds (row);
@@ -722,7 +720,7 @@ void FilterDesignComponent::resized()
     if (restrictedRoleApprovalToggle.isVisible())
         restrictedRoleApprovalToggle.setBounds (controls.removeFromTop (24));
     controls.removeFromTop (6);
-    auto actions = controls.removeFromTop (30);
+    auto actions = controls.removeFromTop (40);
     generatePreviewButton.setBounds (actions.removeFromLeft ((actions.getWidth() - 8) / 2));
     actions.removeFromLeft (8);
     applyButton.setBounds (actions);
@@ -732,15 +730,15 @@ void FilterDesignComponent::resized()
     labelled (limitsLabel, maximumBoostSlider);
     labelled (delaySearchLabel, delaySearchSlider);
     paired (crossoverLabel, crossoverSelector, crossoverFrequencySlider);
-    crossoverOrderSelector.setBounds (controls.removeFromTop (28));
+    crossoverOrderSelector.setBounds (controls.removeFromTop (40));
     controls.removeFromTop (6);
     labelled (targetLevelLabel, targetLevelSlider);
     conditioningLabel.setBounds (controls.removeFromTop (18));
     conditioningStatusLabel.setBounds (controls.removeFromTop (40));
     if (upgradeLegacyButton.isVisible())
-        upgradeLegacyButton.setBounds (controls.removeFromTop (28));
+        upgradeLegacyButton.setBounds (controls.removeFromTop (40));
     controls.removeFromTop (6);
-    exportFirButton.setBounds (controls.removeFromTop (28));
+    exportFirButton.setBounds (controls.removeFromTop (40));
     controls.removeFromTop (8);
     statusLabel.setBounds (controls);
 }

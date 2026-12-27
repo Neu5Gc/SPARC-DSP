@@ -40,10 +40,10 @@ public:
                            juce::RectanglePlacement::centred);
         area.removeFromLeft (10);
         g.setColour (juce::Colours::white);
-        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (15.f, juce::Font::bold));
         g.drawText (juce::String::fromUTF8 ("ASIO\xc2\xae"), area.removeFromTop (20),
                     juce::Justification::centredLeft);
-        g.setFont (juce::FontOptions (13.0f));
+        g.setFont (juce::FontOptions (15.f));
         g.drawFittedText (attribution, area, juce::Justification::centredLeft, 4, 1.0f);
        #else
         juce::ignoreUnused (g);

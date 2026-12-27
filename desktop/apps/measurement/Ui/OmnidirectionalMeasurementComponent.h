@@ -78,6 +78,8 @@ private:
     int resultsCardHeight (int totalWidth) const;
     std::function<void(const measurement_ui::MeasurementHandoffIdentity&)> correctionDesignRequested;
     std::function<bool()> correctionDesignBlocked;
+    friend class MeasurementComponent;
+    std::function<void()> onStudioResult;
     friend struct OmnidirectionalMeasurementTestAccess;
     friend struct RoomCorrectionPartialCaptureTestAccess;
     friend struct RcStageMeasurementTestAccess;
@@ -144,7 +146,7 @@ private:
     bool prepareVerificationExcitation (juce::String& error);
     juce::String verificationExcitationDescription() const;
     bool installVerificationResult (CaptureAnalysisResult&);
-    void showMeasurementTargetMenu();
+    void showMeasurementTargetMenu(juce::Component* anchor = nullptr);
     void rebuildMeasurementOutputTiles();
     void selectMeasurementOutput (int output, bool selected);
     int measurementOutputTilesHeight (int width) const noexcept;

@@ -1,5 +1,6 @@
 #include "Persistence/UxLabProfile.h"
 #include "ProjectController.h"
+#include "ProjectOpenPolicy.h"
 #include "Audio/ProjectAudioDevices.h"
 #include "ProjectComponent.h"
 #include "ProjectState.h"
@@ -92,7 +93,11 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             // the close intent until that restoration (or an installed Open)
             // completes, then ask about the retained document's newer edits.
             if(!closeAfterOpening)closeAfterOpening=std::move(close);
-            if(!pending||!pending->installed)cancelOpenProject();
+            if(pendingRollbackStatus.isEmpty())
+            {
+                if(!pending||!pending->installed)cancelOpenProject();
+                else startTimer(10); // Keep the installed watchdog active through close.
+            }
             if(projectBusy||pending)setStatus(juce::String::fromUTF8("닫기 전에 프로젝트 복원을 마무리하는 중…"));
             else continueCloseAfterOpening();
             return;
@@ -121,7 +126,17 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         std::shared_ptr<BrirData> measurement;
         std::shared_ptr<HeadTrackedBrirBundle> trackingMeasurement;
     };
-    struct Pending { Preset snapshot; Prepared prepared; juce::File file; std::uint64_t expectedRevision=0; bool installed=false; std::uint64_t warmupStart=0, warmupSamples=0, geometry=0; bool draftOnly=false; bool awaitingDevices=false; };
+    struct Pending
+    {
+        Preset snapshot;
+        Prepared prepared;
+        juce::File file;
+        std::uint64_t expectedRevision=0;
+        bool installed=false;
+        std::uint64_t warmupStart=0, warmupSamples=0, geometry=0;
+        bool draftOnly=false, awaitingDevices=false;
+        project_open::Warmup warmup;
+    };
 
     class ProjectJob final : public juce::ThreadPoolJob
     {
@@ -250,6 +265,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     }
     void cancelOpenProject()
     {
+        if(pendingRollbackStatus.isNotEmpty())return;
         deviceWaitDeadlineMs=0;
         if(projectDevicesChanged&&rollbackState){++*projectGeneration;spatialSession.cancelProjectPreparation();restorePreviousProject(juce::String::fromUTF8("프로젝트 작업이 취소되어 이전 프로젝트와 장치를 복원했습니다."));return;}
         ++*projectGeneration;spatialSession.cancelProjectPreparation();
@@ -257,10 +273,28 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         rollbackState.reset();queuedOpen={};queuedSave={};queuedFresh.reset();saveOperation.reset();preparingSaveDialog=false;
         engine.setSystemPresetMuted(false);startTimer(500);setStatus(juce::String::fromUTF8("프로젝트 작업이 취소되었습니다. 현재 설정을 유지합니다."));
     }
-    void endOpening(juce::String status)
+    bool newerDocumentEdit() const
+    {
+        return pending && (workspace->changeRevision()!=pending->expectedRevision
+            || spatialSession.editRevision()!=expectedSpatialRevision || spatialSession.isPluginStateCapturePending()
+            || process.systemPresetStateStamp()!=expectedXtcStamp
+            || (!pending->awaitingDevices && engine.getRoutingRevision()!=expectedRoutingRevision
+                && !engine.hasOnlyAutomaticInputClampSince(expectedRoutingRevision)));
+    }
+    void endOpening(juce::String status, project_open::Exit reason=project_open::Exit::failure)
     {
         deviceWaitDeadlineMs=0;
-        if(projectDevicesChanged&&rollbackState){restorePreviousProject(std::move(status));return;}
+        if(project_open::restoreOnExit(reason,projectDevicesChanged,rollbackState!=nullptr))
+        {restorePreviousProject(std::move(status));return;}
+        if(reason==project_open::Exit::newerEdit)
+        {
+            projectState.markEdited();
+            markBaseline();
+        }
+        projectDevicesChanged=false;
+        rollbackDeadlineMs=0;
+        pendingRollbackStatus.clear();
+        partialInstall=false;
         pending.reset();projectGraph.reset();projectMeasurement.reset();projectTracking.reset();rollbackState.reset();projectBusy=false;
         engine.setSystemPresetMuted(false);startTimer(500);setStatus(std::move(status));
         continueCloseAfterOpening();
@@ -268,9 +302,26 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     void restorePreviousProject(juce::String status)
     {
         if(!rollbackState){projectState.markEdited();endOpening(juce::String::fromUTF8("프로젝트 복원 실패: 보관된 이전 상태가 없습니다."));return;}
+        // A partial install has published its own routing/XTC revisions.
+        // The room document still belongs to the previous revision.
+        if(pending && (workspace->changeRevision()!=pending->expectedRevision
+                       || (!partialInstall && newerDocumentEdit())))
+        {
+            endOpening(juce::String::fromUTF8("프로젝트 복원 중 변경된 설정을 유지합니다."),project_open::Exit::newerEdit);
+            return;
+        }
         engine.setSystemPresetMuted(true);
         if(!engine.isSystemPresetMuteSettled())
         {
+            const auto now=juce::Time::getMillisecondCounterHiRes();
+            if(rollbackDeadlineMs==0)rollbackDeadlineMs=now+3000.0;
+            if(now>=rollbackDeadlineMs)
+            {
+                projectDevicesChanged=false;
+                projectState.markEdited();
+                endOpening(juce::String::fromUTF8("오디오 응답이 없어 복원을 중단했습니다. 장치를 확인하세요."));
+                return;
+            }
             pendingRollbackStatus=std::move(status);startTimer(10);
             setStatus(juce::String::fromUTF8("이전 프로젝트와 오디오 장치를 복원하는 중…"));return;
         }
@@ -308,17 +359,16 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         if(controller.onRoutingInstalled)controller.onRoutingInstalled();
         markBaseline();endOpening(std::move(status));
     }
-    void persistCurrentDevices()
+    bool persistCurrentDevices(const juce::File& file)
     {
         const auto devices=engine.captureAudioDeviceConfiguration();
-        stateStoreRef.saveAudioDeviceStateXml(devices["primary"].toString());
-        stateStoreRef.saveAuxOutputDeviceStateXmls(engine.serialiseAuxOutputDeviceStates());
         auto state=stateStoreRef.loadMainViewState();
         state.processorInputSourceModeIndex=(int)devices["inputMode"];
         state.processorLoopbackDeviceId=devices["loopback"].toString();state.processorPhysicalCaptureDeviceId=devices["capture"].toString();
         state.processorLoopbackTargetLatencyMs=(int)(double)devices["latencyMs"];
         state.auxOutputDeviceCount=engine.getAuxOutputDeviceCount();state.auxOutputEnabled=state.auxOutputDeviceCount>0;
-        stateStoreRef.saveMainViewState(state);
+        return stateStoreRef.saveProjectDevices(file,devices["primary"].toString(),
+                                                engine.serialiseAuxOutputDeviceStates(),state);
     }
     void markBaseline()
     {
@@ -612,13 +662,14 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
                 if(!project_audio_devices::validate(devices,error))
                 {endOpening(juce::String::fromUTF8("프로젝트를 열지 못했습니다: ")+error);return;}
                 projectDevicesChanged=project_audio_devices::fingerprint(devices)!=project_audio_devices::fingerprint(engine.captureAudioDeviceConfiguration());
+                pending->awaitingDevices=true;
                 if(!engine.restoreAudioDeviceConfiguration(devices,error))
                 {
                     projectDevicesChanged=rollbackState&&project_audio_devices::fingerprint(engine.captureAudioDeviceConfiguration())
                         !=project_audio_devices::fingerprint(rollbackState->snapshot.metadata["audioDevices"]);
                     endOpening(juce::String::fromUTF8("프로젝트 장치를 복원하지 못했습니다: ")+error);return;
                 }
-                pending->awaitingDevices=true;deviceWaitDeadlineMs=juce::Time::getMillisecondCounterHiRes()+15000.0;startTimer(30);
+                deviceWaitDeadlineMs=juce::Time::getMillisecondCounterHiRes()+15000.0;startTimer(30);
                 setStatus(juce::String::fromUTF8("프로젝트에 저장된 오디오 장치를 복원하는 중…"));return;
             }
             preparePendingGraph();
@@ -670,7 +721,11 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     void timerCallback() override
     {
         if(pendingRollbackStatus.isNotEmpty())
-        {auto status=std::exchange(pendingRollbackStatus,{});restorePreviousProject(std::move(status));return;}
+        {
+            auto status=std::exchange(pendingRollbackStatus,{});
+            restorePreviousProject(std::move(status));
+            return;
+        }
         if(!pending)
         {
             if(queuedSave!=juce::File())
@@ -681,8 +736,8 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         }
         if(pending->awaitingDevices)
         {
-            if(workspace->changeRevision()!=pending->expectedRevision||spatialSession.editRevision()!=expectedSpatialRevision)
-            {endOpening(juce::String::fromUTF8("장치 복원 중 설정이 변경되어 프로젝트 작업을 취소했습니다."));return;}
+            if(newerDocumentEdit())
+            {endOpening(juce::String::fromUTF8("장치 복원 중 변경된 설정을 유지합니다."),project_open::Exit::newerEdit);return;}
             if(!engine.isRoutingRestoreReady())
             {
                 if(juce::Time::getMillisecondCounterHiRes()>=deviceWaitDeadlineMs)
@@ -700,9 +755,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         // being read. Keep that derived reduction in the rollback snapshot too.
         acceptAutomaticInputClamp(!p.installed);
         if(p.installed) {
-            if(engine.getRoutingRevision()!=expectedRoutingRevision || process.systemPresetStateStamp()!=expectedXtcStamp
-                ||spatialSession.editRevision()!=expectedSpatialRevision||spatialSession.isPluginStateCapturePending()
-                || workspace->changeRevision()!=p.expectedRevision) {
+            if(newerDocumentEdit()) {
                 // Runtime fault reclamation may retain the accepted audio, but
                 // document rollback must never overwrite a newer edit/job.
                 engine.reclaimSpatialTransition();
@@ -712,18 +765,23 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
                 if(spatialSession.editRevision()!=expectedSpatialRevision)changes.add(juce::String::fromUTF8("공간 처리 설정"));
                 if(spatialSession.isPluginStateCapturePending())changes.add(juce::String::fromUTF8("플러그인 상태"));
                 if(workspace->changeRevision()!=p.expectedRevision)changes.add(juce::String::fromUTF8("실내 보정"));
-                projectState.markEdited();markBaseline();
-                endOpening(juce::String::fromUTF8("적용 중 프로젝트가 변경되었습니다 (")+changes.joinIntoString(", ")+juce::String::fromUTF8("). 현재 설정은 수정된 상태로 유지합니다."));return;
+                endOpening(juce::String::fromUTF8("적용 중 프로젝트가 변경되었습니다 (")+changes.joinIntoString(", ")+juce::String::fromUTF8("). 현재 설정은 수정된 상태로 유지합니다."),project_open::Exit::newerEdit);return;
             }
             engine.reclaimSpatialTransition();
             if(engine.getSpatialFault()!=0||engine.getOutputMatrixFault()!=0)
             {restorePreviousProject(juce::String::fromUTF8("새 공간 처리 실행에 실패하여 이전 프로젝트를 복원했습니다."));return;}
             engine.reclaimCompletedRoutingTransitions();
-            if(p.geometry!=engine.getRoutingRestoreGeneration()) {
-                p.geometry=engine.getRoutingRestoreGeneration(); p.warmupStart=engine.getProcessedOutputSamples();
+            const auto samples=engine.getProcessedOutputSamples();
+            if(p.warmup.failed(juce::Time::getMillisecondCounterHiRes(),samples,engine.isAudioDeviceRunning()))
+            {
+                restorePreviousProject(juce::String::fromUTF8("오디오 장치 중단 또는 준비 시간 초과로 이전 프로젝트를 복원했습니다."));
+                return;
+            }
+            if(p.geometry!=engine.getRoutingRestoreGeneration() || samples<p.warmupStart) {
+                p.geometry=engine.getRoutingRestoreGeneration(); p.warmupStart=samples;
             }
             if(!engine.isRoutingRestoreReady() || engine.getOutputTopologyIdentifier()!=p.snapshot.expectedOutputTopologyIdentifier
-                || engine.getProcessedOutputSamples()-p.warmupStart<p.warmupSamples) return;
+                || samples-p.warmupStart<p.warmupSamples) return;
             if(engine.getAcceptedSpatialState().graph!=projectGraph)return;
             engine.serviceFixedRmsCalibration();
             acceptAutomaticInputClamp(false);
@@ -739,24 +797,26 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             auto savedDraft=std::move(p.snapshot.spatialDraft);
             const bool resumePreparation=p.snapshot.resumeSpatialPreparation;
             if(file==juce::File())projectState.newUntitled();
-            else {projectState.markLoaded(file.getFullPathName().toStdString());stateStoreRef.rememberProjectFile(file);}
+            else projectState.markLoaded(file.getFullPathName().toStdString());
             projectDevicesChanged=false;
-            persistCurrentDevices();
+            const bool savedDevices=persistCurrentDevices(file);
             pending.reset();projectBusy=false;projectGraph.reset();projectMeasurement.reset();projectTracking.reset();rollbackState.reset();markBaseline();startTimer(500);
-            setStatus(file==juce::File()?juce::String::fromUTF8("새 프로젝트가 준비되었습니다."):juce::String::fromUTF8("프로젝트 열기 완료: ")+file.getFileName());
+            auto status=file==juce::File()?juce::String::fromUTF8("새 프로젝트가 준비되었습니다."):juce::String::fromUTF8("프로젝트 열기 완료: ")+file.getFileName();
+            if(!savedDevices)status+=juce::String::fromUTF8(" 장치 설정을 저장하지 못했습니다. 재시작 후 설정을 확인하세요.");
+            setStatus(std::move(status));
 
             if(savedDraft)spatialSession.restoreProjectDraft(*savedDraft,resumePreparation);
             continueCloseAfterOpening();
             return;
         }
         if(workspace->changeRevision()!=p.expectedRevision || engine.getOutputPlantRevision()!=expectedPlantRevision || engine.getRoutingRevision()!=expectedRoutingRevision) {
-            endOpening(juce::String::fromUTF8("현재 시스템이 변경되어 프로젝트 작업을 취소했습니다."));return;
+            endOpening(juce::String::fromUTF8("현재 시스템이 변경되어 프로젝트 작업을 취소했습니다."),project_open::Exit::newerEdit);return;
         }
         if(process.systemPresetStateStamp()!=expectedXtcStamp) {
-            endOpening(juce::String::fromUTF8("불러오는 중 XTC가 변경되어 프로젝트 작업을 취소했습니다."));return;
+            endOpening(juce::String::fromUTF8("불러오는 중 XTC가 변경되어 프로젝트 작업을 취소했습니다."),project_open::Exit::newerEdit);return;
         }
         if(spatialSession.editRevision()!=expectedSpatialRevision||spatialSession.isPluginStateCapturePending())
-        {endOpening(juce::String::fromUTF8("공간 처리 설정이 변경되어 프로젝트 작업을 취소했습니다."));return;}
+        {endOpening(juce::String::fromUTF8("공간 처리 설정이 변경되어 프로젝트 작업을 취소했습니다."),project_open::Exit::newerEdit);return;}
         if(engine.getMeasurementSession().isMeasurementWorkflowBusy() || !engine.isRoutingRestoreReady()
            || engine.getOutputTopologyIdentifier()!=p.snapshot.expectedOutputTopologyIdentifier
            || engine.getActiveOutputChannelCount()!=(int)p.snapshot.routing.outputChannels.size()
@@ -804,6 +864,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             }
             endOpening(juce::String::fromUTF8("프로젝트를 적용하지 못했습니다: ")+error);return;
         }
+        partialInstall=true;
         // Routing/graph publication may already notify settings owners, even
         // when a later installation step rolls back. Those owners and restart
         // store paths rather than this lease, so published assets must persist.
@@ -815,7 +876,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         }
         process.restoreProjectMeasurement(projectMeasurement,projectTracking);
         if(!workspace->replaceSnapshotIfUnchanged(p.snapshot.roomCorrection,p.expectedRevision,error)) {
-            restorePreviousProject(juce::String::fromUTF8("적용 중 프로젝트 작업 공간이 변경되어 이전 프로젝트를 복원했습니다: ")+error);return;
+            endOpening(juce::String::fromUTF8("적용 중 변경된 작업 공간을 유지합니다: ")+error,project_open::Exit::newerEdit);return;
         }
         workspace->restoreRuntimeSnapshots(p.snapshot.appliedRoomCorrection,p.snapshot.verificationRoomCorrection,
             p.snapshot.metadata.getProperty("appliedRevision",{}).toString());
@@ -826,10 +887,12 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         expectedXtcStamp=process.systemPresetStateStamp();
         expectedSpatialRevision=spatialSession.editRevision();
         p.expectedRevision=workspace->changeRevision();
+        partialInstall=false;
         p.installed=true;
         double maxDelay=0.0; for(const auto& output:p.snapshot.routing.outputChannels) maxDelay=std::max(maxDelay,output.dsp.delayMs);
         p.warmupStart=engine.getProcessedOutputSamples();
         p.warmupSamples=(std::uint64_t)std::ceil((maxDelay+250.0)*48.0);
+        p.warmup.start(juce::Time::getMillisecondCounterHiRes(),p.warmupStart,maxDelay);
         p.geometry=engine.getRoutingRestoreGeneration();
         setStatus(juce::String::fromUTF8("프로젝트 적용 완료. 페이드 인 전에 저장된 필터를 준비하는 중…"));
     }
@@ -857,7 +920,8 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     std::shared_ptr<HeadTrackedBrirBundle> projectTracking;
     std::shared_ptr<Rollback> rollbackState;
     juce::File queuedOpen,queuedSave;
-    double deviceWaitDeadlineMs=0;
+    double deviceWaitDeadlineMs=0,rollbackDeadlineMs=0;
+    bool partialInstall=false;
     std::optional<Preset> queuedFresh;
     juce::String expectedXtcStamp;
     std::unique_ptr<juce::FileChooser> projectChooser;

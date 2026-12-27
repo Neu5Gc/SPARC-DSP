@@ -51,7 +51,7 @@ public:
         heading.setFont(juce::FontOptions(21,juce::Font::bold));
         heading.setMinimumHorizontalScale(1.f);heading.setColour(juce::Label::textColourId,ui::textColour());
         heading.setComponentID("feature.inlineEditor.heading");
-        back.setButtonText(juce::String::fromUTF8("편집 닫기"));
+        back.setButtonText(juce::String::fromUTF8("← 돌아가기"));
         back.setTooltip(juce::String::fromUTF8("현재 편집을 마칩니다 (Esc)."));
         back.setComponentID("feature.inlineEditor.back");ui::styleSecondaryButton(back);
         back.onClick=[this]{requestBack();};

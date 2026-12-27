@@ -110,6 +110,16 @@ SpatialGraphDesign redesignSpatialPostEq (const SpatialGraphDesign&, const Spati
 class SpatialGraph final
 {
 public:
+    void configureNextGen(bool dual,bool fine,ListenerRotation rotation,bool measurement) noexcept
+    {
+        if(!nextGen)return;
+        if(measurement)nextGen->reset();
+        nextGen->configure(dual&&!upmixBypassRequested.load(),fine,rotation);
+    }
+    void installFine32(const std::shared_ptr<const Fine32PackedBank>& bank) noexcept
+    {
+        if(nextGen)nextGen->install(bank);
+    }
     bool prepare(SpatialGraphDesign,int blockSize,std::unique_ptr<MimoPluginHost>,juce::String& error);
     bool process(const juce::AudioBuffer<float>& inputs,int samples,const avr::Frame* external=nullptr) noexcept;
     bool enqueueScenePose(const ScenePoseEvent& event) noexcept {return sceneRuntime&&sceneRuntime->enqueue(event);}
@@ -143,6 +153,7 @@ public:
     RuntimePeakSnapshot outputPeak() const noexcept {return peakMonitor.snapshot();}
     void resetOutputPeak() noexcept {peakMonitor.requestReset();}
 private:
+    std::unique_ptr<NextGenSpatial> nextGen;
     SpatialGraphDesign description;
     std::unique_ptr<SceneRuntime> sceneRuntime;
     MimoConvolver upmix,binaural,outputMatrix;

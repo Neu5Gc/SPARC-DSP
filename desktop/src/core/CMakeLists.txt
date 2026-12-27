@@ -84,7 +84,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/LayoutSweepSequence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/HeadphoneRoomSimulation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirSourcePreparation.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirPeakCorrespondence.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Spatialization/BrirPeakCorrespondence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirCorrespondenceAlignment.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/FilterLatency.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/PerceptualField.cpp
@@ -132,7 +132,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenSeeFacePacketParser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenTrackUdpParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenTrackUdpParser.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/YawCellSelector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/HeadTracking/YawCellSelector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/YawCellSelector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Persistence/AppStateStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Persistence/HeadphonePresetLibrary.cpp
@@ -190,7 +190,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/OmnidirectionalCorrectionDesigner.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionApplyRequest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionApplyRequest.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionTargetCurve.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Measurements/RoomCorrectionTargetCurve.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionTargetCurve.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionWorkspace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionWorkspace.h
@@ -254,6 +254,36 @@ set(XTC_CORE_SOURCES
 )
 
 add_library(xtc_core STATIC ${XTC_CORE_SOURCES})
+target_sources(xtc_core PRIVATE
+    Convolution/LowLatencyPartitionedConvolver.h Convolution/LowLatencyPartitionedConvolver.cpp
+    Spatialization/NextGenStereoPipeline.h Spatialization/NextGenStereoPipeline.cpp
+    HeadTracking/RobustPoseTracker.h HeadTracking/RobustPoseTracker.cpp
+    AdaptiveXtc/SpeakerProtectionProcessor.h AdaptiveXtc/SpeakerProtectionProcessor.cpp
+    Spatialization/HeadphoneHpTfProcessor.h Spatialization/HeadphoneHpTfProcessor.cpp
+    Spatialization/VocalLockUpmixer.h Spatialization/VocalLockUpmixer.cpp
+    Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp
+    AdaptiveXtc/PlanarXtcFir.h
+    AdaptiveXtc/AsymmetricRoomXtcRenderer.h AdaptiveXtc/AsymmetricRoomXtcRenderer.cpp
+    AdaptiveXtc/MultiListener3PersonXtcRenderer.h AdaptiveXtc/MultiListener3PersonXtcRenderer.cpp
+    AdaptiveXtc/MasterFlagshipV2Renderer.h AdaptiveXtc/MasterFlagshipV2Renderer.cpp
+    AdaptiveXtc/MasterFlagshipXtcRenderer.h AdaptiveXtc/MasterFlagshipXtcRenderer.cpp
+    Spatialization/FrontalExternalizationProcessor.h Spatialization/FrontalExternalizationProcessor.cpp
+    Diagnostics/BlindBrirQualityVerifier.h Diagnostics/BlindBrirQualityVerifier.cpp
+    AdaptiveXtc/SpeakerHeadphoneBridge.h AdaptiveXtc/SpeakerHeadphoneBridge.cpp
+    AdaptiveXtc/MultiRateXtcRenderer.h AdaptiveXtc/MultiRateXtcRenderer.cpp
+    Diagnostics/BrirQualityVerifier.h Diagnostics/BrirQualityVerifier.cpp
+    Spatialization/Fine32DynamicRenderer.h Spatialization/Fine32DynamicRenderer.cpp
+    Spatialization/NearfieldDistanceProcessor.h Spatialization/NearfieldDistanceProcessor.cpp
+    Spatialization/DynamicVirtualRoomProcessor.h Spatialization/DynamicVirtualRoomProcessor.cpp
+    Spatialization/BayesianHrtfSelector.h Spatialization/BayesianHrtfSelector.cpp
+    RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
+    Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set_property(SOURCE AdaptiveXtc/AsymmetricRoomXtcRenderer.cpp AdaptiveXtc/MultiListener3PersonXtcRenderer.cpp AdaptiveXtc/MasterFlagshipV2Renderer.cpp
+        AdaptiveXtc/MultiRateXtcRenderer.cpp AdaptiveXtc/MasterFlagshipXtcRenderer.cpp Spatialization/FrontalExternalizationProcessor.cpp
+        Spatialization/Fine32DynamicRenderer.cpp Xtc/Adaptive/AnchorXtcRenderer.cpp
+        APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+endif()
 
 target_include_directories(xtc_core
     PUBLIC

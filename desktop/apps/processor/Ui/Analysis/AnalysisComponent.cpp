@@ -86,9 +86,6 @@ constexpr int legendRowHeight = 24;
 constexpr int legendColumnWidth = 190;
 constexpr int maximumSummaryTextHeight = 132;
 constexpr double ceilingGuideThickness = 1.6f;
-const auto bodyColour = ui::bodyColour();
-const auto cardColour = ui::cardColour();
-const auto textColour = ui::textColour();
 
 bool shouldUseSingleColumn (int width)
 {
@@ -605,7 +602,7 @@ private:
             const auto y = frame.y (guide.valueDb);
             graphics.setColour (guide.colour);
             graphics.drawLine ((float) plotArea.getX(), y, (float) plotArea.getRight(), y, guide.thickness);
-            graphics.setFont (juce::FontOptions (14.0f));
+            graphics.setFont (juce::FontOptions (15.f));
             xtc::ui::drawText (graphics, analysisDisplayText (guide.label),
                                juce::Rectangle<int> (plotArea.getRight() - 120, (int) y - 8, 116, 14),
                                juce::Justification::centredRight,
@@ -1500,7 +1497,7 @@ AnalysisComponent::AnalysisComponent (AppStateStore& stateStore, AudioEngine& en
     analysisTimeWindowLabel.setText (juce::String::fromUTF8("분석 시간 창"), juce::dontSendNotification);
     for (auto* label : { &canonicalLabel, &outputLabel, &smoothingLabel, &analysisBrirLabel, &analysisFdwCyclesLabel, &analysisTimeWindowLabel })
     {
-        label->setColour (juce::Label::textColourId, textColour);
+        label->setColour (juce::Label::textColourId, ui::textColour());
         label->setFont (juce::FontOptions (18.0f));
     }
 
@@ -1660,13 +1657,14 @@ int AnalysisComponent::getPreferredContentHeight (int width) const
 
 void AnalysisComponent::paint (juce::Graphics& graphics)
 {
-    graphics.fillAll (bodyColour);
+    graphics.fillAll (ui::bodyColour());
     ui::paintCard (graphics, summaryCard);
 }
 
 void AnalysisComponent::resized()
 {
     auto area = getLocalBounds().reduced (pageMargin);
+    if(ui::usesCanonicalNavigation(*this))area=area.withTop(6);
     if(!hasAnalysisSource())
     {
         area.setWidth(std::min(840,area.getWidth()));summaryCard=area.removeFromTop(getSummaryCardHeight(area.getWidth()));

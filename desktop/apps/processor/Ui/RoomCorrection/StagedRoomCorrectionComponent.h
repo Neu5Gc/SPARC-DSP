@@ -4,6 +4,7 @@
 #include "Measurements/RoomCorrectionStages.h"
 #include "Ui/Common/MeasurementResultPlotComponent.h"
 #include "HardwareOutputProcessingComponent.h"
+#include "SupportGroups.h"
 #include <atomic>
 
 namespace xtc {
@@ -65,8 +66,11 @@ class StagedRoomCorrectionComponent final : public juce::Component, private juce
 public:
     StagedRoomCorrectionComponent(std::shared_ptr<RoomCorrectionStageSession>, RoomCorrectionStage);
     ~StagedRoomCorrectionComponent() override;
+    SupportGroups support;
+    void setDeviceAction (std::function<void()> action) { hardware.setDeviceAction (std::move (action)); }
     void activatePage();
     void visibilityChanged() override;
+    void parentHierarchyChanged() override { resized(); }
     void paint(juce::Graphics&) override;
     void resized() override;
     int getPreferredContentHeight(int width) const noexcept;

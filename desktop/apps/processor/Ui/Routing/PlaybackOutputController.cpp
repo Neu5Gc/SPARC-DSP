@@ -68,7 +68,7 @@ void PlaybackOutputController::invalidateMimoEditor()
 {
     ++mimoEditorGeneration;++matrixImportGeneration;
     if(mimoHost&&mimoEditor&&mimoHost->currentEditor()==mimoEditor.getComponent())mimoHost->invalidateSoon();
-    mimoEditor=nullptr;mimoHost=nullptr;mimoWindow.reset();
+    mimoEditor=nullptr;mimoHost=nullptr;delete mimoWindow.getComponent();
 }
 void PlaybackOutputController::setLocked(bool value){if(value)invalidateMimoEditor();locked=value;}
 bool PlaybackOutputController::editsLocked() const
@@ -147,7 +147,7 @@ void PlaybackOutputController::migrate()
     if(data.selected==PlaybackOutputType::headphones)
     {bank.includedSubCount=bank.includedTrCount=0;engine.setPlaybackOutputHeld(true);pending=true;bankInstalled=false;}
     retainDeclaredOptionalCounts(data);
-    engine.setPlaybackOutputGains(playbackOutputGains(data));
+    engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     retainedRouting=engine.getRoutingState();retainedType=data.selected;
 }
 void PlaybackOutputController::captureActive()
@@ -231,7 +231,7 @@ void PlaybackOutputController::restore(const persistence::SystemPresetSnapshot& 
     const auto actual=engine.getRoutingState();const auto desired=playbackOutputRouting(data,actual);
     const bool matches=(!accepted.graph||retainedType==data.selected)&&(!snapshot.playbackOutputs||persistence::serialiseRoutingState(actual)==persistence::serialiseRoutingState(desired));
     installing=false;pending=!matches||data.active().mimoEnabled||engine.matrixCorrectionStatus().active;waiting=false;bankInstalled=matches;observedRoute=engine.getRoutingRevision();observedRoom=workspace->changeRevision();
-    engine.setPlaybackOutputGains(playbackOutputGains(data));
+    engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     const auto error=playbackOutputSetupError(data,engine.getActiveOutputChannelCount(),engine.getOutputTopologyIdentifier());
     engine.setPlaybackOutputHeld(error.isNotEmpty()||pending);syncEditDestination();setMessage(error);++editRevision;sendChangeMessage();
 }
@@ -239,7 +239,7 @@ void PlaybackOutputController::setMessage(juce::String text)
 {if(message!=text){message=std::move(text);sendChangeMessage();}}
 void PlaybackOutputController::changed(bool route)
 {
-    ++editRevision;engine.setPlaybackOutputGains(playbackOutputGains(data));
+    ++editRevision;engine.setPlaybackOutputGains(playbackOutputGains(data),data.selected==PlaybackOutputType::headphones);
     if(route){cancelMatrixPreparation();destinationRequestFailed=destinationRequestWasBusy=false;engine.setPlaybackOutputHeld(true);pending=true;waiting=false;bankInstalled=false;}
     sendChangeMessage();
 }
@@ -271,7 +271,7 @@ void PlaybackOutputController::include(bool subs,bool tr)
 void PlaybackOutputController::setLevel(int kind,double value,int output)
 {
     if(locked||engine.getMeasurementSession().isMeasurementWorkflowBusy()||!std::isfinite(value))return;
-    if(kind==0)data.systemDb=std::clamp(value,-100.0,0.0);
+    if(kind==0)data.systemDb=std::clamp(value,-60.0,0.0);
     else if(kind==1)data.active().headphoneDb=std::clamp(value,-100.0,0.0);
     else if(kind==2)data.active().trGroupDb=std::clamp(value,-100.0,0.0);
     else if(juce::isPositiveAndBelow(output,32))data.active().trDb[(size_t)output]=std::clamp(value,-100.0,0.0);
@@ -707,6 +707,30 @@ void PlaybackOutputController::chooseCorrectionFile(bool importing)
 
 namespace xtc
 {
+void PlaybackOutputController::saveSupportDraft(const juce::var& recipe)
+{
+    if(editsLocked() || data.selected!=PlaybackOutputType::speakers || !mimo::validRecipe(recipe))return;
+    data.active().mimoRecipe=mimo::copy(recipe);
+    changed(false);
+}
+
+void PlaybackOutputController::chooseExternalConvolution()
+{
+    if(editsLocked() || data.selected!=PlaybackOutputType::speakers)return;
+    std::vector<int> outputs;
+    for(int i=0;i<routing.getHardwareOutputCount();++i)
+        if(routing.getHardwareOutputRole(i)!=OutputRole::none)outputs.push_back(i);
+    const juce::WeakReference<PlaybackOutputController> weak(this);
+    const auto revision=editRevision;
+    routing.chooseHardwareOutputMultichannelConvolution(std::move(outputs),
+        [weak,revision]{return weak && !weak->editsLocked() && weak->editRevision==revision;},
+        [weak]{
+            if(!weak)return;
+            if(weak->data.active().mimoEnabled)weak->enableMatrixCorrection(false);
+            weak->setMessage(juce::String::fromUTF8("외부 컨볼루션 · 모든 출력의 룸 보정 필터 대체"));
+        });
+}
+
 void PlaybackOutputController::showMimoDesigner()
 {
     if(editsLocked()||data.selected!=PlaybackOutputType::speakers){setMessage(juce::String::fromUTF8("MIMO 설계는 스피커 보정 설정을 사용합니다. 먼저 스피커를 선택하세요."));return;}
@@ -758,6 +782,12 @@ void PlaybackOutputController::showMimoDesigner()
         editor->getProperties().set("sparc.inlineViewportMinimumHeight",220);
         editor->setSize(420,820);mimoHost=host;mimoEditor=editor.get();host->push(std::move(editor),juce::String::fromUTF8("물리 출력 MIMO · 명시적 검토·적용"));return;
     }
-    mimoWindow=makeMimoWindow(std::move(editor));
+    editor->setSize(1280,850);
+    mimoWindow=ui::StudioModal::show(routing,juce::String::fromUTF8("물리 출력 MIMO 설계"),std::move(editor));
+    if(mimoWindow)mimoWindow->closeRequest=[weak=mimoWindow,designer=session->editor]
+    {
+        if(designer)designer->cancel();
+        if(weak)weak->finish();
+    };
 }
 }

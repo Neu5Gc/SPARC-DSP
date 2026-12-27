@@ -818,19 +818,41 @@ std::vector<juce::String> AppStateStore::loadAuxOutputDeviceStateXmls() const
     return states;
 }
 
+static void setAuxiliaryDevices (juce::PropertiesFile& settings, const std::vector<juce::String>& states)
+{
+    juce::XmlElement root ("AuxOutputDeviceStates");
+    for (const auto& state : states)
+        root.createNewChildElement ("Device")->addTextElement (state);
+    settings.setValue (keyAuxOutputDeviceStatesXml, root.toString());
+    settings.setValue (keyAuxOutputDeviceStateXml, states.empty() ? juce::String() : states.front());
+}
+
+bool AppStateStore::saveProjectDevices (const juce::File& file, const juce::String& primary,
+                                        const std::vector<juce::String>& auxiliary, const MainViewState& state) const
+{
+    auto* settings = getSettingsFile();
+    if (settings == nullptr)
+        return false;
+    if (projectSession)
+        projectMainState = state;
+    if (file != juce::File())
+        settings->setValue ("recentProjectFile", file.getFullPathName());
+    settings->setValue (keyAudioDeviceStateXml, primary);
+    setAuxiliaryDevices (*settings, auxiliary);
+    settings->setValue (keyProcessorPhysicalCaptureDeviceId, state.processorPhysicalCaptureDeviceId);
+    settings->setValue (keyProcessorInputSourceModeIndex, state.processorInputSourceModeIndex);
+    settings->setValue (keyProcessorLoopbackDeviceId, state.processorLoopbackDeviceId);
+    settings->setValue (keyProcessorLoopbackTargetLatencyMs, state.processorLoopbackTargetLatencyMs);
+    settings->setValue (keyAuxOutputEnabled, state.auxOutputEnabled);
+    settings->setValue (keyAuxOutputDeviceCount, state.auxOutputDeviceCount);
+    return settings->saveIfNeeded();
+}
+
 void AppStateStore::saveAuxOutputDeviceStateXmls (const std::vector<juce::String>& states) const
 {
     if (auto* settings = getSettingsFile())
     {
-        juce::XmlElement root ("AuxOutputDeviceStates");
-        for (const auto& state : states)
-        {
-            auto* child = root.createNewChildElement ("Device");
-            child->addTextElement (state);
-        }
-
-        settings->setValue (keyAuxOutputDeviceStatesXml, root.toString());
-        settings->setValue (keyAuxOutputDeviceStateXml, states.empty() ? juce::String() : states.front());
+        setAuxiliaryDevices (*settings, states);
         settings->saveIfNeeded();
     }
 }

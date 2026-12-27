@@ -15,7 +15,9 @@ inline void applyPlaybackOutputLevels(juce::AudioBuffer<float>& block,int sample
     for(int channel=0;channel<controlled;++channel)
     {
         const float target=held?0.f:targets[(size_t)channel].load(std::memory_order_acquire);
-        block.applyGainRamp(channel,0,samples,current[(size_t)channel],target);
+        // A hard mute must not leak the previous block through a fade.
+        if (!held && target==0.f) block.clear(channel,0,samples);
+        else block.applyGainRamp(channel,0,samples,current[(size_t)channel],target);
         current[(size_t)channel]=target;
     }
     if(held)for(int channel=controlled;channel<block.getNumChannels();++channel)

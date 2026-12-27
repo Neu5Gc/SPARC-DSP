@@ -1,4 +1,6 @@
 #pragma once
+#include "../StudioModal.h"
+#include "../../../measurement/Ui/Common/StudioCards.h"
 #include "Ui/Spatial/SpatialPreparationAnalysisComponent.h"
 #include "Audio/Spatial/RendererPreset.h"
 #include "Spatialization/SpatialImpulseImport.h"
@@ -10,6 +12,7 @@
 
 #include <atomic>
 
+
 namespace xtc::ui {class InlineFeatureHost;}
 
 namespace xtc::spatial
@@ -20,6 +23,11 @@ class SceneInputEditor;
 class SpatialRendererComponent final : public juce::Component, public ui::InlineFeaturePresenter, private juce::Timer
 {
 public:
+    void openProcessingReport(){if(reportButton.onClick)reportButton.onClick();}
+    void setupStudioControls();
+    bool reviewRoomAngle(int view);
+    // The offscreen route tests exercise the selection without installing a graph.
+    void keepReviewSelectionAsDraft() noexcept { applyDue=0; }
     explicit SpatialRendererComponent(SpatialConfiguration&);
     ~SpatialRendererComponent() override;
     std::function<void(const SpatialConfiguration&)> onApplyPreset;
@@ -61,6 +69,7 @@ public:
     // asynchronous completion/actual installation remain separate status.
     bool selectPlaybackDestination(bool headphones,juce::String& error,bool speakerXtcChoice=false);
     void setPlaybackManaged(bool value){playbackManaged=value;updateEnabled();resized();}
+    std::function<bool()> showXtcExpert;
     void setOutputTools(juce::Component*, std::function<int(int)> preferredHeight);
     std::function<void()> requestResponseComparison;
     void setResponseComparison(std::shared_ptr<const SpatialPreparationAnalysis>,const juce::String&);
@@ -93,7 +102,7 @@ public:
     bool hasPendingControlEdits() const noexcept;
     bool flushPendingControlEdits(juce::String& error);
     void requestBypass();
-    bool attachResponses(const ImpulseBatchResult&,juce::String& error);
+    bool attachResponses(const ImpulseBatchResult&,juce::String& error,bool draftOnly=false);
     bool isLoading() const { return pending != nullptr; }
     const RendererPackage& loadedPackage() const { return package; }
     juce::String getStatusText() const { return status.getText(); }
@@ -140,7 +149,7 @@ private:
     std::shared_ptr<Load> pending;
     RendererPackage package;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Component::SafePointer<juce::DialogWindow> editorWindow;
+    juce::Component::SafePointer<ui::StudioModal> editorWindow;
     struct ContentPanel : juce::Component
     {
         std::array<juce::Rectangle<int>,2> cards;
@@ -173,6 +182,9 @@ private:
     std::unique_ptr<xtc::HeadphonePresetControls> headphonePresets;
     juce::Label assetsTitle, brirAssetLabel{{},"BRIR"}, orirAssetLabel{{},"ORIR"};
     juce::TextEditor brirAssets, orirAssets;
+    std::unique_ptr<juce::Component> studioPlayback;
+
+    juce::TextButton viewSwitch;
     std::unique_ptr<SceneView> scene;
     std::unique_ptr<SceneInputEditor> sceneEditor;
     bool workbenchMode=false;
@@ -196,7 +208,7 @@ private:
     juce::TextButton loadButton, importButton, applyButton, bypassButton, eqButton, sourceButton, timingButton, reportButton, virtualXtcSettings;
     juce::TextButton exportInstalledButton{juce::String::fromUTF8("적용된 BRIR 내보내기...")};
     juce::TextButton sceneButton{juce::String::fromUTF8("장면·저역...")};
-    juce::ToggleButton keepEq, autoGain, speakerXtc, autoApply, modelledField;
+    juce::ToggleButton keepEq, autoGain, speakerXtc, modelledField;
     juce::ToggleButton learnedHrtf;
     juce::TextButton learnedHrtfImport{juce::String::fromUTF8("HRTF 모델 가져오기...")};
     juce::TextButton learnedHrtfClear{juce::String::fromUTF8("모델 연결 해제")};

@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "Persistence/AppPaths.h"
 #include "SpatialPostEqComponent.h"
 #include "UiTheme.h"
@@ -55,7 +56,7 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     title.setText (headphones?juce::String::fromUTF8("헤드폰 EQ"):juce::String::fromUTF8("공간 처리 후단 EQ"),juce::dontSendNotification);
     title.setComponentID("postEq.title");
     if(headphones)enabled.setButtonText(juce::String::fromUTF8("헤드폰 EQ 사용"));
-    title.setFont (juce::FontOptions (28.0f));
+    title.setFont (juce::FontOptions (26.f));
     explanation.setText (juce::String::fromUTF8("공간 처리 뒤에 적용됩니다. LFE / TR은 유지됩니다. EQ 변경은 자동으로 적용됩니다."),juce::dontSendNotification);
     if(explicitApply)explanation.setText(juce::String::fromUTF8("새 측정: 응답과 기준 방식을 선택한 뒤 적용하세요. 적용 전까지 재생은 유지됩니다."),juce::dontSendNotification);
     addAndMakeVisible(title);addAndMakeVisible(explanation);addAndMakeVisible(viewport);addAndMakeVisible(apply);addAndMakeVisible(close);
@@ -120,7 +121,7 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
         :juce::String::fromUTF8("후단 EQ도 켜야 합니다. 자동 밴드가 수동 EQ에 추가됩니다."));
     leftChannel.setTooltip(juce::String::fromUTF8("WAV 채널은 0부터 셉니다. 0은 첫 번째 채널입니다."));
     rightChannel.setTooltip(juce::String::fromUTF8("WAV 채널은 0부터 셉니다. 1은 두 번째 채널입니다."));
-    for(const auto* text:{"1/48 Oct","1/24 Oct","1/12 Oct","1/6 Oct","1/3 Oct","1 Oct"})smoothing.addItem(text,smoothing.getNumItems()+1);
+    for(const auto* text:{"1/48 옥타브","1/24 옥타브","1/12 옥타브","1/6 옥타브","1/3 옥타브","1 옥타브"})smoothing.addItem(juce::String::fromUTF8(text),smoothing.getNumItems()+1);
     number(leftChannel,0,63,1);number(rightChannel,0,63,1);number(low,10,21600,1);number(high,10,21600,1);
     number(boost,0,12,.1," dB");number(cut,0,36,.1," dB");number(maximumBands,1,24,1);
     const auto identify=[](juce::Component& c,const char* id){c.setComponentID(id);};
@@ -621,7 +622,7 @@ void SpatialPostEqComponent::accept()
     if(!safe)return;
     const auto dismiss=safe->onDismiss;
     if(dismiss){dismiss();return;}
-    if(auto* window=safe->findParentComponentOfClass<juce::DialogWindow>())window->exitModalState(1);
+    if(auto* window=safe->findParentComponentOfClass<ui::StudioModal>())window->finish(1);
 }
 void SpatialPostEqComponent::cancel()
 {
@@ -635,7 +636,7 @@ void SpatialPostEqComponent::cancel()
     if(!safe)return;
     const auto dismiss=safe->onDismiss;
     if(dismiss){dismiss();return;}
-    if(auto* window=safe->findParentComponentOfClass<juce::DialogWindow>())window->exitModalState(0);
+    if(auto* window=safe->findParentComponentOfClass<ui::StudioModal>())window->finish(0);
 }
 void SpatialPostEqComponent::paint(juce::Graphics& g){g.fillAll(ui::bodyColour());}
 void SpatialPostEqComponent::resized()

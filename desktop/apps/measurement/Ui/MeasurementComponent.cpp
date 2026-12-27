@@ -37,10 +37,7 @@ constexpr double headPoseStabilitySeconds = 0.5;
 constexpr double headPoseStabilityRotationDegrees = 2.0;
 constexpr double maximumAnchorRotationFromCenterDegrees = 5.0;
 constexpr size_t liveMonitorBlockReserveSamples = 16384;
-const auto cardColour = ui::cardColour();
-const auto accentColour = ui::accentColour();
 const auto stopActionColour = juce::Colour (0xffa83c35);
-const auto textColour = ui::textColour();
 
 struct HeadTrackedCaptureTarget
 {
@@ -120,7 +117,7 @@ void setActionButtonState (juce::TextButton& button,
                            bool enabled)
 {
     const auto text = isStopAction ? juce::String (juce::String::fromUTF8("중지")) : idleText;
-    const auto colour = isStopAction ? stopActionColour : accentColour;
+    const auto colour = isStopAction ? stopActionColour : ui::accentColour();
     if (button.getButtonText() != text)
         button.setButtonText (text);
     if (button.findColour (juce::TextButton::buttonColourId) != colour)
@@ -507,7 +504,26 @@ private:
     int generation = 0;
 };
 
-class MeasurementComponent::MeasurementInputSelectorComponent final : public juce::Component
+namespace measurement_ui
+{
+namespace
+{
+struct MicrophoneListener
+{
+    virtual void microphoneChanged (MeasurementAudioEngine&) = 0;
+};
+
+juce::ListenerList<MicrophoneListener> microphoneListeners;
+}
+
+void notifyMicrophoneChanged (MeasurementAudioEngine& session)
+{
+    microphoneListeners.call ([&session] (MicrophoneListener& listener) { listener.microphoneChanged (session); });
+}
+}
+
+class MeasurementComponent::MeasurementInputSelectorComponent final : public juce::Component,
+                                                                     private measurement_ui::MicrophoneListener
 {
 public:
     MeasurementInputSelectorComponent (MeasurementAudioEngine& engineToUse,
@@ -516,25 +532,25 @@ public:
         : engine (engineToUse), manager (engineToUse.getDeviceManager()), microphoneSelector (engineToUse), onChanged (std::move (changedCallback)), isBlocked (std::move (blockedCallback))
     {
         titleLabel.setText (juce::String::fromUTF8("측정 마이크 입력"), juce::dontSendNotification);
-        titleLabel.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+        titleLabel.setFont (juce::FontOptions (17.f, juce::Font::bold));
         channelsLabel.setText (juce::String::fromUTF8("사용할 마이크 채널"), juce::dontSendNotification);
         statusLabel.setJustificationType (juce::Justification::topLeft);
         statusLabel.setMinimumHorizontalScale (0.75f);
 
         for (auto* label : { &titleLabel, &channelsLabel, &statusLabel })
         {
-            label->setColour (juce::Label::textColourId, textColour);
+            label->setColour (juce::Label::textColourId, ui::textColour());
             addAndMakeVisible (*label);
         }
-        statusLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
+        statusLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
         addAndMakeVisible (microphoneSelector);
         microphoneSelector.isBlocked = [this] { return interactionBlocked(); };
-        microphoneSelector.onChanged = [this] { selectedMicrophones.clear(); earsSwapped = false; refresh(); if (onChanged) onChanged(); };
+        microphoneSelector.onChanged = [this] { measurement_ui::notifyMicrophoneChanged (engine); };
         leftInputLabel.setText (juce::String::fromUTF8 ("왼쪽 귀 (L)"), juce::dontSendNotification);
         rightInputLabel.setText (juce::String::fromUTF8 ("오른쪽 귀 (R)"), juce::dontSendNotification);
         for (auto* label : { &leftInputLabel, &rightInputLabel })
         {
-            label->setColour (juce::Label::textColourId, textColour);
+            label->setColour (juce::Label::textColourId, ui::textColour());
             addAndMakeVisible (*label);
         }
         for (auto* box : { &leftInputBox, &rightInputBox })
@@ -562,11 +578,26 @@ public:
             if (onChanged != nullptr) onChanged();
         };
         refresh (true);
+        measurement_ui::microphoneListeners.add (this);
+    }
+
+    ~MeasurementInputSelectorComponent() override
+    {
+        measurement_ui::microphoneListeners.remove (this);
+    }
+
+    void microphoneChanged (MeasurementAudioEngine& session) override
+    {
+        if (&session != &engine) return;
+        selectedMicrophones.clear();
+        earsSwapped = false;
+        refresh();
+        if (onChanged) onChanged();
     }
 
     bool refresh (bool scanDevices = false)
     {
-        if (ux_lab::isReviewMode()) {statusLabel.setText(ux_lab::disconnectedReason(),juce::dontSendNotification);return false;}
+        if (ux_lab::isReviewMode()) {statusLabel.setText(juce::String::fromUTF8(requiredChannelCount==1?"마이크를 연결한 뒤 입력 한 개를 선택하세요.":"양 귀 측정에는 서로 다른 마이크 입력 2개가 필요합니다. 모노 마이크는 무지향 측정에서 사용하세요."),juce::dontSendNotification);return false;}
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
         auto setup = manager.getAudioDeviceSetup();
         juce::StringArray inputChannelNames;
@@ -622,12 +653,21 @@ public:
     int getPreferredHeight (int availableWidth) const noexcept
     {
         juce::ignoreUnused (availableWidth);
-        return requiredChannelCount == 1 ? 258 : 392;
+        return requiredChannelCount == 1 ? 258 : 408;
+    }
+
+    int microphoneHeight() const noexcept { return microphoneSelector.contentHeight(); }
+    int channelTop() const noexcept { return 52 + microphoneSelector.contentHeight() + 14; }
+    void useStudioLayout (std::function<void()> reflow)
+    {
+        studioLayout = true;
+        microphoneSelector.onHeightChanged = [this, reflow = std::move (reflow)] { resized(); reflow(); };
     }
 
     void setRequiredChannelCount (int count)
     {
         requiredChannelCount = juce::jlimit (1, 2, count);
+        if(ux_lab::isReviewMode())refresh();
         // A family/page activation selects a capture role count, not a new
         // device configuration. Preserve every enabled physical input; only
         // an explicit device or microphone-menu action may change its mask.
@@ -635,7 +675,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        ui::paintCard (g, getLocalBounds(), 14.0f, 1.0f, 0.16f);
+        ui::paintCard (g, getLocalBounds());
     }
 
     void resized() override
@@ -643,28 +683,32 @@ public:
         auto area = getLocalBounds().reduced (16);
         titleLabel.setBounds (area.removeFromTop (28));
         area.removeFromTop (8);
-        microphoneSelector.setBounds (area.removeFromTop (measurement_ui::MeasurementMicrophoneSelector::preferredHeight));
-        area.removeFromTop (10);
+        microphoneSelector.setBounds (area.removeFromTop (microphoneSelector.contentHeight()));
+        area.removeFromTop (14);
         channelsLabel.setBounds (area.removeFromTop (24)); area.removeFromTop (4);
         const auto binaural = requiredChannelCount == 2;
         for (auto* component : { (juce::Component*) &leftInputLabel, (juce::Component*) &rightInputLabel,
                                  (juce::Component*) &leftInputBox, (juce::Component*) &rightInputBox })
             component->setVisible (binaural);
         if (binaural)
-            for (int role = 0; role < 2; ++role)
+        {
+            auto pair=area.removeFromTop(68);
+            for(int role=0;role<2;++role)
             {
-                auto channelRow = area.removeFromTop (32);
-                (role == 0 ? leftInputLabel : rightInputLabel).setBounds (channelRow.removeFromLeft (116));
-                (role == 0 ? leftInputBox : rightInputBox).setBounds (channelRow);
-                area.removeFromTop (8);
+                auto channel=pair.removeFromLeft(pair.getWidth()/(2-role)).reduced(3,0);
+                (role==0?leftInputLabel:rightInputLabel).setBounds(channel.removeFromTop(26));
+                (role==0?leftInputBox:rightInputBox).setBounds(channel.removeFromTop(40));
             }
+            area.removeFromTop(12);
+        }
         auto footer = area;
         swapEarsButton.setVisible (requiredChannelCount == 2);
         if (requiredChannelCount == 2)
         {
-            swapEarsButton.setBounds (footer.removeFromTop (32));
+            swapEarsButton.setBounds (footer.removeFromTop (40));
             footer.removeFromTop (8);
         }
+        if(studioLayout && !binaural)footer.removeFromTop(104);
         statusLabel.setBounds (footer);
     }
 
@@ -700,7 +744,7 @@ private:
             toggle->setToggleState (selectedMicrophones[channel], juce::dontSendNotification);
             toggle->setEnabled (active[channel]);
             toggle->setComponentID ("measurement-microphone-" + juce::String (channel + 1));
-            toggle->setColour (juce::ToggleButton::textColourId, textColour);
+            toggle->setColour (juce::ToggleButton::textColourId, ui::textColour());
             toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
             toggle->onClick = [this, channel] { applyChannelSelection (channel); };
             // The mask remains an internal device configuration detail. The
@@ -824,6 +868,7 @@ private:
 
     MeasurementAudioEngine& engine;
     juce::AudioDeviceManager& manager;
+    bool studioLayout = false;
     measurement_ui::MeasurementMicrophoneSelector microphoneSelector;
     std::function<void()> onChanged;
     std::function<bool()> isBlocked;
@@ -975,13 +1020,13 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
                          &smoothingLabel, &itdGuideLabel, &logLabel })
     {
         addAndMakeVisible (*label);
-        label->setColour (juce::Label::textColourId, textColour);
+        label->setColour (juce::Label::textColourId, ui::textColour());
     }
 
     titleLabel.setText (pageMode == PageMode::omnidirectionalOnly ? juce::String::fromUTF8("무지향 측정")
                                                                   : juce::String::fromUTF8("양 귀 측정"),
                         juce::dontSendNotification);
-    titleLabel.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    titleLabel.setFont (juce::FontOptions (26.f, juce::Font::bold));
     // Korean display captions; stable control IDs and saved values are unchanged.
     channelLevelsButton.setButtonText (juce::String::fromUTF8 ("채널 레벨..."));
     impulseWindowButton.setButtonText (juce::String::fromUTF8 ("IR 구간"));
@@ -1089,7 +1134,7 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
     {
         addAndMakeVisible (*slider);
         slider->setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
-        slider->setColour (juce::Slider::trackColourId, accentColour);
+        slider->setColour (juce::Slider::trackColourId, ui::accentColour());
     }
 
     sweepDurationSlider.setRange (1.0, 10.0, 0.1);
@@ -1272,6 +1317,75 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
         appendLog (juce::String::fromUTF8("오디오 초기화 오류: ") + audioInitialisationError);
     for (auto& block : liveMonitorBlocks)
         block.reserve (liveMonitorBlockReserveSamples);
+    if(studioMode())
+    {
+        measurementInputSelector->useStudioLayout([this]{resized();repaint();});
+        const auto children=getChildren();
+        for(auto* child:children)
+            if(child!=&inlineFeatureHost&&child!=measurementInputSelector.get()&&child!=omnidirectionalComponent.get())removeChildComponent(child);
+        for(auto* c:std::initializer_list<juce::Component*>{&studioMeters,&studioNext,&studioBack,&studioRun,&studioCheck,&studioStatus})addAndMakeVisible(c);
+        if(!omnidirectionalComponent)
+        {
+            addAndMakeVisible(studioTracking);
+            studioTracking.addChildComponent(headTrackingMeasurementToggle);
+            studioTracking.addChildComponent(headTrackingGuidanceLabel);
+        }
+        studioNext.setComponentID("studio.sweep.next");studioBack.setComponentID("studio.sweep.back");
+        studioStatus.setFont(juce::FontOptions(15.f));
+        studioStatus.setJustificationType(juce::Justification::centredLeft);
+        addAndMakeVisible(studioSettings);
+        auto* omni=omnidirectionalComponent.get();
+        studioMeters.mono=omni!=nullptr;
+        addAndMakeVisible(studioBand);
+        studioBand.bind(omni?omni->sweepStartSlider:sweepStartSlider,omni?omni->sweepEndSlider:sweepEndSlider,true);
+        studioSettings.bind(omni?omni->durationSlider:sweepDurationSlider,omni?omni->gainSlider:sweepGainSlider);
+        if(omni)
+        {
+            addAndMakeVisible(studioChannel);addAndMakeVisible(studioOutputs);
+            studioChannel.bind(omni->measurementInputBox);
+            studioOutputs.onClick=[this,omni]{
+                juce::PopupMenu menu;
+                for(int output:omni->getEligibleMeasurementOutputs())
+                {
+                    const auto& selected=omni->getSelectedMeasurementOutputs();
+                    menu.addItem(output+1,studio::tr("출력 ")+juce::String(output+1),true,
+                                 std::find(selected.begin(),selected.end(),output)!=selected.end());
+                }
+                menu.addSeparator();
+                menu.addItem(100000,studio::tr("전체 선택 · 위치 변경 · 검증"));
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&studioOutputs),
+                    [safe=juce::Component::SafePointer<MeasurementComponent>(this)](int id){
+                        if(!safe||!id)return;
+                        auto* target=safe->omnidirectionalComponent.get();
+                        if(!target||target->isMeasurementOutputSelectionLocked())return;
+                        if(id==100000)target->showMeasurementTargetMenu(&safe->studioOutputs);
+                        else target->toggleMeasurementOutputSelection(id-1);
+                    });
+            };
+            omni->onStudioResult=[this]{setStudioStep(3);};
+        }
+        studioCheck.onClick=[this,omni]{
+            auto& check=omni?omni->checkLevelsButton:checkLevelsButton;
+            if(check.isEnabled()&&check.onClick)check.onClick();
+        };
+        studioRun.onClick=[this,omni]{
+            auto& run=omni?omni->measureButton:measureButton;
+            if(run.isEnabled()&&run.onClick)run.onClick();
+        };
+        studioNext.onClick=[this]
+        {
+            if(isMeasurementWorkActive())return;
+            if(studioStep==3)
+            {
+                if(omnidirectionalComponent)setStudioStep(1);
+                else if(useStudioResult)useStudioResult();
+                return;
+            }
+            setStudioStep(2);
+        };
+        studioBack.onClick=[this]{if(!isMeasurementWorkActive())setStudioStep(std::max(1,studioStep-1));};
+        setStudioStep(1);syncStudio();
+    }
     startTimerHz (15);
 }
 
@@ -1314,6 +1428,11 @@ int MeasurementComponent::getPreferredContentHeight (int width) const
         return 720;
     }
     const auto contentWidth = juce::jmax (1, width - 48);
+    if(studioMode())
+    {
+        const auto* view=findParentComponentOfClass<juce::Viewport>();
+        return std::max(studioHeight,view?view->getMaximumVisibleHeight():0);
+    }
     const auto twoColumns = measurement_ui::MeasurementPageLayout::usesSideBySideLayout (contentWidth,
                                                                                            measurementSectionGap);
     const auto sidebarWidth = twoColumns
@@ -1326,7 +1445,7 @@ int MeasurementComponent::getPreferredContentHeight (int width) const
         : getSidebarPreferredHeight (sidebarWidth);
     const auto bodyHeight = twoColumns ? juce::jmax (workspaceHeight, sidebarHeight)
                                        : workspaceHeight + measurementSectionGap + sidebarHeight;
-    return 24 + 40 + 8 + bodyHeight + 24
+    return (studioMode()?studioHeight:0)+24+(processorIntegrated?0:48)+bodyHeight+24
         + (isOmnidirectionalMode() ? 0 : workflowHeader.preferredHeight (contentWidth) + 8 + earSetup.preferredHeight (contentWidth) + 8);
 }
 
@@ -1341,7 +1460,8 @@ int MeasurementComponent::getWorkspacePreferredHeight (int width) const
     const auto resultsHeight =
         measurement_ui::BinauralMeasurementCardLayout::resultsCardHeightFor (
             width, measurementSectionGap, measurementCardMinimumWidth);
-    return (measurementInputSelector != nullptr ? measurementInputSelector->getPreferredHeight (width) + measurementSectionGap : 0)
+
+    return (measurementInputSelector&&!studioMode()?measurementInputSelector->getPreferredHeight(width)+measurementSectionGap:0)
         + measurement_ui::MeasurementWorkspaceLayout::preferredHeight (
         width,
         captureHeight,
@@ -1355,7 +1475,7 @@ int MeasurementComponent::getWorkspacePreferredHeight (int width) const
 int MeasurementComponent::getSidebarPreferredHeight (int width) const
 {
     auto height = 0;
-    if (measurementInputSelector != nullptr && isOmnidirectionalMode())
+    if (measurementInputSelector != nullptr && isOmnidirectionalMode()&&!studioMode())
         height += measurementInputSelector->getPreferredHeight (width);
     if (height > 0)
         height += measurementSectionGap;
@@ -1442,12 +1562,96 @@ void MeasurementComponent::setDeviceConfigurationLocked (bool locked)
     updateActionButtons();
 }
 
+void MeasurementComponent::syncStudio()
+{
+    auto* omni=omnidirectionalComponent.get();
+    const bool busy=isMeasurementWorkActive();
+    const auto& check=omni?omni->checkLevelsButton:checkLevelsButton;
+    const auto& run=omni?omni->measureButton:measureButton;
+    studioCheck.setEnabled(check.isEnabled());studioCheck.setButtonText(check.getButtonText());
+    studioRun.setEnabled(run.isEnabled());studioRun.setButtonText(run.getButtonText());
+    studioNext.setEnabled(!busy&&(studioStep!=3||omni||bool(studioResult())));
+    studioBack.setEnabled(!busy);
+    studioSettings.sync();studioBand.sync();
+    if(omni)
+    {
+        studioChannel.sync();
+        studioOutputs.setButtonText(omni->targetOutputLabel.getText()+studio::tr(" · 출력 선택"));
+        studioOutputs.setEnabled(!busy);
+        studioStatus.setText(studioStep==3?omni->summaryLabel.getText():omni->captureActionStatus.getText(),juce::dontSendNotification);
+        if(omni->captureActive&&studioStep!=2)setStudioStep(2);
+    }
+    else if(runningAction==MeasurementActionType::capture&&activeWorkflow==CaptureWorkflow::brirMeasurement&&studioStep!=2)setStudioStep(2);
+    const auto level=[this](int channel){
+        return diagnosticRawFresh&&observedInputDiagnostics.available[channel]
+            ?juce::Decibels::gainToDecibels(observedInputDiagnostics.peakAbs[channel],-160.f):-160.f;
+    };
+    studioMeters.update(level(0),level(1));
+}
+
+void MeasurementComponent::setStudioStep(int step)
+{
+    studioStep=step;
+    layoutStudio();repaint();
+}
+void MeasurementComponent::layoutStudio()
+{
+    if(!studioMode()||!measurementInputSelector)return;
+    const bool setup=studioStep==1,capture=studioStep==2;
+    const int w=getWidth(),half=(w-16)/2;
+    measurementInputSelector->setVisible(setup);
+    const studio::SetupCards cards(half,measurementInputSelector->microphoneHeight());
+    studioTracking.setVisible(!omnidirectionalComponent && (setup || (capture && headTrackingMeasurementToggle.getToggleState())));
+    studioTracking.setBounds(18,setup?cards.bottom()-88:422,half-36,88);
+    headTrackingMeasurementToggle.setEnabled(setup && !isMeasurementWorkActive() && headTrackingService!=nullptr);
+    headTrackingMeasurementToggle.setBounds(0,0,half-36,40);
+    headTrackingGuidanceLabel.setBounds(0,42,half-36,44);
+    const int bottom=setup?cards.bottom():72+346;
+    if(setup)measurementInputSelector->setBounds(0,72,half,cards.height);
+    if(auto* omni=omnidirectionalComponent.get())
+    {
+        // Keep its visibility-driven workspace and capture listeners active.
+        omni->setBounds({});
+        if(omni->resultHandoff.getParentComponent()!=this)addChildComponent(omni->resultHandoff);
+        omni->resultHandoff.setVisible(studioStep==3);
+        omni->resultHandoff.setBounds(32,222,w-64,omni->resultHandoff.preferredHeight(w-64));
+        studioChannel.setVisible(setup);studioOutputs.setVisible(setup);
+        const int first=72+measurementInputSelector->channelTop()+32;
+        studioChannel.setBounds(20,first,half-40,40);
+        studioOutputs.setBounds(20,first+55,half-40,40);
+    }
+    studioBand.setVisible(capture);studioBand.setBounds(32,308,w-64,84);
+    studioSettings.setVisible(setup);studioSettings.setBounds(half+36,cards.settingsY(),half-40,84);
+    studioCheck.setVisible(setup);
+    studioCheck.setBounds(half+36,cards.actionY(),half-40,40);
+    studioMeters.setVisible(studioStep!=3);
+    studioMeters.setBounds(setup?half+36:32,setup?118:154,setup?half-40:w-64,90);
+    studioRun.setVisible(capture);studioRun.setBounds(w-180,bottom+14,180,44);
+    studioStatus.setBounds(setup?cards.statusBounds(half+36,half-40):studio::Box(32,capture?247:156,w-64,58));
+    studioNext.setVisible(!capture);studioNext.setBounds(w-244,bottom+14,244,44);
+    studioNext.setButtonText(studio::tr(setup?"다음 단계로 →":omnidirectionalComponent?"새 측정 →":"XTC에서 사용 →"));
+    studioBack.setVisible(!setup);studioBack.setBounds(w-(capture?344:406),bottom+14,152,44);
+    studioBack.setButtonText(studio::tr("이전 단계"));
+    if(!omnidirectionalComponent)studioStatus.setText(setup?studio::tr("좌우 마이크의 입력 신호를 확인하세요."):statusLabel.getText(),juce::dontSendNotification);
+}
+
 void MeasurementComponent::paint (juce::Graphics& g)
 {
-    if (audioSelector != nullptr)
-        ui::applyThemeRecursively (*audioSelector);
-
     g.fillAll (ui::bodyColour());
+    if(studioMode())
+    {
+        const int w=getWidth(),half=(w-16)/2;
+        studio::steps(g,{0,0,w,56},studioStep,{"준비","측정","결과"});
+        if(studioStep==1)studio::card(g,{half+16,72,half,measurementInputSelector->getHeight()},studio::tr("실시간 입력 레벨"));
+        else
+        {
+            const auto* omni=omnidirectionalComponent.get();
+            studio::card(g,{0,72,w,346},studio::tr(studioStep==2?"스윕 측정":omni?"전지향성 측정 완료":"양 귀 측정 완료"));
+            const auto summary=studioStep==2?juce::String((omni?omni->sweepStartSlider:sweepStartSlider).getValue(),0)+" – "+juce::String((omni?omni->sweepEndSlider:sweepEndSlider).getValue(),0)+" Hz    ·    "+juce::String((omni?omni->durationSlider:sweepDurationSlider).getValue(),1)+" s":omni?omni->captureActionStatus.getText():latestSanitySummary;
+            studio::text(g,summary,{32,118,w-64,34});
+        }
+        return;
+    }
     ui::paintCard (g, diagnosticsCard);
     if (isOmnidirectionalMode())
         return;
@@ -1471,8 +1675,13 @@ void MeasurementComponent::resized()
         inlineFeatureHost.toFront (false);
         return;
     }
-    auto area = getLocalBounds().reduced (24);
-    auto titleRow = area.removeFromTop (40);
+    if(studioMode())
+    {
+        layoutStudio();
+        return;
+    }
+    auto area=getLocalBounds().withTrimmedTop(studioMode()?studioHeight:0).reduced(24);
+    auto titleRow = area.removeFromTop (processorIntegrated?0:40);
     auto modeArea = pageMode == PageMode::selectable ? titleRow.removeFromRight (420)
                                                      : juce::Rectangle<int>();
     titleLabel.setBounds (titleRow);
@@ -1486,7 +1695,7 @@ void MeasurementComponent::resized()
         measurementModeLabel.setBounds ({});
         measurementModeBox.setBounds ({});
     }
-    area.removeFromTop (8);
+    if(!processorIntegrated)area.removeFromTop(8);
 
     workflowHeader.setVisible (! isOmnidirectionalMode());
     earSetup.setVisible (! isOmnidirectionalMode());
@@ -1514,7 +1723,7 @@ void MeasurementComponent::resized()
                                                                                measurementSectionGap,
                                                                                sidebarWidth);
     auto sidebar = pageLayout.sidebar;
-    if (measurementInputSelector != nullptr && isOmnidirectionalMode())
+    if (measurementInputSelector != nullptr && isOmnidirectionalMode()&&!studioMode())
     {
         measurementInputSelector->setBounds (sidebar.removeFromTop (measurementInputSelector->getPreferredHeight (sidebar.getWidth())));
         sidebar.removeFromTop (measurementSectionGap);
@@ -1579,10 +1788,11 @@ void MeasurementComponent::resized()
     }
 
     liveMonitor->setVisible (true);
-    if (measurementInputSelector != nullptr)
+
+    if(measurementInputSelector&&!studioMode())
     {
-        measurementInputSelector->setBounds (main.removeFromTop (measurementInputSelector->getPreferredHeight (main.getWidth())));
-        main.removeFromTop (measurementSectionGap);
+        measurementInputSelector->setBounds(main.removeFromTop(measurementInputSelector->getPreferredHeight(main.getWidth())));
+        main.removeFromTop(measurementSectionGap);
     }
     const auto captureHeight =
         measurement_ui::BinauralMeasurementCardLayout::captureCardHeightFor (
@@ -1739,12 +1949,12 @@ void MeasurementComponent::applyTheme()
 {
     auto& currentLookAndFeel = getLookAndFeel();
     ui::stylePopupLookAndFeel (currentLookAndFeel);
-    currentLookAndFeel.setColour (juce::Label::textColourId, textColour);
-    ui::applyEditableTextColours (currentLookAndFeel, ui::controlBackgroundColour(), textColour);
-    currentLookAndFeel.setColour (juce::ToggleButton::textColourId, textColour);
+    currentLookAndFeel.setColour (juce::Label::textColourId, ui::textColour());
+    ui::applyEditableTextColours (currentLookAndFeel, ui::controlBackgroundColour(), ui::textColour());
+    currentLookAndFeel.setColour (juce::ToggleButton::textColourId, ui::textColour());
     currentLookAndFeel.setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
 
-    titleLabel.setColour (juce::Label::textColourId, textColour);
+    titleLabel.setColour (juce::Label::textColourId, ui::textColour());
     ui::styleTextEditor (terminalEditor);
     ui::styleTextEditor (inputDiagnosticDetails);
     ui::restyleEditorContent (terminalEditor, juce::FontOptions (16.0f));
@@ -1772,7 +1982,7 @@ void MeasurementComponent::updateActionButtons()
     setActionButtonState (measureButton, juce::String::fromUTF8("측정 시작"), measurementActive,
                           idleActionAvailable || measurementActive);
     if (headTrackingMeasurementToggle.isVisible())
-        headTrackingMeasurementToggle.setEnabled (! actionActive && ! deviceConfigurationLocked);
+        headTrackingMeasurementToggle.setEnabled ((!studioMode() || studioStep==1) && !actionActive && !deviceConfigurationLocked);
     const auto selectedSourceCanMeasureCorrection = measurementSourceBox.getSelectedId() == 2
                                                 || measurementSourceBox.getSelectedId() == 3;
     setActionButtonState (measureMicCalibrationButton, juce::String::fromUTF8("보정 설계"), correctionActive,
@@ -1840,7 +2050,7 @@ void MeasurementComponent::handleBinauralInputSelectionChanged()
     const bool remapped = pair != lastBinauralInputs || identity != lastBinauralInputDeviceIdentity;
     lastBinauralInputs = pair;
     lastBinauralInputDeviceIdentity = identity;
-    if (! isOmnidirectionalMode() && ! isMeasurementWorkActive())
+    if (isShowing() && ! isOmnidirectionalMode() && ! isMeasurementWorkActive())
         audioEngine.setLiveMonitorInputChannels (pair);
     if (remapped && loadedMicCalibration != nullptr)
     {
@@ -2308,6 +2518,7 @@ void MeasurementComponent::startNextMeasurementPass()
     else
         updateStatus (juce::String::fromUTF8 ("측정 결과를 갱신했습니다. 같은 소스와 마이크 채널의 기존 경로를 교체했습니다."));
     appendLog ("Measurement set updated.");
+    if(studioMode()&&assembledResult.ready&&processedMeasurement)setStudioStep(3);
 }
 
 void MeasurementComponent::abandonHeadTrackedCapture()
@@ -3503,6 +3714,7 @@ void MeasurementComponent::refreshPreviewInformationText()
 void MeasurementComponent::updateStatus (const juce::String& message)
 {
     statusLabel.setText (message, juce::dontSendNotification);
+    if(studioMode())studioStatus.setText(message,juce::dontSendNotification);
     statusLabel.setTooltip (message);
     updateWorkflowSummary();
 }
@@ -5118,6 +5330,7 @@ void MeasurementComponent::timerCallback()
     {
         updateInputDiagnostics();
         updateLiveMonitor();
+        if(studioMode())syncStudio();
     }
     else if (! workActive)
         stopTimer();

@@ -115,9 +115,9 @@ public:
         setComponentID("setup.assistant");
         for(auto* l:{&heading,&hint,&saved})
         {addAndMakeVisible(*l);l->setJustificationType(juce::Justification::topLeft);l->setMinimumHorizontalScale(1.f);}
-        saved.setFont(juce::FontOptions(14.f));heading.setFont(juce::FontOptions(23.f,juce::Font::bold));body.setFont(juce::FontOptions(16.f));body.setReadOnly(true);body.setMultiLine(true);body.setScrollbarsShown(true);body.setComponentID("setup.purpose");addAndMakeVisible(body);hint.setFont(juce::FontOptions(16.f));
+        saved.setFont(juce::FontOptions(15.f));heading.setFont(juce::FontOptions(23.f,juce::Font::bold));body.setFont(juce::FontOptions(16.f));body.setReadOnly(true);body.setMultiLine(true);body.setScrollbarsShown(true);body.setComponentID("setup.purpose");addAndMakeVisible(body);hint.setFont(juce::FontOptions(16.f));
         hint.setComponentID("setup.requirement");saved.setComponentID("setup.saved");
-        summary.setReadOnly(true);summary.setMultiLine(true);summary.setScrollbarsShown(true);summary.setFont(juce::FontOptions(14.f));summary.setComponentID("setup.summary");addAndMakeVisible(summary);
+        summary.setReadOnly(true);summary.setMultiLine(true);summary.setScrollbarsShown(true);summary.setFont(juce::FontOptions(15.f));summary.setComponentID("setup.summary");addAndMakeVisible(summary);
         details.setReadOnly(true);details.setMultiLine(true);details.setScrollbarsShown(true);details.setFont(juce::FontOptions(16.f));details.setComponentID("setup.details.text");addChildComponent(details);
         detailsToggle.setComponentID("setup.details");detailsToggle.setButtonText(juce::String::fromUTF8("자세한 연결·설정 설명 펼치기"));ui::styleSecondaryButton(detailsToggle);addAndMakeVisible(detailsToggle);
         detailsToggle.onClick=[this]{detailsExpanded=!detailsExpanded;details.setVisible(detailsExpanded);detailsToggle.setButtonText(detailsExpanded?juce::String::fromUTF8("자세한 설명 접기"):juce::String::fromUTF8("자세한 연결·설정 설명 펼치기"));updateContentLayout();};

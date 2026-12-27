@@ -1,4 +1,6 @@
 #pragma once
+#include "Xtc/Adaptive/AnchorXtcRenderer.h"
+#include "HeadTracking/RobustPoseTracker.h"
 
 #include "JuceIncludes.h"
 
@@ -28,6 +30,10 @@ public:
     explicit OutputChainProcessor (juce::AudioFormatManager& formatManager);
 
     void prepare (double sampleRate, int maximumBlockSize, size_t channelCount);
+    // Replaces the stereo XTC bus before output routing and protection.
+    bool renderAnchor(const juce::AudioBuffer<float>&,juce::AudioBuffer<float>&,
+                      const head_tracking::PoseUncertaintySnapshot&,bool requested) noexcept;
+    void resetAnchor() noexcept;
     void reset();
     // Audio callback: coefficients/transition ownership stay installed.
     void resetInputHistory() noexcept;
@@ -128,6 +134,12 @@ public:
         return preparedRuntimeSlots.size();
     }
 
+public:
+private:
+    adaptive::AnchorXtcRenderer anchor;
+    bool anchorReady=false;
+    int anchorPriming=0;
+    float anchorMix=0;
 public:
     struct SourceFadeState
     {

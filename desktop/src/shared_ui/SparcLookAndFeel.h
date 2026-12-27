@@ -5,7 +5,7 @@ namespace xtc::ui
 {
 // One application-owned style is inherited by pages, nested tabs and dialogs.
 // This class paints controls only: it never changes values, layout or actions.
-class SparcLookAndFeel final : public juce::LookAndFeel_V4
+class SparcLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     SparcLookAndFeel()
@@ -40,10 +40,10 @@ public:
         setColour (juce::AlertWindow::outlineColourId, borderColour());
     }
 
-    juce::Font getTextButtonFont (juce::TextButton&, int height) override
-    { return juce::FontOptions (juce::jlimit (captionFontSize, bodyFontSize, height * 0.65f)); }
-    juce::Font getComboBoxFont (juce::ComboBox&) override
+    juce::Font getTextButtonFont (juce::TextButton&, int) override
     { return juce::FontOptions (bodyFontSize); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override
+    { return juce::FontOptions (15.f); }
     juce::Font getLabelFont (juce::Label& label) override
     { return label.getFont().withHeight (juce::jmax (secondaryFontSize, label.getFont().getHeight())); }
     juce::Font getPopupMenuFont() override
@@ -182,14 +182,13 @@ public:
     }
     void fillTextEditorBackground (juce::Graphics& g, int, int, juce::TextEditor& editor) override
     {
-        // Includes file paths and disabled ancestor groups, not just numbers.
-        g.fillAll (!editor.isEnabled() ? disabledControlColour()
-            : readableControlFill (editor.findColour (juce::TextEditor::backgroundColourId)));
+        g.setColour(editor.isEnabled() ? cardColour() : disabledControlColour());
+        g.fillRoundedRectangle(editor.getLocalBounds().toFloat().reduced(.5f),controlRadius);
     }
     void drawTextEditorOutline (juce::Graphics& g, int, int, juce::TextEditor& editor) override
     {
-        if (editor.isEnabled() && editor.hasKeyboardFocus (true)) focus (g, editor);
-        else { g.setColour (borderColour()); g.drawRect (editor.getLocalBounds().reduced (1), 1); }
+        g.setColour(editor.hasKeyboardFocus(true) ? signalColour() : borderColour());
+        g.drawRoundedRectangle(editor.getLocalBounds().toFloat().reduced(.5f),controlRadius,1.f);
     }
     void drawTabButton (juce::TabBarButton& tab, juce::Graphics& g, bool over, bool) override
     {
@@ -217,20 +216,27 @@ public:
                       && slider->getSliderStyle() != juce::Slider::LinearBarVertical)
                     fill = readableControlFill (slider->findColour (juce::Slider::textBoxBackgroundColourId));
             }
-        g.fillAll (fill);
+        const auto areaBox=label.getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(fill);
+        g.fillRoundedRectangle(areaBox,controlRadius);
         // JUCE's AlertWindow includes an intentionally transparent Label for
         // screen readers. Invisible text stays invisible; visible labels retain
         // their semantic foreground (including warning and secondary copy).
         if (!label.isBeingEdited() && !label.findColour (juce::Label::textColourId).isTransparent())
         {
             const auto font = getLabelFont (label);
-            g.setFont (font); g.setColour (label.findColour (juce::Label::textColourId));
+            g.setFont(font);
+            auto colour=label.findColour(juce::Label::textColourId);
+            // Labels can cache colours before they are attached to the main window.
+            if(studioDark && colour.getPerceivedBrightness()<.5f)
+                colour=colour.getPerceivedBrightness()<.22f ? textColour() : mutedTextColour();
+            g.setColour(colour);
             const auto area = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
             g.drawFittedText (label.getText(), area, label.getJustificationType(),
                 juce::jmax (1, (int) (area.getHeight() / font.getHeight())), juce::jmax (0.95f, label.getMinimumHorizontalScale()));
         }
         g.setColour (label.findColour (juce::Label::outlineColourId));
-        g.drawRect (label.getLocalBounds());
+        g.drawRoundedRectangle(areaBox,controlRadius,1.f);
     }
     void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area,
         bool separator, bool active, bool highlighted, bool ticked, bool subMenu,
@@ -270,7 +276,7 @@ private:
         if (component.isEnabled() && component.hasKeyboardFocus (true))
         {
             g.setColour (focusColour());
-            g.drawRoundedRectangle (component.getLocalBounds().toFloat().reduced (1), controlRadius, 2.0f);
+            g.drawRoundedRectangle (component.getLocalBounds().toFloat().reduced (1), controlRadius, 1.0f);
         }
     }
 };

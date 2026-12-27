@@ -26,8 +26,8 @@ public:
             addAndMakeVisible(label);label->setMinimumHorizontalScale(1.f);label->setFont(juce::FontOptions(ui::bodyFontSize));
             label->setJustificationType(juce::Justification::topLeft);label->setColour(juce::Label::textColourId,ui::textColour());
         }
-        outputHeading.setText(juce::String::fromUTF8("1  청취 환경"),juce::dontSendNotification);
-        renderHeading.setText(juce::String::fromUTF8("2  어떻게 들을까요"),juce::dontSendNotification);
+        outputHeading.setText(juce::String::fromUTF8("출력 및 연결 상태"),juce::dontSendNotification);
+        renderHeading.setText(juce::String::fromUTF8("렌더링 세부 설정"),juce::dontSendNotification);
         for(auto* label:{&outputHeading,&renderHeading})label->setFont(juce::FontOptions(ui::bodyFontSize,juce::Font::bold));
         layoutSummary.setComponentID("workbench.context.layoutSummary");optionalReason.setComponentID("workbench.context.optionalReason");
         renderReason.setComponentID("workbench.context.renderReason");
@@ -152,7 +152,7 @@ public:
         downmix.setBounds(row);
         renderReason.setBounds(renderReason.isVisible()?area.removeFromTop(reasonHeight(renderReason,area.getWidth())):juce::Rectangle<int>{});
     }
-    void paint(juce::Graphics& g) override{g.fillAll(ui::cardColour());g.setColour(ui::borderColour());g.drawRect(getLocalBounds());}
+    void paint(juce::Graphics& g) override{ui::paintCard(g,getLocalBounds());}
 private:
     static constexpr int maxFormWidth = 860;
     friend struct WorkbenchTestAccess;

@@ -1,0 +1,93 @@
+#include "../src/core/Convolution/LowLatencyPartitionedConvolver.h"
+#include "RealtimeTestSupport.h"
+
+using DSP = xtc::convolution::LowLatencyPartitionedConvolver;
+constexpr int N = 96000;
+static DSP dsp;
+static double exact[2 * N];
+static DSP::Tap h[DSP::capacity];
+static float x[2][N], ref[2 * N], output[2 * N];
+
+int main(int argc, char **)
+{
+    std::mt19937 rng(529);
+    std::uniform_real_distribution<float> noise(-.001f, .001f);
+    for (auto &t : h)
+        t = {noise(rng), noise(rng), noise(rng), noise(rng)};
+    h[0] = {.85f, .03f, -.02f, .92f};
+    for (auto &channel : x)
+        for (auto &v : channel)
+            v = noise(rng) * 160;
+    for (int i = 0; i < N; ++i)
+    {
+        double l = 0, r = 0;
+        for (int k = 0; k < DSP::capacity && k <= i; ++k)
+        {
+            double a = x[0][i - k], b = x[1][i - k];
+            l += a * h[k].ll + b * h[k].lr;
+            r += a * h[k].rl + b * h[k].rr;
+        }
+        exact[2 * i] = l;
+        exact[2 * i + 1] = r;
+        ref[2 * i] = float(l);
+        ref[2 * i + 1] = float(r);
+    }
+    std::ofstream log;
+    if (argc > 1)
+    {
+        log.open("convolver.csv");
+        log << "p99_us,budget_us,new\n";
+    }
+    for (auto mode : {DSP::Mode::uniform, DSP::Mode::nonUniform})
+    {
+        watching = true;
+        CHECK(dsp.prepare(48000, 512, mode));
+        CHECK(!dsp.setConfig(nullptr, 1) && !dsp.setConfig(h, DSP::capacity + 1));
+        CHECK(dsp.setConfig(h, DSP::capacity));
+        DSP::Tap bad{0, 0, 0, std::numeric_limits<float>::infinity()};
+        CHECK(!dsp.setConfig(&bad, 1));
+        dsp.reset();
+        double peak = 0;
+        for (int j = 0, pos = 0; pos < N; ++j)
+        {
+            constexpr int sizes[]{32, 64, 128, 512, 33, 257, 91};
+            int n = (std::min)(sizes[j % 7], N - pos);
+            float l[512], r[512];
+            std::copy_n(x[0] + pos, n, l);
+            std::copy_n(x[1] + pos, n, r);
+            auto start = Clock::now();
+            CHECK(dsp.process(l, r, l, r, n));
+            auto us = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+            peak = (std::max)(peak, us);
+            if (argc > 1)
+            {
+                watching = false;
+                log << us << ',' << n * 1e6 / 48000 << ',' << allocations.load() << '\n';
+                watching = true;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                output[2 * pos] = l[i];
+                output[2 * pos + 1] = r[i];
+                ++pos;
+            }
+        }
+        watching = false;
+        double power = 0, error = 0;
+        for (int i = 0; i < 2 * N; i++)
+        {
+            CHECK(std::isfinite(output[i]));
+            power += exact[i] * exact[i];
+            error += std::pow(double(output[i]) - exact[i], 2);
+        }
+        double snr = 10 * std::log10(power / (std::max)(error, 1.e-30));
+        std::printf("%s SNR=%.2f dB max=%.2f us new=%u\n", mode == DSP::Mode::uniform ? "UPOLS" : "NUPOLS", snr, peak,
+                    allocations.load());
+        CHECK(snr >= 141.7 && !allocations.load());
+    }
+    if (argc > 1)
+    {
+        dumpAudio("convolver.f32", output, 2 * N);
+        dumpAudio("convolver-ref.f32", ref, 2 * N);
+    }
+}

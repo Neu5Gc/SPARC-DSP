@@ -99,6 +99,11 @@ public:
     void detachPlaybackOutputs();
     bool setRoomCorrectionDelays (const std::vector<std::pair<int, double>>&, juce::String& error);
     int getHardwareOutputCount() const noexcept;
+    juce::String activeSpeakerPosition(int index) const
+    {
+        return juce::isPositiveAndBelow(index,int(routingState.outputChannels.size()))
+            ? routingState.outputChannels[size_t(index)].speakerPosition : juce::String{};
+    }
     OutputRole getHardwareOutputRole (int outputIndex) const noexcept;
     OutputRole getLayoutOutputRole(int index) const noexcept;
     bool isHardwareOutputTr (int outputIndex) const noexcept;
@@ -122,7 +127,7 @@ public:
                             std::uint64_t revision, std::uint64_t restore, int bank, juce::String& error);
     void showSceneEndpoint(int outputIndex,juce::Component& anchor);
     void chooseHardwareOutputConvolution (int outputIndex);
-    void chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices);
+    void chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current = {}, std::function<void()> installed = {});
     void clearHardwareOutputConvolution (int outputIndex);
 
 private:

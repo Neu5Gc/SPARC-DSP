@@ -63,7 +63,7 @@ public:
             }
         }
         frame.drawLabels (g);
-        g.setFont (juce::FontOptions (14.0f));
+        g.setFont (juce::FontOptions (15.f));
         g.setColour (ui::textColour());
         xtc::ui::drawText (g, yCaption, 8, 4, getWidth() - 16, 18, juce::Justification::left);
         xtc::ui::drawText (g, xCaption, 60, getHeight() - 23, getWidth() - 74, 18, juce::Justification::centred);

@@ -258,6 +258,8 @@ public:
     void saveAuxOutputDeviceStateXml (const juce::String&) const;
     std::vector<juce::String> loadAuxOutputDeviceStateXmls() const;
     void saveAuxOutputDeviceStateXmls (const std::vector<juce::String>&) const;
+    bool saveProjectDevices (const juce::File&, const juce::String& primary,
+                             const std::vector<juce::String>& auxiliary, const MainViewState&) const;
 
     juce::String loadWindowState() const;
     void saveWindowState (const juce::String&) const;

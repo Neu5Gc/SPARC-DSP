@@ -71,7 +71,7 @@ public:
             for(size_t ear=0;ear<2;++ear)if((ear==0?left:right).getToggleState())
             {g.setColour(colours[ear]);g.strokePath(paths[ear],juce::PathStrokeType(ear==0?1.8f:1.25f));}
         }
-        frame.drawLabels(g);g.setFont(juce::FontOptions(12.f));g.setColour(ui::textColour());
+        frame.drawLabels(g);g.setFont(juce::FontOptions(15.f));g.setColour(ui::textColour());
         g.drawText("dB",(int)plot.getX()-48,(int)plot.getY()-20,44,18,juce::Justification::right);
         g.drawText("ms",(int)plot.getRight()+4,(int)plot.getBottom()+5,28,18,juce::Justification::left);
         if(!data||!*data)

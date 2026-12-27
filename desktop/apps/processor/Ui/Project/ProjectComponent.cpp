@@ -1,3 +1,4 @@
+#include "BrandLogoData.h"
 #include "Persistence/UxLabProfile.h"
 #include "ProjectComponent.h"
 #include "UiTheme.h"
@@ -36,7 +37,7 @@ ProjectComponent::ProjectComponent(juce::File requestedDirectory)
     setPresentation({},false,false,{});
 }
 ProjectComponent::~ProjectComponent()
-{shuttingDown=true;++confirmationGeneration;confirmationPending=false;confirmation.close();}
+{shuttingDown=true;++confirmationGeneration;confirmationPending=false;delete confirmation.getComponent();}
 void ProjectComponent::setPresentation(const juce::File& file,bool dirty,bool working,juce::String message)
 {
     presentedFile=file;busy=working;presentedDirty=dirty;
@@ -66,7 +67,8 @@ bool ProjectComponent::performAction(Action action)
 juce::String ProjectComponent::getSummary() const
 {
     const auto name=presentedFile==juce::File{}?juce::String(juce::String::fromUTF8("제목 없는 프로젝트")):presentedFile.getFileNameWithoutExtension();
-    return name+" | "+(presentedDirty?juce::String::fromUTF8("수정됨"):presentedFile==juce::File{}?juce::String::fromUTF8("제목 없음"):juce::String::fromUTF8("저장됨"));
+    if(presentedFile==juce::File{}&&!presentedDirty)return name;
+    return name+(presentedDirty?juce::String::fromUTF8(" · 수정됨"):juce::String::fromUTF8(" · 저장됨"));
 }
 void ProjectComponent::setCancellationAvailable(bool available)
 {canCancel=available;cancelButton.setVisible(available&&!toolbarManaged);cancelButton.setEnabled(available&&!confirmationPending);resized();if(onPresentationChanged)onPresentationChanged();}
@@ -90,7 +92,7 @@ bool ProjectComponent::confirmUnsaved(std::function<void(int)> choice)
     };
     if(unsavedPromptOverride){unsavedPromptOverride(std::move(complete));return true;}
     const auto name=presentedFile==juce::File{}?juce::String(juce::String::fromUTF8("제목 없는 프로젝트")):presentedFile.getFileName();
-    confirmation=juce::AlertWindow::showScopedAsync(juce::MessageBoxOptions()
+    confirmation=ui::StudioModal::confirm(*this,juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle(juce::String::fromUTF8("프로젝트 변경 내용을 저장할까요?"))
         .withMessage(juce::String::fromUTF8("변경 내용을 저장할까요? 대상: ")+name+juce::String::fromUTF8(" · 계속하기 전에 저장할 수 있습니다."))
         .withButton(juce::String::fromUTF8("저장")).withButton(juce::String::fromUTF8("저장하지 않음")).withButton(juce::String::fromUTF8("취소")).withAssociatedComponent(dialogParent?dialogParent.getComponent():this),
@@ -123,7 +125,10 @@ void ProjectComponent::resized()
 
 ProjectToolbarComponent::ProjectToolbarComponent()
 {
-    setComponentID("project.toolbar");
+    lightLogo=juce::Drawable::createFromImageData(ui::brand::signature,sizeof(ui::brand::signature)-1);
+    darkLogo=juce::Drawable::createFromImageData(ui::brand::white,sizeof(ui::brand::white)-1);
+    jassert(lightLogo&&darkLogo);
+    setComponentID("project.toolbar");setLookAndFeel(&theme);
     for(auto* label:{&summary,&status})
     {addAndMakeVisible(*label);label->setColour(juce::Label::textColourId,ui::textColour());}
     summary.setComponentID("project.toolbar.summary");status.setComponentID("project.toolbar.status");
@@ -131,7 +136,8 @@ ProjectToolbarComponent::ProjectToolbarComponent()
     int index=0;
     for(auto* button:{&open,&save,&saveAs,&details})
     {addAndMakeVisible(*button);ui::styleSecondaryButton(*button);button->setComponentID("project.toolbar.action."+juce::String(index++));}
-    ui::stylePrimaryButton(save);
+    details.setButtonText(juce::String::fromUTF8("+ 새로"));details.setTooltip(juce::String::fromUTF8("새 프로젝트"));
+    saveAs.setButtonText(juce::String::fromUTF8("…"));open.setButtonText(juce::String::fromUTF8("열기"));
     open.setTooltip(juce::String::fromUTF8("프로젝트 열기"));save.setTooltip(juce::String::fromUTF8("프로젝트 저장"));saveAs.setTooltip(juce::String::fromUTF8("프로젝트 다른 이름으로 저장"));
     open.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::open);};
     save.onClick=[this]{if(project)project->performAction(ProjectComponent::Action::save);};
@@ -141,7 +147,7 @@ ProjectToolbarComponent::ProjectToolbarComponent()
     cancel.onClick=[this]{if(project)project->cancelOperation();};
 }
 ProjectToolbarComponent::~ProjectToolbarComponent()
-{if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}}
+{setLookAndFeel(nullptr);if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}}
 void ProjectToolbarComponent::bind(ProjectComponent& page)
 {
     if(project){project->onPresentationChanged={};project->setDialogParent(nullptr);}
@@ -158,24 +164,30 @@ void ProjectToolbarComponent::refresh()
     if(summary.getText()!=title)summary.setText(title,juce::dontSendNotification);
     const auto brief=message.upToFirstOccurrenceOf(juce::String::fromUTF8(" (수정됨: "),false,false);
     if(status.getText()!=brief)status.setText(brief,juce::dontSendNotification);
-    summary.setTooltip(title);status.setTooltip(message);
-    summary.setColour(juce::Label::textColourId,ui::textColour());
+    summary.setTooltip(title+"\n"+message);status.setTooltip(message);
+    resized();
+    summary.setColour(juce::Label::textColourId,theme.ink());
     for(auto* button:{&open,&save,&saveAs,&details})button->setEnabled(project->actionsAvailable());
     const bool showCancel=project->cancellationAvailable();
     if(cancel.isVisible()!=showCancel){cancel.setVisible(showCancel);resized();}
 }
-bool ProjectToolbarComponent::handleShortcutKeyPress(const juce::KeyPress& key)
+void ProjectToolbarComponent::paint(juce::Graphics& g)
 {
-    juce::ignoreUnused(key);return false;
+    g.fillAll(theme.bar());
+    if(auto* logo=theme.dark?darkLogo.get():lightLogo.get())
+        logo->drawWithin(g,{13.f,6.f,118.f,22.f},juce::RectanglePlacement::centred,1.f);
 }
-void ProjectToolbarComponent::paint(juce::Graphics& g){g.fillAll(ui::cardColour());}
 void ProjectToolbarComponent::resized()
 {
-    auto area=getLocalBounds().reduced(14,4);
-    if(cancel.isVisible()){cancel.setBounds(area.removeFromRight(104).reduced(2,2));area.removeFromRight(6);}
-    saveAs.setBounds(area.removeFromRight(184).reduced(2,2));area.removeFromRight(6);
-    for(auto* button:{&save,&open,&details})
-    {button->setBounds(area.removeFromRight(button==&details?104:76).reduced(2,2));area.removeFromRight(6);}
-    summary.setBounds(area.removeFromTop(20));status.setBounds(area);
+    auto area=getLocalBounds().reduced(6,3).withTrimmedLeft(136);
+    if(cancel.isVisible())cancel.setBounds(area.removeFromRight(76));
+    const auto font=ui::StudioTheme::font(15.f,"SemiBold");
+    summary.setFont(font);
+    const int nameWidth=juce::roundToInt(juce::GlyphArrangement::getStringWidth(font,summary.getText()))+20;
+    summary.setBounds(area.removeFromLeft(std::min(std::max(48,area.getWidth()-172),std::min(350,nameWidth))));
+    summary.setMinimumHorizontalScale(1.f);
+    for(auto* button:{&details,&open,&save,&saveAs})
+        button->setBounds(area.removeFromLeft(button==&saveAs?30:button==&details?56:44));
+    status.setBounds(area.getWidth()>100?area.withTrimmedLeft(10):juce::Rectangle<int>{});
 }
 }

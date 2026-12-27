@@ -62,10 +62,10 @@ MeasurementResultPlotComponent::MeasurementResultPlotComponent()
     addChildComponent (smoothingSelector);
     smoothingSelector.setComponentID ("magnitudeDisplaySmoothing");
     int id = 1;
-    for (const auto* text : { "Off", "1/48 Oct", "1/24 Oct", "1/12 Oct", "1/6 Oct", "1/3 Oct" })
-        smoothingSelector.addItem (text, id++);
+    for (const auto* text : { "끄기", "1/48 옥타브", "1/24 옥타브", "1/12 옥타브", "1/6 옥타브", "1/3 옥타브" })
+        smoothingSelector.addItem (juce::String::fromUTF8(text), id++);
     smoothingSelector.setSelectedId (smoothingComboId (smoothing), juce::dontSendNotification);
-    smoothingSelector.setTooltip ("Display smoothing only. Impulse data and generated filters are unchanged.");
+    smoothingSelector.setTooltip (juce::String::fromUTF8("그래프에만 적용됩니다. 측정값과 필터는 그대로 유지됩니다."));
     smoothingSelector.onChange = [this]
     {
         setMagnitudeSmoothing (smoothingModeFromComboId (smoothingSelector.getSelectedId()));
@@ -440,7 +440,7 @@ void MeasurementResultPlotComponent::resetView()
 
 void MeasurementResultPlotComponent::resized()
 {
-    smoothingSelector.setBounds (std::max (10, getWidth() - 138), 7, 128, 24);
+    smoothingSelector.setBounds (std::max (10, getWidth() - 148), 4, 138, 40);
     rebuildPaintCache();
 }
 
@@ -994,14 +994,43 @@ void MeasurementResultPlotComponent::paint (juce::Graphics& g)
         const auto bounds = juce::Rectangle<int> (legend.getX() + column * 120, legend.getY() + row * 18, 116, 18);
         const auto& item = cachedSeries[legendIndex].source;
         g.setColour (item.visible ? item.colour : ui::textColour().withAlpha (0.28f)); g.fillEllipse ((float) bounds.getX(), (float) bounds.getY() + 5.0f, 8.0f, 8.0f);
-        g.setColour (ui::textColour()); g.setFont (juce::FontOptions (14.0f, (item.selected || item.highlighted) ? juce::Font::bold : juce::Font::plain));
+        g.setColour (ui::textColour()); g.setFont (juce::FontOptions (15.f, (item.selected || item.highlighted) ? juce::Font::bold : juce::Font::plain));
         xtc::ui::drawFittedText (g, item.name, bounds.withTrimmedLeft (12), juce::Justification::left, 1);
     }
-    if (! hasVisibleData()) { g.setColour (ui::textColour().withAlpha (0.62f)); xtc::ui::drawFittedText (g, juce::String::fromUTF8 ("표시할 측정 데이터 없음"), plotArea, juce::Justification::centred, 1); return; }
+    if (! hasVisibleData())
+    {
+        if (mode == Mode::magnitude)
+        {
+            ui::ResponsePlotFrame empty;
+            empty.set (plotArea.toFloat(), { 20., 20000. }, { -24., 24. },
+                       ui::ResponsePlotFrame::XScale::frequency, ui::ResponsePlotFrame::TickPolicy::measurement125);
+            empty.drawGrid (g);
+            empty.drawLabels (g);
+        }
+        auto message = plotArea.withSizeKeepingCentre (juce::jmin (216, plotArea.getWidth()), 34);
+        g.setColour (ui::cardColour());
+        g.fillRoundedRectangle (message.toFloat(), 6.f);
+        g.setColour (ui::mutedTextColour());
+        g.setFont (juce::FontOptions (ui::bodyFontSize));
+        xtc::ui::drawFittedText (g, juce::String::fromUTF8 ("표시할 측정 데이터 없음"), message, juce::Justification::centred, 1);
+        return;
+    }
     plotFrame.drawGrid (g);
     {
     ui::ScopedPlotClip plotClip (g, plotArea);
-    if (mode == Mode::magnitude && ! magnitudeCorrectionRange.isEmpty())
+        if(mode==Mode::magnitude && supportBoundary>0.)
+        {
+            const int x=juce::roundToInt(xPositionForFrequency(supportBoundary));
+            if(x>plotArea.getX() && x<plotArea.getRight())
+            {
+                g.setColour(ui::signalColour().withAlpha(.08f));
+                g.fillRect(plotArea.withRight(x));
+                g.setColour(ui::signalColour());g.drawVerticalLine(x,float(plotArea.getY()),float(plotArea.getBottom()));
+                g.setFont(15.f);
+                g.drawText("Fsiso "+juce::String(supportBoundary,0)+" Hz",x+6,plotArea.getY()+2,118,22,juce::Justification::centredLeft);
+            }
+        }
+        if (mode == Mode::magnitude && ! magnitudeCorrectionRange.isEmpty())
     {
         const auto left = juce::jlimit (plotArea.getX(), plotArea.getRight(),
             juce::roundToInt (xPositionForFrequency (magnitudeCorrectionRange.getStart())));
@@ -1075,17 +1104,17 @@ void MeasurementResultPlotComponent::paint (juce::Graphics& g)
                 if (handle.label.isNotEmpty())
                     xtc::ui::drawFittedText (g,
                         handle.label,
-                        juce::Rectangle<int> ((int) x - 28,
+                        juce::Rectangle<int> (juce::jlimit(plotArea.getX(),std::max(plotArea.getX(),plotArea.getRight()-64),(int)x-32),
                                               plotArea.getY() + 2,
-                                              56,
-                                              14),
+                                              64,
+                                              22),
                         juce::Justification::centred,
                         1);
             }
         }
     }
     plotFrame.drawLabels (g);
-    g.setFont (juce::FontOptions (14.0f));
+    g.setFont (juce::FontOptions (15.f));
     xtc::ui::drawText (g, mode == Mode::magnitude ? "dB" : "linear",
         getYAxisArea().withY (plotArea.getY() - topInset).withHeight (16), juce::Justification::left);
     xtc::ui::drawText (g, mode == Mode::magnitude ? "Hz" : "ms",

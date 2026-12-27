@@ -90,13 +90,7 @@ juce::String statusDisplay(const juce::String& raw)
         {"Generation completed with failed acceptance gates. Review available; Apply blocked.",juce::String::fromUTF8("생성 완료 · 수용 기준 미통과. 검토만 가능하며 적용은 차단됩니다.")}};
     const auto found=states.find(raw);return found==states.end()?raw:found->second;
 }
-class MimoWindow final:public juce::DocumentWindow
-{
-public:
-    explicit MimoWindow(std::unique_ptr<MimoDesigner> view):DocumentWindow(juce::String::fromUTF8("SPARC DSP · MIMO 설계"),ui::bodyColour(),allButtons)
-    {setUsingNativeTitleBar(true);setContentOwned(view.release(),true);setResizable(true,true);setResizeLimits(960,640,3840,2160);centreWithSize(1280,850);setVisible(true);}
-    void closeButtonPressed()override{if(auto* c=dynamic_cast<MimoDesigner*>(getContentComponent()))c->cancel();setVisible(false);}
-};
+
 }
 class MimoDesigner::Form final:public juce::Component
 {
@@ -199,7 +193,7 @@ public:
         fullRange.setButtonText(juce::String::fromUTF8("전체 대역 보기"));fullRange.setComponentID("mimo.review.fullRange");
         fullRange.setColour(juce::ToggleButton::textColourId,ui::textColour());addAndMakeVisible(fullRange);
         summary.setComponentID("mimo.review.band");summary.setColour(juce::Label::textColourId,ui::textColour());
-        summary.setFont(juce::FontOptions(13.f));
+        summary.setFont(juce::FontOptions(15.f));
         summary.setMinimumHorizontalScale(1.f);summary.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(summary);
         fullRange.setTooltip(juce::String::fromUTF8("기본은 실제 보정 평가 대역입니다. 전체 보기의 음영은 같은 평가 대역을 표시합니다. 점은 저장된 표시용 주파수 표본이며, 합격 판정은 작업자의 전체 평가 그리드를 사용합니다."));
         fullRange.onClick=[this]{rebuild();repaint();};
@@ -216,7 +210,7 @@ public:
     {
         g.fillAll(ui::cardColour());auto all=getLocalBounds().toFloat().reduced(12);all.removeFromTop(78);g.setColour(ui::textColour());
         if(!ready){g.drawFittedText(emptyMessage,all.toNearestInt(),juce::Justification::centred,3);return;}
-        g.setFont(juce::FontOptions(14.f));
+        g.setFont(juce::FontOptions(15.f));
         const juce::Colour colours[]{juce::Colour(0xff788a99),juce::Colour(0xff258d80),juce::Colour(0xffd98532)};
         auto legend=legendBounds;
         const juce::String names[]{juce::String::fromUTF8("보정 전"),juce::String::fromUTF8("보정 후"),juce::String::fromUTF8("목표")};
@@ -349,7 +343,7 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     tabs.setComponentID("mimo.steps");curveSelection.setComponentID("mimo.review.curve");phaseDisplay.setComponentID("mimo.review.phase");
     report.setComponentID("mimo.review.report");
     for(auto* label:{&heading,&description,&status})label->setMinimumHorizontalScale(1.f);
-    heading.setText(recipe["domain"].toString()=="source"?juce::String::fromUTF8("공간 · ORIR MIMO 설계"):juce::String::fromUTF8("출력 보정 · MIMO 설계"),juce::dontSendNotification);heading.setFont(juce::FontOptions(24.f,juce::Font::bold));
+    heading.setText(recipe["domain"].toString()=="source"?juce::String::fromUTF8("공간 · ORIR MIMO 설계"):juce::String::fromUTF8("룸 · 스피커 보정   /   MIMO"),juce::dontSendNotification);heading.setFont(juce::FontOptions(18.f,juce::Font::bold));
     const bool source=recipe["domain"].toString()=="source";
     reference.setButtonText(source?juce::String::fromUTF8("소스 응답의 시간·레벨 기준 확인"):juce::String::fromUTF8("공통 측정 시간·레벨 기준 확인"));
     reference.setTooltip(source?juce::String::fromUTF8("현재 ORIR와 BRIR 양 귀의 도달 표식·상대 레벨을 소스 설계 기준으로 사용함을 확인합니다. 미확인 상태도 계산·검토는 가능하지만 적용은 차단됩니다. 확인은 파일을 정렬하거나 레벨을 바꾸는 작업이 아니며 물리 시간 측정을 대신하지 않습니다.")
@@ -370,7 +364,7 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     reviewViewport->setComponentID("mimo.review.viewport");reviewViewport->setScrollBarsShown(true,false);
     reviewPage.setComponentID("mimo.review.page");
     reviewViewport->setViewedComponent(&reviewPage,false);
-    tabs.setOutline(0);tabs.addTab(juce::String::fromUTF8("1  측정"),ui::bodyColour(),&measurements,false);tabs.addTab(juce::String::fromUTF8("2  설계 설정"),ui::bodyColour(),&options,false);tabs.addTab(juce::String::fromUTF8("3  검토·적용"),ui::bodyColour(),reviewViewport,true);
+    tabs.setOutline(0);tabs.addTab(juce::String::fromUTF8("1  측정"),ui::bodyColour(),&measurements,false);tabs.addTab(juce::String::fromUTF8("2  타깃 응답 · 설계"),ui::bodyColour(),&options,false);tabs.addTab(juce::String::fromUTF8("3  필터 검토 · 적용"),ui::bodyColour(),reviewViewport,true);
     ui::styleSingleLineTextEditor(report);report.setMultiLine(true);report.setReadOnly(true);report.setScrollbarsShown(false);
     report.setFont(juce::Font(juce::FontOptions(ui::bodyFontSize)));
     curveSelection.onChange=[this]{if(review["curves"].isArray()){const int i=curveSelection.getSelectedId()-1;if(juce::isPositiveAndBelow(i,review["curves"].getArray()->size())){curves->setCurve(review["curves"].getArray()->getReference(i),(double)review["settings"]["correction_low_hz"],.65*(double)review["settings"]["support_high_hz"]);}}};curveSelection.setScrollWheelEnabled(false);
@@ -691,7 +685,10 @@ void MimoDesigner::paint(juce::Graphics& g){g.fillAll(ui::bodyColour());}
 void MimoDesigner::resized()
 {
     const bool compact=!embedded&&getHeight()<480;
-    auto a=getLocalBounds().reduced(compact?8:18);
+    const bool inWorkbench=ui::usesCanonicalNavigation(*this);
+    auto a=getLocalBounds().reduced(inWorkbench?0:compact?8:18);
+    heading.setBorderSize(juce::BorderSize<int>(0,inWorkbench?0:5,0,5));
+    heading.setFont(juce::FontOptions(inWorkbench?17.f:24.f,juce::Font::bold));
     reference.setButtonText(compact?((bool)reference.getProperties()["mimo.automaticSourceReference"]?juce::String::fromUTF8("디지털 소스 기준 · 자동")
         :(bool)reference.getProperties()["mimo.staleDigitalReference"]?juce::String::fromUTF8("디지털 기준 재캡처 필요"):juce::String::fromUTF8("시간·레벨 기준 확인"))
         :reference.getProperties()["mimo.fullCaption"].toString());
@@ -781,5 +778,5 @@ void MimoDesigner::resized()
     else{curves->setBounds(b.removeFromTop(curves->preferredHeight(b.getWidth())).reduced(4));b.removeFromTop(8);report.setBounds(b.reduced(4));}
     requestPreferredSizeUpdate();
 }
-std::unique_ptr<juce::DocumentWindow> makeMimoWindow(std::unique_ptr<MimoDesigner> view){return std::make_unique<MimoWindow>(std::move(view));}
+
 }

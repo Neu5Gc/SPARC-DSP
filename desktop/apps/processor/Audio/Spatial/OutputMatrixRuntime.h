@@ -40,6 +40,8 @@ public:
     int warmupSamplesRemaining() const noexcept {return warmup;}
     int finiteHistorySamples() const noexcept { return current ? current->warmupSamples() : 0; }
     int latencySamples() const noexcept {return current?current->latencySamples():0;}
+    // Callback only. Use as an identity token, never retain or dereference.
+    const PreparedOutputMatrices* acceptedIdentity(bool pending) const noexcept { return acceptedSlot(pending).get(); }
     Matrices accepted(bool pairedGraphPending) const;
     Fault fault() const noexcept { return failure.load(); }
 
@@ -48,6 +50,7 @@ public:
                 int samples, float fadeStep, bool pairedGraphFailed) noexcept;
 
 private:
+    const Matrices& acceptedSlot(bool pairedGraphPending) const noexcept;
     Matrices current, previous;
     SpatialOutputRouter previousLegacy;
     bool previousLegacyValid = false;

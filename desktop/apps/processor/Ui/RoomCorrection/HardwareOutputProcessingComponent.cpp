@@ -12,14 +12,14 @@ namespace xtc
 namespace
 {
 constexpr int headerHeight = 52;
-constexpr int stripWidth = 128;
-constexpr int stripGap = 8;
-constexpr int horizontalInset = 18;
+constexpr int minStripWidth = 196;
+constexpr int stripGap = 14;
+constexpr int horizontalInset = 8;
 constexpr int bottomInset = 18;
 
 int columnCount (int width) noexcept
 {
-    return juce::jlimit (1, 6, (width - horizontalInset * 2 + stripGap) / (stripWidth + stripGap));
+    return juce::jlimit (1, 6, (width - horizontalInset * 2 + stripGap) / (minStripWidth + stripGap));
 }
 
 std::vector<int> normalisedIndices (const std::vector<int>& indices)
@@ -36,6 +36,14 @@ HardwareOutputProcessingComponent::HardwareOutputProcessingComponent (RoutingCom
                                                                       AudioEngine& engineToUse)
     : routing (routingToUse), audioEngine (engineToUse)
 {
+    deviceSettings.setComponentID ("stageDeviceSettings");
+    addChildComponent (deviceSettings);
+    addChildComponent(selector);addChildComponent(previous);addChildComponent(following);
+    previous.setTitle(juce::String::fromUTF8("이전 스피커"));
+    following.setTitle(juce::String::fromUTF8("다음 스피커"));
+    previous.onClick=[this]{selectRow(selectedRow-1);};
+    following.onClick=[this]{selectRow(selectedRow+1);};
+    selector.onChange=[this]{selectRow(selector.getSelectedItemIndex());};
     audioEngine.addChangeListener (this);
     routing.addChangeListener (this);
     static_cast<void> (rebuildRowsIfNeeded());
@@ -50,7 +58,8 @@ HardwareOutputProcessingComponent::~HardwareOutputProcessingComponent()
 
 int HardwareOutputProcessingComponent::getPreferredContentHeight (int width) const noexcept
 {
-    if (rows.empty()) return headerHeight + 36 + bottomInset;
+    if (rows.empty()) return 82;
+    if(width<=240)return headerHeight+rows.front()->getPreferredHeight()+bottomInset;
     const auto columns = columnCount (width);
     const auto rowCount = ((int) rows.size() + columns - 1) / columns;
     return headerHeight + rowCount * rows.front()->getPreferredHeight()
@@ -59,37 +68,61 @@ int HardwareOutputProcessingComponent::getPreferredContentHeight (int width) con
 
 int HardwareOutputProcessingComponent::getPreferredContentWidth (int availableWidth) const noexcept
 {
-    const auto columns = juce::jmin (columnCount (availableWidth), juce::jmax (1, (int) rows.size()));
-    return juce::jmin (availableWidth, juce::jmax (300, horizontalInset * 2 + columns * (stripWidth + stripGap) - stripGap));
+    return availableWidth;
 }
 
 void HardwareOutputProcessingComponent::paint (juce::Graphics& g)
 {
-    ui::paintCard (g, getLocalBounds().withWidth (getPreferredContentWidth (getWidth())), 18.0f);
+    ui::paintCard (g, getLocalBounds());
     g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    xtc::ui::drawText (g, juce::String::fromUTF8("채널별 개별 필터"), 16, 12, getWidth() - 32, 24,
+    g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    if(rows.empty()||getWidth()>240)
+        xtc::ui::drawText (g, juce::String::fromUTF8("스피커 선택"), 16, 12, getWidth() - 32, 24,
                 juce::Justification::left, false);
     if (rows.empty())
     {
         g.setColour (ui::textColour().withAlpha (0.7f));
-        g.setFont (juce::FontOptions (16.0f));
-        xtc::ui::drawText (g, eligibleOutputIndices ? juce::String::fromUTF8("해당하는 장치 출력이 없습니다.") : juce::String::fromUTF8("사용 가능한 장치 출력이 없습니다."),
-                    horizontalInset, headerHeight, getWidth() - horizontalInset * 2, 28,
+        g.setFont (juce::FontOptions (ui::bodyFontSize));
+        xtc::ui::drawText (g, eligibleOutputIndices ? juce::String::fromUTF8("해당하는 장치 출력이 없습니다.") : juce::String::fromUTF8("미배정 스피커"),
+                    horizontalInset, 40, getWidth() - (deviceSettings.isVisible()?116:20), 28,
                     juce::Justification::left, false);
     }
 }
 
 void HardwareOutputProcessingComponent::resized()
 {
-    const auto columns = columnCount (getWidth());
+    const bool compact=getWidth()<=240 && !rows.empty();
+    previous.setVisible(compact);following.setVisible(compact);selector.setVisible(compact);
+    if(compact)
+    {
+        selectedRow=juce::jlimit(0,int(rows.size())-1,selectedRow);
+        auto header=getLocalBounds().reduced(8,6).removeFromTop(40);
+        previous.setBounds(header.removeFromLeft(40));following.setBounds(header.removeFromRight(40));
+        previous.setEnabled(selectedRow>0);following.setEnabled(selectedRow+1<int(rows.size()));
+        selector.setBounds(header.reduced(4,0));
+        selector.setSelectedItemIndex(selectedRow,juce::dontSendNotification);
+    }
+    deviceSettings.setVisible (rows.empty() && !eligibleOutputIndices && bool (deviceSettings.onClick));
+    deviceSettings.setBounds (getWidth()-108, 38, 100, 40);
+    const auto columns = std::min (columnCount (getWidth()), std::max (1, (int) rows.size()));
+    const int stripWidth = std::max (1, (getWidth() - 2 * horizontalInset + stripGap) / columns - stripGap);
     for (size_t index = 0; index < rows.size(); ++index)
     {
         auto& row = *rows[index];
+        row.setVisible(!compact || int(index)==selectedRow);
+        if(!row.isVisible())continue;
         const auto height = row.getPreferredHeight();
         row.setBounds (horizontalInset + ((int) index % columns) * (stripWidth + stripGap),
-                       headerHeight + ((int) index / columns) * (height + stripGap), stripWidth, height);
+                       headerHeight + (compact?0:((int) index / columns) * (height + stripGap)), stripWidth, height);
     }
+}
+
+void HardwareOutputProcessingComponent::selectRow(int index)
+{
+    if(!isEnabled() || !juce::isPositiveAndBelow(index,int(rows.size())))return;
+    selectedRow=index;
+    resized();
+    if(onOutputSelected)onOutputSelected(displayedOutputIndices[size_t(index)]);
 }
 
 void HardwareOutputProcessingComponent::setHighlightedOutputIndex (int outputIndex)
@@ -102,6 +135,12 @@ void HardwareOutputProcessingComponent::setHighlightedOutputIndices (const std::
     const auto next = normalisedIndices (indices);
     if (highlightedOutputIndices == next) return;
     highlightedOutputIndices = next;
+    if(next.size()==1)
+    {
+        const auto match=std::find(displayedOutputIndices.begin(),displayedOutputIndices.end(),next.front());
+        if(match!=displayedOutputIndices.end())selectedRow=int(match-displayedOutputIndices.begin());
+        resized();
+    }
     refreshHighlights();
 }
 
@@ -156,6 +195,13 @@ bool HardwareOutputProcessingComponent::rebuildRowsIfNeeded()
         if (routing.getHardwareOutputRole(output)!=OutputRole::none
             && (!eligibleOutputIndices || std::binary_search (eligibleOutputIndices->begin(), eligibleOutputIndices->end(), output)))
             next.push_back (output);
+    selector.clear(juce::dontSendNotification);
+    for(int output:next)
+    {
+        const auto name=routing.activeSpeakerPosition(output);
+        selector.addItem(name.isEmpty()?juce::String::fromUTF8("출력 ")+juce::String(output+1):name,output+1);
+    }
+    selector.setSelectedItemIndex(selectedRow,juce::dontSendNotification);
     if (displayedOutputIndices == next) return false;
     rows.clear();
     displayedOutputIndices = std::move (next);

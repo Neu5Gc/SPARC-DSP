@@ -393,6 +393,8 @@ void WasapiLoopbackCapture::readInto (juce::AudioBuffer<float>& destination, int
         const auto freshFrames = writeFrame >= reprimeStartFrame
             ? (double) (writeFrame - reprimeStartFrame)
             : 0.0;
+        // Abandon the old interval even if the producer is blocked on a full ring.
+        nativeReadFrame.store (reprimeStartFrame, std::memory_order_release);
         if (freshFrames < targetFillFrames)
         {
             // Waiting for the initial loopback buffer is a priming state, not
@@ -486,6 +488,8 @@ void WasapiLoopbackCapture::readInto (juce::AudioBuffer<float>& destination, int
 
         readPositionFrames += readRatio;
     }
+    // Interpolation may reuse floor(position) in the next callback.
+    nativeReadFrame.store ((std::uint64_t) readPositionFrames, std::memory_order_release);
 
     if (rendered < numSamples)
     {
@@ -836,22 +840,19 @@ void WasapiLoopbackCapture::run()
             // Windows can report dropped device packets even when our FIFO
             // still has enough frames. Preserve playback recovery policy, but
             // never let a measurement silently accept that missing interval.
-            bool keepPacket = true;
-            if (!measuring)
+            bool keepPacket = reservePacket (framesAvailable);
+            if (!measuring && keepPacket)
                 maximumPlaybackPacketFrames.store (std::max (maximumPlaybackPacketFrames.load (std::memory_order_relaxed),
                                                               (unsigned) framesAvailable),
                                                     std::memory_order_release);
             if (measuring && framesAvailable > 0)
             {
-                const auto buffered = writeFrameIndex.load (std::memory_order_relaxed)
-                                    - nativeReadFrame.load (std::memory_order_acquire);
-                keepPacket = buffered + framesAvailable <= ringCapacityFrames
-                          && (data != nullptr || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+                keepPacket = keepPacket && (data != nullptr || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
                 noteMeasurementPacket (devicePosition, framesAvailable,
                     (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0,
                     !keepPacket || (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0);
             }
-            else if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0)
+            else if (keepPacket && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0)
                 recordCaptureDiscontinuity();
 
             if (keepPacket && ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr))
@@ -969,6 +970,19 @@ void WasapiLoopbackCapture::recordUnderrun (int missingFrames) noexcept
 
     underrunFrameCount.fetch_add ((std::uint64_t) missingFrames, std::memory_order_acq_rel);
     underrunEventCount.fetch_add (1, std::memory_order_acq_rel);
+}
+
+bool WasapiLoopbackCapture::reservePacket (unsigned frames) noexcept
+{
+    const auto written = writeFrameIndex.load (std::memory_order_relaxed);
+    const auto consumed = nativeReadFrame.load (std::memory_order_acquire);
+    if (frames <= ringCapacityFrames && written - consumed <= ringCapacityFrames - frames)
+        return true;
+
+    // Native capture records the loss together with the device timestamp.
+    if (requestedKind != WasapiSourceKind::measurementCapture)
+        recordCaptureDiscontinuity();
+    return false;
 }
 
 void WasapiLoopbackCapture::writeFrame (const std::array<float, maximumCapturedChannels>& samples,

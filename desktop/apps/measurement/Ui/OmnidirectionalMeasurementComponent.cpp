@@ -1,3 +1,4 @@
+#include "../../processor/Ui/StudioModal.h"
 #include "Common/MeasurementChannelLevels.h"
 #include "Common/MeasurementCaptureQuality.h"
 #include "OmnidirectionalMeasurementComponent.h"
@@ -437,7 +438,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
     measurementOutputsTitle.setText (juce::String::fromUTF8("측정할 출력"), juce::dontSendNotification);
     measurementOutputsTitle.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     measurementOutputsTitle.setComponentID ("measurement.setup.outputs");
-    measurementOutputsHint.setFont (juce::FontOptions (14.0f));
+    measurementOutputsHint.setFont (juce::FontOptions (ui::bodyFontSize));
     measurementOutputsHint.setJustificationType (juce::Justification::topLeft);
     measurementOutputsHint.setMinimumHorizontalScale (1.0f);
     measurementOutputsHint.setComponentID ("measurement.setup.outputs.hint");
@@ -1625,7 +1626,7 @@ void OmnidirectionalMeasurementComponent::updateMeasurementTargetButton()
     updateActionButtons();
 }
 
-void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu()
+void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu(juce::Component* anchor)
 {
     if (isMeasurementOutputSelectionLocked())
         return;
@@ -1642,7 +1643,7 @@ void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu()
                   audioEngine.isProcessorIntegrated() && roomCorrectionWorkspace->appliedSnapshot().has_value()
                       && ! selectedMeasurementOutputs.empty());
     juce::Component::SafePointer<OmnidirectionalMeasurementComponent> safeThis (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&measurementTargetsButton),
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor ? anchor : &measurementTargetsButton),
         [safeThis] (int result)
         {
             if (safeThis == nullptr || result == 0 || safeThis->isMeasurementOutputSelectionLocked())
@@ -2382,7 +2383,7 @@ void OmnidirectionalMeasurementComponent::beginCapture (bool verification)
         const auto outputToConfirm = explicitlySelectedOutput;
         const auto roleToConfirm = explicitRole;
         juce::Component::SafePointer<OmnidirectionalMeasurementComponent> safeThis (this);
-        juce::AlertWindow::showAsync (
+        ui::StudioModal::confirm (*this,
             juce::MessageBoxOptions()
                 .withIconType (juce::MessageBoxIconType::WarningIcon)
                 .withTitle (juce::String::fromUTF8 ("측정: ") + toDisplayString (roleToConfirm) + juce::String::fromUTF8 (" 출력?"))
@@ -2801,7 +2802,10 @@ void OmnidirectionalMeasurementComponent::handleBatchAnalysisFinished (
     rebuildCapturedChannelChoices (lastRoutingOutput);
     resetCaptureSequenceState();
     if (installedAnyResult)
+    {
         previewPlot->requestAutoViewForNextDataChange();
+        if(onStudioResult)onStudioResult();
+    }
     updatePreview();
 }
 

@@ -1,4 +1,19 @@
 #include "ProcessorApplication.h"
+#include "AdaptiveXtc/AsymmetricRoomXtcRenderer.h"
+#include "AdaptiveXtc/MultiListener3PersonXtcRenderer.h"
+#include "AdaptiveXtc/MasterFlagshipV2Renderer.h"
+#include "AdaptiveXtc/MasterFlagshipXtcRenderer.h"
+#include "Spatialization/FrontalExternalizationProcessor.h"
+#include "Diagnostics/BlindBrirQualityVerifier.h"
+#include "AdaptiveXtc/SpeakerHeadphoneBridge.h"
+#include "AdaptiveXtc/MultiRateXtcRenderer.h"
+#include "Diagnostics/BrirQualityVerifier.h"
+#include "AdaptiveXtc/BeatBacchXtcRenderer.h"
+#include "AdaptiveXtc/ReverberantXtcRenderer.h"
+#include "RoomCorrection/AutoRoomCalibrator.h"
+#include "Spatialization/BayesianHrtfSelector.h"
+#include "Spatialization/DynamicVirtualRoomProcessor.h"
+#include "Spatialization/NearfieldDistanceProcessor.h"
 #include "Ui/Settings/BootModePanel.h"
 #include "HeadTracking/PackagedTrackingRuntime.h"
 #include "Persistence/UxLabProfile.h"
@@ -14,7 +29,7 @@
 
 #include "AppIdentity.h"
 #include "Audio/VirtualAvr/AvrBootstrap.h"
-#include "SparcLookAndFeel.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include "MeasurementWindow.h"
 #include "Persistence/AppPaths.h"
 #include "Ui/MainWindow/ProcessorWindow.h"
@@ -24,195 +39,9 @@ namespace xtc
 {
 namespace
 {
-juce::File getSharedSettingsDirectory()
+ProcessorApplication::LaunchMode parseLaunchMode (const juce::StringArray& arguments)
 {
-    return app_paths::getSharedSettingsDirectory();
-}
-
-juce::File getLegacySharedSettingsDirectory()
-{
-    return app_paths::getLegacySharedSettingsDirectory();
-}
-
-juce::PropertiesFile::Options makePropertiesOptionsForFile (const juce::File& file)
-{
-    juce::PropertiesFile::Options options;
-    options.applicationName = file.getFileNameWithoutExtension();
-    options.filenameSuffix = file.getFileExtension().fromFirstOccurrenceOf (".", false, false);
-    options.folderName = file.getParentDirectory().getFullPathName();
-    options.osxLibrarySubFolder = "Application Support";
-    options.commonToAllUsers = false;
-    return options;
-}
-
-std::unique_ptr<juce::PropertiesFile> openPropertiesFile (const juce::File& file)
-{
-    return std::make_unique<juce::PropertiesFile> (makePropertiesOptionsForFile (file));
-}
-
-bool hasAnyProperties (juce::PropertiesFile& properties)
-{
-    return properties.getAllProperties().size() > 0;
-}
-
-std::vector<juce::File> getLegacyProcessorSettingsCandidates()
-{
-    const auto roaming = app_paths::getRoamingDataDirectory();
-    const auto legacyName = xtc::app_identity::processorLegacyName + ".settings";
-    const auto currentName = xtc::app_identity::processorName + ".settings";
-
-    return {
-        getLegacySharedSettingsDirectory().getChildFile (currentName),
-        getLegacySharedSettingsDirectory().getChildFile (legacyName),
-        roaming.getChildFile (xtc::app_identity::processorLegacyName).getChildFile (legacyName)
-    };
-}
-
-std::vector<juce::File> getLegacyCaptureSettingsCandidates()
-{
-    const auto roaming = app_paths::getRoamingDataDirectory();
-    const auto legacyName = xtc::app_identity::captureLegacyName + ".settings";
-    const auto currentName = xtc::app_identity::captureSettingsName + ".settings";
-
-    return {
-        getLegacySharedSettingsDirectory().getChildFile (currentName),
-        getLegacySharedSettingsDirectory().getChildFile (legacyName),
-        roaming.getChildFile (xtc::app_identity::captureLegacyName).getChildFile (legacyName)
-    };
-}
-
-bool hasMeaningfulProcessorState (const juce::PropertiesFile& properties)
-{
-    static constexpr const char* keys[] = {
-        "xtcPresets",
-        "selectedPresetName",
-        "routingState",
-        "routingPresets",
-        "audioDeviceStateXml",
-        "xtcModeIndex"
-    };
-
-    for (auto* key : keys)
-    {
-        if (! properties.getValue (key).isEmpty())
-            return true;
-    }
-
-    return false;
-}
-
-bool isEffectivelyEmptyValue (const juce::String& value)
-{
-    const auto trimmed = value.trim();
-    return trimmed.isEmpty() || trimmed == "[]" || trimmed == "{}";
-}
-
-void copySettingIfTargetEmpty (juce::PropertiesFile& targetProperties,
-                               const juce::PropertiesFile& legacyProperties,
-                               const juce::String& key)
-{
-    const auto targetValue = targetProperties.getValue (key);
-    if (! isEffectivelyEmptyValue (targetValue))
-        return;
-
-    const auto legacyValue = legacyProperties.getValue (key);
-    if (isEffectivelyEmptyValue (legacyValue))
-        return;
-
-    targetProperties.setValue (key, legacyValue);
-}
-
-bool mergeLegacyProcessorKeysIfNeeded (juce::PropertiesFile& targetProperties,
-                                       const juce::PropertiesFile& legacyProperties)
-{
-    static const juce::StringArray mergeKeys {
-        "formulaPresets",
-        "xtcPresets",
-        "routingPresets",
-        "selectedPresetName",
-        "selectedRoutingPresetName",
-        "routingState",
-        "audioDeviceStateXml"
-    };
-
-    auto changed = false;
-
-    for (const auto& key : mergeKeys)
-    {
-        const auto before = targetProperties.getValue (key);
-        copySettingIfTargetEmpty (targetProperties, legacyProperties, key);
-        if (targetProperties.getValue (key) != before)
-            changed = true;
-    }
-
-    return changed;
-}
-
-void migrateLegacyProcessorSettingsIfNeeded (const juce::String& appName)
-{
-    const auto targetFile = getSharedSettingsDirectory().getChildFile (appName + ".settings");
-    targetFile.getParentDirectory().createDirectory();
-
-    auto targetProperties = openPropertiesFile (targetFile);
-    const auto targetHasMeaningfulState = targetFile.existsAsFile() && hasMeaningfulProcessorState (*targetProperties);
-
-    for (const auto& legacyFile : getLegacyProcessorSettingsCandidates())
-    {
-        if (! legacyFile.existsAsFile() || legacyFile == targetFile)
-            continue;
-
-        auto legacyProperties = openPropertiesFile (legacyFile);
-        if (! hasMeaningfulProcessorState (*legacyProperties))
-            continue;
-
-        if (! targetHasMeaningfulState)
-        {
-            const auto allLegacyProperties = legacyProperties->getAllProperties();
-            for (int index = 0; index < allLegacyProperties.size(); ++index)
-                targetProperties->setValue (allLegacyProperties.getAllKeys()[index],
-                                            allLegacyProperties.getAllValues()[index]);
-            targetProperties->saveIfNeeded();
-        }
-        else if (mergeLegacyProcessorKeysIfNeeded (*targetProperties, *legacyProperties))
-        {
-            targetProperties->saveIfNeeded();
-        }
-
-        break;
-    }
-}
-
-void migrateLegacyCaptureSettingsIfNeeded (const juce::String& appName)
-{
-    const auto targetFile = getSharedSettingsDirectory().getChildFile (appName + ".settings");
-    targetFile.getParentDirectory().createDirectory();
-
-    auto targetProperties = openPropertiesFile (targetFile);
-    if (targetFile.existsAsFile() && hasAnyProperties (*targetProperties))
-        return;
-
-    for (const auto& legacyFile : getLegacyCaptureSettingsCandidates())
-    {
-        if (! legacyFile.existsAsFile() || legacyFile == targetFile)
-            continue;
-
-        auto legacyProperties = openPropertiesFile (legacyFile);
-        if (! hasAnyProperties (*legacyProperties))
-            continue;
-
-        const auto legacyValues = legacyProperties->getAllProperties();
-        for (int index = 0; index < legacyValues.size(); ++index)
-            targetProperties->setValue (legacyValues.getAllKeys()[index],
-                                        legacyValues.getAllValues()[index]);
-
-        targetProperties->saveIfNeeded();
-        break;
-    }
-}
-
-ProcessorApplication::LaunchMode parseLaunchMode (const juce::String& commandLine)
-{
-    return commandLine.containsIgnoreCase ("--capture")
+    return arguments.contains ("--capture", true)
         ? ProcessorApplication::LaunchMode::capture
         : ProcessorApplication::LaunchMode::processor;
 }
@@ -225,6 +54,80 @@ juce::String instanceLockNameForMode (ProcessorApplication::LaunchMode mode)
 
 namespace
 {
+// Exercise the actual executable's static library linkage in disconnected
+// review mode. No device, personal filter bank or measurement is required.
+juce::StringArray checkDspModules()
+{
+    juce::StringArray failures;
+    constexpr double rate = 48000;
+    constexpr int block = 128;
+    if (! std::make_unique<spatial::NearfieldDistanceProcessor>()->prepare (rate, block, 2))
+        failures.add ("NearfieldDistanceProcessor");
+    if (! std::make_unique<spatial::DynamicVirtualRoomProcessor>()->prepare (rate, block, 2))
+        failures.add ("DynamicVirtualRoomProcessor");
+    if (! std::make_unique<adaptive::BeatBacchXtcRenderer>()->prepare (rate, block))
+        failures.add ("BeatBacchXtcRenderer");
+    if (! std::make_unique<adaptive::ReverberantXtcRenderer>()->prepare (rate, block))
+        failures.add ("ReverberantXtcRenderer");
+    if (! std::make_unique<room::AutoCalibrationProcessor>()->prepare (rate, 3))
+        failures.add ("AutoRoomCalibrator");
+
+    using Selector = spatial::BayesianHrtfSelector;
+    const Selector::Features features[2] { {}, { 1.0 } };
+    const Selector::Pair pair { 0, 1 };
+    const double likelihood[] { 0.75, 0.25 };
+    double entropy[2] {}, posterior[2] {};
+    Selector::Catalog catalog;
+    Selector selector;
+    if (! catalog.prepare (features, 2, &pair, 1, likelihood, entropy, 2)
+        || ! selector.prepare (catalog, posterior, 2) || selector.ask() != 0 || ! selector.answer (true))
+        failures.add ("BayesianHrtfSelector");
+    using Master = adaptive::MasterFlagshipXtcRenderer;
+    static const Master::Bank bank {};
+    Master master;
+    spatial::FrontalExternalizationProcessor frontal;
+    spatial::FrontalExternalizationProcessor::Hrir ir {};
+    ir[0] = ir[280] = 1;
+    float mono[block] {}, stereo[2 * block] {};
+    if (! master.prepare (bank, false)
+        || master.process (mono, mono, stereo, stereo + block, block, nullptr) != 1)
+        failures.add ("MasterFlagshipXtcRenderer");
+    adaptive::AsymmetricRoomXtcRenderer roomXtc;
+    adaptive::MultiListener3PersonXtcRenderer sofa;
+    adaptive::MasterFlagshipV2Renderer masterV2;
+    float speakers[9][block] {};
+    float* planes[9];
+    for (int i = 0; i < 9; ++i)
+        planes[i] = speakers[i];
+    if (! roomXtc.prepare (bank) || ! roomXtc.process (mono, mono, planes[0], planes[1], block))
+        failures.add ("AsymmetricRoomXtcRenderer");
+    if (! sofa.prepare (bank, 9) || ! sofa.process (mono, mono, planes, block))
+        failures.add ("MultiListener3PersonXtcRenderer");
+    if (! masterV2.prepare (48000, bank, 192) || ! masterV2.process (mono, mono, planes[0], planes[1], 0, false))
+        failures.add ("MasterFlagshipV2Renderer");
+    if (! frontal.prepare (ir) || ! frontal.setConfig ({})
+        || ! frontal.process (mono, mono, stereo, block))
+        failures.add ("FrontalExternalizationProcessor");
+    double probe[2 * block] {};
+    probe[4] = probe[9] = 0.5;
+    using Verifier = diagnostics::BrirQualityVerifier;
+    if (Verifier::verify (probe, block, probe, block).issue != Verifier::Clean)
+        failures.add ("BrirQualityVerifier");
+    using Blind = diagnostics::BlindBrirQualityVerifier;
+    if (Blind::verify (probe, block, 48000, 1).issue != Blind::Clean)
+        failures.add ("BlindBrirQualityVerifier");
+    using Bridge = adaptive::SpeakerHeadphoneBridge;
+    const Bridge::Coefficients unity { 1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0 };
+    if (! std::make_unique<Bridge>()->prepare (48000, unity))
+        failures.add ("SpeakerHeadphoneBridge");
+    adaptive::MultiRateXtcRenderer multi;
+    const float identity[4 * adaptive::MultiRateXtcRenderer::N] { 1, 0, 0, 1 };
+    for (int fs : { 44100, 48000, 88200, 96000 })
+        if (! multi.prepare (fs, identity, multi.taps (fs)))
+            failures.add ("MultiRateXtcRenderer");
+    return failures;
+}
+
 // Review files are never allowed into profiles, packaged apps, or peer output.
 bool reviewPathHasNoLinkedAncestors (juce::File file)
 {
@@ -515,9 +418,22 @@ struct ProcessorApplication::ReviewCapture final : private juce::Timer
         }
         if (juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--public-check"))
         {
+            if (! isCapture())
+            {
+                const auto failures = checkDspModules();
+                o->setProperty ("dspModuleFailures", failures);
+                if (! failures.isEmpty())
+                    initialError = "DSP module check failed: " + failures.joinIntoString (", ");
+            }
             frames.clear();
             for (const auto& route : routes)
                 frames.push_back ({ route, 1280, 900, 1.0f });
+        }
+        if(juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--wave9-review"))
+        {
+            frames.clear();
+            for(const auto width:{1280,1920})
+                for(const auto& route:routes)frames.push_back({route,width,width==1280?900:1080,1.f});
         }
         juce::Array<juce::var> routeNames;
         for (const auto& frame : frames) routeNames.addIfNotAlreadyThere (frame.route);
@@ -720,7 +636,7 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
     auto arguments = juce::StringArray::fromTokens(commandLine, true);
     arguments.removeEmptyStrings();
     for(auto& argument:arguments) argument=argument.unquoted();
-    launchMode = parseLaunchMode(commandLine);
+    launchMode = parseLaunchMode (arguments);
     const int nativeReviewArgument = arguments.indexOf ("--ux-lab-native-review");
     const int reviewArgument = arguments.indexOf("--ux-lab-review");
     if (nativeReviewArgument >= 0)
@@ -784,7 +700,6 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
         quit();
         return;
     }
-    launchMode = parseLaunchMode (commandLine);
     instanceLock = std::make_unique<juce::InterProcessLock> (instanceLockNameForMode (launchMode));
     if (! instanceLock->enter (0))
     {
@@ -793,7 +708,7 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
         return;
     }
 
-    lookAndFeel = std::make_unique<ui::SparcLookAndFeel>();
+    lookAndFeel = std::make_unique<ui::StudioTheme>();
     juce::LookAndFeel::setDefaultLookAndFeel (lookAndFeel.get());
 
     if (reviewArgument >= 0 && launchMode == LaunchMode::processor)
@@ -816,8 +731,6 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
     const auto settingsName = launchMode == LaunchMode::capture
         ? app_identity::captureSettingsName
         : getApplicationName();
-
-    // Independent lab variants never import baseline/legacy properties.
 
     juce::PropertiesFile::Options options;
     options.applicationName = settingsName;

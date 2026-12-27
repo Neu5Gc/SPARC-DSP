@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "Persistence/UxLabProfile.h"
 #include "BootModePanel.h"
 #include "BootModeWmiParameters.h"
@@ -157,7 +158,7 @@ int bootPolicyHelperMain(const juce::String& command)
 }
 BootModePanel::BootModePanel(Runner run):runner(std::move(run))
 {
-    title.setText(juce::String::fromUTF8("가상 AVR / Windows 시작"),juce::dontSendNotification);title.setFont(juce::FontOptions(20,juce::Font::bold));
+    title.setText(juce::String::fromUTF8("가상 리시버 (Virtual AVR) · Windows 시작"),juce::dontSendNotification);title.setFont(juce::FontOptions(18,juce::Font::bold));
     const auto folder = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
                             .getSiblingFile ("Virtual AVR Test");
     driver.setEnabled (folder.getChildFile ("TESTING.ko.md").existsAsFile() && !ux_lab::isReviewMode());
@@ -178,7 +179,7 @@ BootModePanel::BootModePanel(Runner run):runner(std::move(run))
     selection.addItem(juce::String::fromUTF8("일반 서명"),1);selection.addItem(juce::String::fromUTF8("개발 AVR용 테스트 서명"),2);selection.setTextWhenNothingSelected(juce::String::fromUTF8("다음 시작 모드 선택"));selection.setScrollWheelEnabled(false);
     selection.onChange=[this]{apply.setEnabled(!pending&&selection.getSelectedId()>0);};apply.setEnabled(false);
     refresh.onClick=[this]{begin("read");};apply.onClick=[this]{if(selection.getSelectedId()==0)return;const juce::String op=selection.getSelectedId()==2?"test":"normal";
-        juce::Component::SafePointer<BootModePanel> safe(this);juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(juce::String::fromUTF8("Windows 시작 정책을 저장할까요?")).withMessage(juce::String(op=="test"?juce::String::fromUTF8("테스트 서명 켜기"):juce::String::fromUTF8("테스트 서명 끄기"))+juce::String::fromUTF8(" · 현재 Windows 부팅 항목에 저장하며 변경할 때까지 유지됩니다. 시험 서명을 켜면 가상 AVR 외의 시험 서명 드라이버도 허용됩니다. 전용 시험 PC에서만 사용하세요. 적용에는 다시 시작이 필요합니다. 해당되는 경우 BitLocker 복구 키를 준비하세요. Secure Boot가 변경을 거부할 수 있습니다. 다시 시작이나 다른 보안 변경은 수행하지 않습니다.")).withButton(juce::String::fromUTF8("관리자 승인으로 계속")).withButton(juce::String::fromUTF8("취소")),[safe,operation=juce::String(op)](int choice){if(choice==1&&safe)safe->begin(operation);});};
+        juce::Component::SafePointer<BootModePanel> safe(this);ui::StudioModal::confirm(*this,juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(juce::String::fromUTF8("Windows 시작 정책을 저장할까요?")).withMessage(juce::String(op=="test"?juce::String::fromUTF8("테스트 서명 켜기"):juce::String::fromUTF8("테스트 서명 끄기"))+juce::String::fromUTF8(" · 현재 Windows 부팅 항목에 저장하며 변경할 때까지 유지됩니다. 시험 서명을 켜면 가상 AVR 외의 시험 서명 드라이버도 허용됩니다. 전용 시험 PC에서만 사용하세요. 적용에는 다시 시작이 필요합니다. 해당되는 경우 BitLocker 복구 키를 준비하세요. Secure Boot가 변경을 거부할 수 있습니다. 다시 시작이나 다른 보안 변경은 수행하지 않습니다.")).withButton(juce::String::fromUTF8("관리자 승인으로 계속")).withButton(juce::String::fromUTF8("취소")),[safe,operation=juce::String(op)](int choice){if(choice==1&&safe)safe->begin(operation);});};
     juce::Component* components[]{&title,&running,&saved,&notice,&feedback,&selection,&refresh,&apply,&driver,&version,&updates,&release};for(auto* c:components)addAndMakeVisible(c);
     setComponentID("preferences.boot-policy");refresh.setComponentID("boot.read");apply.setComponentID("boot.save");selection.setComponentID("boot.selection");saved.setComponentID("boot.saved");feedback.setComponentID("boot.result");
     for(auto* b : {&driver,&updates,&release}) ui::styleSecondaryButton(*b);
@@ -243,12 +244,12 @@ void BootModePanel::paint(juce::Graphics& g){ui::paintCard(g,getLocalBounds());}
 void BootModePanel::resized()
 {
     auto a=getLocalBounds().reduced(18);
-    version.setBounds (a.removeFromTop (26));
-    auto links = a.removeFromTop (32);
+    auto links = a.removeFromBottom (32);
+    version.setBounds (a.removeFromBottom (26));
     updates.setBounds (links.removeFromLeft (links.getWidth() / 2));
     links.removeFromLeft (8);
     release.setBounds (links);
-    a.removeFromTop (12);
+    a.removeFromBottom (12);
     title.setBounds(a.removeFromTop(28));a.removeFromTop(6);running.setBounds(a.removeFromTop(24));saved.setBounds(a.removeFromTop(24));a.removeFromTop(8);
     auto row=a.removeFromTop(32);
     if(getWidth()<760){selection.setBounds(row);a.removeFromTop(8);refresh.setBounds(a.removeFromTop(32));}

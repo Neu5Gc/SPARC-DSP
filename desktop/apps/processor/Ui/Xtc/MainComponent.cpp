@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "MasterXtcDesign.h"
 #include "Xtc/Processing/FdrpCentreDesign.h"
 #include "Xtc/Unavailable.h"
 #include "HeadTracking/SceneListenerAdapter.h"
@@ -15,6 +16,7 @@
 #include "UiTheme.h"
 #include "InlineFeatureHost.h"
 #include "ResponsiveCardLayout.h"
+#include "Ui/MainWindow/StudioTheme.h"
 #include "Persistence/XtcPresetSerializer.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadBrirBuilder.h"
 #include "Xtc/SharedDummyHead/SharedDummyHeadSofaSource.h"
@@ -163,6 +165,8 @@ public:
           geometry (std::move (geometryToUse)),
           settings (std::move (settingsToUse))
     {
+        master=owner->generatorControls.masterSelected;
+        protectRoom=owner->generatorControls.protectRoom;
     }
 
     JobStatus runJob() override
@@ -226,6 +230,9 @@ public:
                 else error=generated.error;
             }
             if(renderedFilters==nullptr) renderedFilters=std::make_shared<DesignedFilterSet>();
+            if(master && error.isEmpty() && (!measurement || !master_xtc::renderCentre(
+                    master_xtc::makeBank(*measurement,protectRoom),*renderedFilters)))
+                error=juce::String::fromUTF8("SPARC XTC 설계에는 직접음과 반대쪽 귀의 도착 순서가 유효한 48 kHz 개인 BRIR가 필요합니다.");
             if (renderedFilters->isValid() && error.isEmpty())
                 preparedStaticInstall =
                     audioEngine->prepareStaticFilterInstall (*renderedFilters);
@@ -266,6 +273,7 @@ private:
     shared_dummy_head::Settings sharedDummyHeadSettings;
     shared_dummy_head::TrackingSettings geometry;
     adaptive::Settings settings;
+    bool master=false,protectRoom=false;
 };
 
 class MainComponent::HeadTrackedDesignJob final : public juce::ThreadPoolJob
@@ -603,19 +611,13 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         if (headTrackingPageRequested) headTrackingPageRequested();
     };
 
-    for (auto* button : { &loadMeasurementButton, &exportSharedHrirButton, &exportFiltersButton, &sharedTrackingHrirButton, &clearFiltersButton, &bypassXtcFilterButton,
-                          &newPresetButton, &savePresetButton, &deletePresetButton })
+    for (auto* button : { &loadMeasurementButton, &exportSharedHrirButton, &exportFiltersButton, &sharedTrackingHrirButton, &clearFiltersButton, &bypassXtcFilterButton })
     {
         addAndMakeVisible (*button);
         ui::styleSecondaryButton (*button);
     }
 
-    ui::stylePrimaryButton (savePresetButton);
-    ui::styleDangerButton (deletePresetButton);
     ui::styleDangerButton (clearFiltersButton);
-    addAndMakeVisible (presetBox);
-    if(appStateStore.isProjectSession())
-        for(juce::Component* c:std::initializer_list<juce::Component*>{&presetBox,&newPresetButton,&savePresetButton,&deletePresetButton})c->setVisible(false);
     loadMeasurementButton.setComponentID("xtc.importBrir");
     sourceSummaryLabel.setComponentID("xtc.sourceSummary");
     ui::stylePrimaryButton (loadMeasurementButton);
@@ -667,7 +669,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         toggle->setColour (juce::ToggleButton::tickColourId, ui::darkTickColour());
     }
 
-    for (auto* label : { &preampLabel, &trGainLabel, &bypassGainLabel, &filterLengthLabel, &designDelayLabel,
+    for (auto* label : { &preampLabel, &bypassGainLabel, &filterLengthLabel, &designDelayLabel,
                          &designFdwCyclesLabel, &publicStaticMaximumColorationLabel,
                          &publicStaticMinimumRegularizationLabel,
                          &designConditioningModeLabel, &designTimeWindowLabel, &modeLabel, &sourceFamilyLabel })
@@ -684,9 +686,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     preampLabel.setText (juce::String::fromUTF8("XTC 입력 게인"), juce::dontSendNotification);
     preampSlider.setTooltip ("Gain applied before XTC. Check Runtime Peak for actual output overload. "
                             "Worst-case FIR estimates are informational and never force XTC bypass.");
-    trGainLabel.setText (juce::String::fromUTF8("TR 게인 차이"), juce::dontSendNotification);
-    trGainSlider.setComponentID ("trGainOffset");
-    trGainSlider.setTooltip ("Extra gain for TR outputs only, after TR processing and before output protection. Excluded from measurement. Default 0 dB.");
     bypassGainLabel.setText (juce::String::fromUTF8("우회 게인 차이"), juce::dontSendNotification);
     filterLengthLabel.setText (juce::String::fromUTF8("필터 길이"), juce::dontSendNotification);
     designDelayLabel.setText (juce::String::fromUTF8("필터 지연"), juce::dontSendNotification);
@@ -723,7 +722,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         slider.setDoubleClickReturnValue (true, reset);
     };
 
-    for (auto* slider : { &preampSlider, &trGainSlider, &bypassGainSlider, &designDelaySlider,
+    for (auto* slider : { &preampSlider, &bypassGainSlider, &designDelaySlider,
                           &designFdwCyclesSlider, &designTimeWindowSlider,
                           &publicStaticMaximumColorationSlider,
                           &publicStaticMinimumRegularizationSlider })
@@ -738,7 +737,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
                  0.1,
                  " dB",
                  -6.0);
-    setupSlider (trGainSlider, -24.0, 12.0, 0.1, " dB", 0.0);
     setupSlider (bypassGainSlider, -24.0, 12.0, 0.1, " dB", 0.0);
     for (auto* slider : { &preampSlider, &bypassGainSlider })
     {
@@ -746,12 +744,10 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         slider->setTextBoxStyle (juce::Slider::TextBoxLeft, false, 104, 32);
         slider->setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_AutoDirection);
     }
-    trGainSlider.setVisible (false);
-    trGainLabel.setVisible (false);
     bypassGainSlider.setTooltip ("Level offset when Speaker XTC is bypassed. The active XTC signal keeps its Preamp setting.");
     setupSlider (designDelaySlider, 0.0, 4095.0, 1.0, " samples", 2048.0);
     setupSlider (designFdwCyclesSlider, 1.0, 12.0, 0.1, " cycles", 6.0);
-    setupSlider (designTimeWindowSlider, 1.0, 250.0, 0.5, " ms", 10.0);
+    setupSlider (designTimeWindowSlider, 3.0, 30.0, 0.5, " ms", 10.0);
     setupSlider (publicStaticMaximumColorationSlider, 0.0, 12.0, 0.1, " dB", 5.0);
     setupSlider (publicStaticMinimumRegularizationSlider,
                  adaptive::publicStaticMinimumRegularizationOffDb,
@@ -777,7 +773,14 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     designConditioningModeBox.addItem (juce::String::fromUTF8("원본"), conditioningModeComboId (BrirConditioningMode::original));
     designConditioningModeBox.addItem ("FDW", conditioningModeComboId (BrirConditioningMode::fdw));
     designConditioningModeBox.addItem (juce::String::fromUTF8("시간 창"), conditioningModeComboId (BrirConditioningMode::timeWindow));
-    addAndMakeVisible (filterLengthBox);
+    addChildComponent (filterLengthBox);
+    filterLengthLabel.setVisible(false);
+    addAndMakeVisible(autoWindow);
+    autoWindow.setToggleState(true,juce::dontSendNotification);
+    autoWindow.onClick=[this]{
+        designTimeWindowSlider.setEnabled(!autoWindow.getToggleState() && !generation::isResearchXtc(generatorControls.getSettings().kind));
+        if(designTimeWindowSlider.onValueChange)designTimeWindowSlider.onValueChange();
+    };
     addAndMakeVisible (designConditioningModeBox);
     addAndMakeVisible (generatorControls);
     generatorControls.onChange=[this]
@@ -874,14 +877,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         queueAutoDesignRefresh();
     };
 
-    presetBox.setEditableText (true);
-    presetBox.onChange = [this]
-    {
-        const auto index = presetBox.getSelectedItemIndex();
-        if (juce::isPositiveAndBelow (index, (int) xtcPresets.size()))
-            applyPreset (xtcPresets[(size_t) index]);
-    };
-
     sharedTrackingHrirButton.onClick = [this] { openSharedHrirSettingsDialog(); };
     loadMeasurementButton.onClick = [this]
     {
@@ -922,9 +917,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
         audioEngine.setInputChannelMuted (1, muteRightToggle.getToggleState());
         saveStateToStore();
     };
-    newPresetButton.onClick = [this] { savePresetAsNew(); };
-    savePresetButton.onClick = [this] { savePresetOverwrite(); };
-    deletePresetButton.onClick = [this] { deleteSelectedPreset(); };
 
     restoreStateFromStore();
     refreshModeUi();
@@ -935,7 +927,6 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     }
     updateMeasurementText();
     refreshDelayRange();
-    refreshPresetOptions();
     if(appStateStore.isProjectSession())
         for(const auto source:{MeasurementCacheLoadCoordinator::Source::brir,MeasurementCacheLoadCoordinator::Source::headTrackedBundle})
         {
@@ -1054,23 +1045,39 @@ MainComponent::~MainComponent()
     stopTimer();
     audioEngine.removeChangeListener (this);
     flushStateToStore (true);
-    appStateStore.saveXtcPresets (xtcPresets);
     cacheLoadCoordinator.supersedeAll();
     cacheLoadPool.removeAllJobs (true, 5000);
     designPool.removeAllJobs (true, 2000);
 }
 
+// Keep the embedded spatializer's spanning header contract. In the independent
+// XTC editor, pair source with meters, then stack the design controls below.
+static ui::CardLayout<7> xtcCards(int width,const std::array<int,7>& heights)
+{
+    if(heights[0]>0||width<820)return ui::layoutCards(width,heights);
+    ui::CardLayout<7> result;
+    result.columns=2;
+    const int gap=14,cell=(width-gap)/2;
+    int bottom[2]={0,0};
+    for(int i=1;i<7;++i)
+    {
+        const int col=(i-1)%2;
+        result.cards[i]={col*(cell+gap),bottom[col],cell,heights[i]};
+        bottom[col]+=heights[i]+gap;
+    }
+    result.contentHeight=std::max(bottom[0],bottom[1]);
+    return result;
+}
 std::array<int, 7> MainComponent::getCardHeights (int width) const
 {
     return { spatializerHeaderHeight, getMeasurementCardHeight (width), 210,
              headModelItdToggle.isVisible() ? 174 : 96, getSettingsCardHeight (width), 132,
-             86 + (appStateStore.isProjectSession() ? 0 : 38)
-                 + (isHeadTrackingModeSelected() ? 38 : 0) };
+             86 + (isHeadTrackingModeSelected() ? 38 : 0) };
 }
 
 int MainComponent::getPreferredContentHeight (int width) const
 {
-    return ui::layoutCards (width, getCardHeights (width)).contentHeight;
+    return xtcCards (width, getCardHeights (width)).contentHeight;
 }
 
 bool MainComponent::usesSharedSource() const
@@ -1104,7 +1111,7 @@ void MainComponent::setSpatializerHeaderHeight (int height)
 
 juce::Rectangle<int> MainComponent::getSpatializerHeaderBounds (int width) const
 {
-    return ui::layoutCards (width, getCardHeights (width)).cards[0];
+    return xtcCards (width, getCardHeights (width)).cards[0];
 }
 
 bool MainComponent::hitTest (int x, int y)
@@ -1351,9 +1358,7 @@ void MainComponent::paint (juce::Graphics& g)
     if (spatializerHeaderHeight == 0) g.fillAll (bodyColour);
     const auto heading = [&] (juce::Rectangle<int> card, const juce::String& title)
     {
-        ui::paintCard (g, card);
-        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-        ui::drawText (g, title, card.reduced (14, 10).removeFromTop (28), juce::Justification::centredLeft);
+        ui::StudioTheme::card(g,card,title);
     };
     heading (levelsCard, juce::String::fromUTF8("음량·실시간 피크"));
     heading (measurementCard, juce::String::fromUTF8("BRIR 소스"));
@@ -1365,7 +1370,7 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    const auto cards = ui::layoutCards (getWidth(), getCardHeights (getWidth()));
+    const auto cards = xtcCards (getWidth(), getCardHeights (getWidth()));
     measurementCard = cards.cards[1]; levelsCard = cards.cards[2]; correctionCard = cards.cards[3];
     settingsCard = cards.cards[4]; latencyCard = cards.cards[5]; actionsCard = cards.cards[6];
     const auto body = [] (juce::Rectangle<int> card)
@@ -1376,20 +1381,19 @@ void MainComponent::resized()
     };
     const auto row = [] (juce::Rectangle<int>& area, juce::Label& label, juce::Component& control)
     {
-        auto bounds = area.removeFromTop (36);
-        label.setBounds (bounds.removeFromLeft (190));
+        auto bounds = area.removeFromTop (40);
+        label.setBounds (bounds.removeFromLeft (juce::jmin(190,bounds.getWidth()/3)));
         bounds.removeFromLeft (8); control.setBounds (bounds);
     };
     auto levels = body (levelsCard);
     const auto gainRow = [&] (juce::Label& label, juce::Slider& slider)
     {
         auto bounds = levels.removeFromTop (36);
-        label.setBounds (bounds.removeFromLeft (190));
+        label.setBounds (bounds.removeFromLeft (juce::jmin(190,bounds.getWidth()/3)));
         bounds.removeFromLeft (8); slider.setBounds (bounds.removeFromLeft (210));
     };
     preampLabel.setVisible(false);preampSlider.setVisible(false);
     bypassGainLabel.setVisible(false);bypassGainSlider.setVisible(false);
-    trGainLabel.setBounds ({}); trGainSlider.setBounds ({});
     auto muteRow = levels.removeFromTop (36);
     muteLeftToggle.setBounds (muteRow.removeFromLeft (114));
     muteRightToggle.setBounds (muteRow.removeFromLeft (114));
@@ -1434,6 +1438,8 @@ void MainComponent::resized()
     measurementSummaryEditor.setBounds ({});
 
     auto correction = body (correctionCard);
+    auto automatic = correction.removeFromRight(92);
+    autoWindow.setBounds(automatic.removeFromTop(40));
     row (correction, designTimeWindowLabel, designTimeWindowSlider);
     headModelItdToggle.setBounds ({}); headModelItdSetupButton.setBounds ({});
     headModelItdReportEditor.setBounds ({}); itdDetailsButton.setBounds ({}); itdSummaryLabel.setBounds ({});
@@ -1455,25 +1461,15 @@ void MainComponent::resized()
     statusEditor.setBounds ({});
 
     auto latency = body (latencyCard);
-    row (latency, filterLengthLabel, filterLengthBox);
     row (latency, designDelayLabel, automaticDelayValue);
 
     auto actions = body (actionsCard);
     auto files = actions.removeFromTop (32); actions.removeFromTop (6);
-    clearFiltersButton.setBounds (files.removeFromLeft (120)); files.removeFromLeft (8);
+    clearFiltersButton.setBounds (files.removeFromLeft (juce::jmin(120,files.getWidth()/4))); files.removeFromLeft (8);
     bypassXtcFilterButton.setBounds ({});
     if (bypassXtcFilterButton.isVisible())
-    { bypassXtcFilterButton.setBounds (files.removeFromLeft (150)); files.removeFromLeft (8); }
+    { bypassXtcFilterButton.setBounds (files.removeFromLeft (juce::jmin(150,files.getWidth()/2))); files.removeFromLeft (8); }
     exportFiltersButton.setBounds (files.removeFromLeft (230));
-    presetBox.setBounds ({}); newPresetButton.setBounds ({}); savePresetButton.setBounds ({}); deletePresetButton.setBounds ({});
-    if (!appStateStore.isProjectSession())
-    {
-        auto presets = actions.removeFromTop (32); actions.removeFromTop (6);
-        deletePresetButton.setBounds (presets.removeFromRight (90)); presets.removeFromRight (6);
-        savePresetButton.setBounds (presets.removeFromRight (80)); presets.removeFromRight (6);
-        newPresetButton.setBounds (presets.removeFromRight (80)); presets.removeFromRight (8);
-        presetBox.setBounds (presets);
-    }
     headTrackingMonitorButton.setBounds (headTrackingMonitorButton.isVisible() ? actions.removeFromTop (32) : juce::Rectangle<int>());
 }
 
@@ -1499,18 +1495,7 @@ void MainComponent::showDiagnosticReport (const juce::String& title, const juce:
         return;
     }
     delete diagnosticWindow.getComponent();
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (makeDiagnosticReport (source.getText()).release());
-    options.dialogTitle = title;
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = true;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    diagnosticWindow = window;
+    diagnosticWindow=ui::StudioModal::show(*this,title,makeDiagnosticReport(source.getText()));
 }
 
 void MainComponent::setAnalysisStateChangedCallback (AnalysisStateChangedCallback callback)
@@ -1784,7 +1769,7 @@ bool MainComponent::restoreSystemPresetXtc (const persistence::SystemPresetXtcSt
             (double) metadata.getProperty ("rawLateralSpan", {}), (int) metadata.getProperty ("leftDirectionSign", {}),
             metadata.getProperty ("trackingSource", {}).toString(), metadata.getProperty ("fingerprint", {}).toString() };
     }
-    applyPreset (preset, false);
+    restorePresetSettings (preset);
     muteLeftToggle.setToggleState ((bool) state.settings.getProperty ("muteLeft", false), juce::dontSendNotification);
     muteRightToggle.setToggleState ((bool) state.settings.getProperty ("muteRight", false), juce::dontSendNotification);
     audioEngine.setInputChannelMuted (0, muteLeftToggle.getToggleState());
@@ -2057,12 +2042,7 @@ void MainComponent::openSharedHrirSettingsDialog()
 
     if (sharedHrirSettingsWindow != nullptr)
     {
-        if (! sharedHrirSettingsWindow->isVisible())
-        {
-            sharedHrirSettingsWindow->centreAroundComponent (this, dialogWidth, dialogHeight);
-            sharedHrirSettingsWindow->setVisible (true);
-        }
-
+        if(!sharedHrirSettingsWindow->isVisible())return;
         sharedHrirSettingsWindow->toFront (true);
         return;
     }
@@ -2074,19 +2054,8 @@ void MainComponent::openSharedHrirSettingsDialog()
                                                              safeOwner->applySharedDummyHeadSettings (nextSettings);
                                                      });
 
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content);
-    options.dialogTitle = "Shared HRIR Settings";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    content->setSize (dialogWidth - 32, dialogHeight - 48);
-    window->centreAroundComponent (this, dialogWidth, dialogHeight);
-    window->setVisible (true);
-    sharedHrirSettingsWindow = window;
+    content->setSize(dialogWidth-32,dialogHeight-48);
+    sharedHrirSettingsWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("공유 HRIR 설정"),std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::openHeadModelItdSettingsDialog()
@@ -2110,18 +2079,7 @@ void MainComponent::openHeadModelItdSettingsDialog()
     auto* content = new HeadModelItdSettingsComponent (sharedTrackingSettings,
         [owner = juce::Component::SafePointer<MainComponent> (this)] (auto settings)
         { if (owner != nullptr) owner->applySharedTrackingSettings (std::move (settings)); });
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (content);
-    options.dialogTitle = "Measured BRIR / Head-model ITD setup";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    sharedTrackingSettingsWindow = window;
+    sharedTrackingSettingsWindow=ui::StudioModal::show(*this,juce::String::fromUTF8("측정 BRIR · 머리 모델 ITD 설정"),std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::openSharedTrackingSettingsDialog()
@@ -2149,7 +2107,7 @@ void MainComponent::openSharedTrackingSettingsDialog()
     }
     if (sharedTrackingSettingsWindow != nullptr)
     {
-        sharedTrackingSettingsWindow->setVisible (true);
+        if(!sharedTrackingSettingsWindow->isVisible())return;
         sharedTrackingSettingsWindow->toFront (true);
         return;
     }
@@ -2161,26 +2119,10 @@ void MainComponent::openSharedTrackingSettingsDialog()
         {
             if (owner != nullptr) owner->applySharedTrackingSettings (std::move (settings));
         }, isHeadTrackingModeSelected()||poseAdaptive, poseAdaptive||(isHeadTrackingModeSelected() && ! isSharedTrackingModeSelected()),poseAdaptive);
-    auto* viewport = new juce::Viewport();
-    viewport->setViewedComponent (content, true);
-    viewport->setScrollBarsShown (true, false);
-    content->setSize (680, content->getPreferredHeight (680));
-    const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
-    const auto availableHeight = display != nullptr ? display->userArea.getHeight() - 100 : 760;
-    viewport->setSize (700, juce::jmin (content->getHeight(), juce::jmax (320, availableHeight)));
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (viewport);
-    options.dialogTitle = poseAdaptive ? "Listener / Tracking setup" : isSharedTrackingModeSelected() ? "Shared HRTF / Tracking setup"
-        : isHeadTrackingModeSelected() ? "Listener / Tracking setup" : "Shared HRTF setup";
-    options.componentToCentreAround = this;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.dialogBackgroundColour = bodyColour;
-    auto* window = options.create();
-    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
-    window->setVisible (true);
-    sharedTrackingSettingsWindow = window;
+    content->setSize(680,content->getPreferredHeight(680));
+    const auto title=juce::String::fromUTF8(poseAdaptive?"청취자 · 머리 추적 설정":isSharedTrackingModeSelected()?"공유 HRTF · 머리 추적 설정"
+        :isHeadTrackingModeSelected()?"청취자 · 머리 추적 설정":"공유 HRTF 설정");
+    sharedTrackingSettingsWindow=ui::StudioModal::show(*this,title,std::unique_ptr<juce::Component>(content));
 }
 
 void MainComponent::applySharedTrackingSettings (shared_dummy_head::TrackingSettings settings)
@@ -2426,8 +2368,10 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
     const auto bypassRequested = startupBypassRestorePending
         ? startupBypassState
         : (preserveAuditionState ? audioEngine.isXtcBypassed() : true);
-    const auto startBypassed =
-        bypassRequested || ! hadActiveFilters;
+    // An explicit Apply authorises only this exact BRIR generation. Background
+    // regeneration and restored sessions retain their safe initial bypass.
+    const bool explicitApply=request.generation==studioApplyGeneration&&inputKind==DesignInputKind::personalized;
+    const auto startBypassed=bypassRequested||(!hadActiveFilters&&!explicitApply);
 
     pendingStaticDesignInstall = std::make_unique<PendingStaticDesignInstall>();
     pendingStaticDesignInstall->request = request;
@@ -3908,7 +3852,7 @@ void MainComponent::updateMeasurementReport()
         summary << "\nDesign copy conditioning: "
                 << describeConditioningMode (makeConditioningOptions (BrirConditioningMode::timeWindow,
                                                                       designFdwCyclesSlider.getValue(),
-                                                                      designTimeWindowSlider.getValue()));
+                                                                      (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue())));
         summary << "\n" << shared_dummy_head::describeSharedDummyHeadSettings (sharedDummyHeadSettings);
         summary << "\nTransfer mapping: FLL/FRR use the chosen symmetrized direct HRTF, FLR/FRL use the chosen symmetrized cross HRTF.";
         summary << "\nThis is an intentional synthetic 4-channel transfer assembly, not a measured speaker BRIR reconstruction.";
@@ -3994,7 +3938,7 @@ void MainComponent::updateMeasurementReport()
     summary << "\nDesign copy conditioning: "
             << describeConditioningMode (makeConditioningOptions (research ? BrirConditioningMode::original : BrirConditioningMode::timeWindow,
                                                                   designFdwCyclesSlider.getValue(),
-                                                                  designTimeWindowSlider.getValue()));
+                                                                  (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue())));
     ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
 }
 
@@ -4011,7 +3955,7 @@ void MainComponent::refreshDisplayedStatusText()
     if (activeStaticFilters != nullptr && activeStaticFilters->isValid())
     {
         const auto& filter = *activeStaticFilters;
-        statusText << "Installed: " << generation::name(filter.effectiveGenerator)
+        statusText << "Installed: " << (filter.summary=="SPARC XTC"?filter.summary:generation::name(filter.effectiveGenerator))
                    << " | " << filter.filterLength << " taps | Delay "
                    << juce::String(1000.0 * filter.designDelaySamples / filter.sampleRate, 2) << " ms.";
         if (filter.generatorSettings.kind != filter.effectiveGenerator)
@@ -4075,18 +4019,6 @@ void MainComponent::rebuildModeOptions()
                      headTrackedModeId);
     if (modeBox.indexOfItemId (selectedModeId) >= 0)
         modeBox.setSelectedId (selectedModeId, juce::dontSendNotification);
-}
-
-void MainComponent::refreshPresetOptions()
-{
-    presetBox.clear (juce::dontSendNotification);
-    for (const auto& preset : xtcPresets)
-        presetBox.addItem (preset.name, presetBox.getNumItems() + 1);
-
-    const auto selectedIndex = std::find_if (xtcPresets.begin(), xtcPresets.end(),
-                                             [this] (const XtcPreset& preset) { return preset.name == selectedPresetName; });
-    presetBox.setSelectedItemIndex (selectedIndex != xtcPresets.end() ? (int) std::distance (xtcPresets.begin(), selectedIndex) : -1,
-                                    juce::dontSendNotification);
 }
 
 void MainComponent::invalidateInFlightDesignJob()
@@ -4263,8 +4195,7 @@ void MainComponent::restoreStateFromStore()
     preampSlider.setValue (0, juce::dontSendNotification);
     legacyBypassGainOffsetDb = 0;
     if (!onProjectBypassGainChanged) bypassGainSlider.setValue (legacyBypassGainOffsetDb, juce::dontSendNotification);
-    trGainSlider.setValue (0, juce::dontSendNotification);
-    audioEngine.setTrGainOffsetDb ((float) trGainSlider.getValue());
+    audioEngine.setTrGainOffsetDb (0);
     audioEngine.setXtcInputGainDb (0);
     audioEngine.setBypassGainDb (0);
     audioEngine.setXtcBypassed (state.xtcBypassed);
@@ -4273,6 +4204,7 @@ void MainComponent::restoreStateFromStore()
     designDelaySlider.setValue (state.designDelaySamples, juce::dontSendNotification);
     designConditioningModeBox.setSelectedId (state.designMeasurementConditioningModeIndex, juce::dontSendNotification);
     designFdwCyclesSlider.setValue (state.designFdwCycles, juce::dontSendNotification);
+    autoWindow.setToggleState(state.designTimeWindowMs==10.,juce::dontSendNotification);
     designTimeWindowSlider.setValue (state.designTimeWindowMs, juce::dontSendNotification);
     headModelItdToggle.setToggleState (state.headModelItdCorrection, juce::dontSendNotification);
     persistedSpeakerResponseCeilingDb = state.speakerResponseCeilingDb;
@@ -4300,12 +4232,8 @@ void MainComponent::restoreStateFromStore()
     muteRightToggle.setToggleState (state.muteRight, juce::dontSendNotification);
     audioEngine.setInputChannelMuted (0, state.muteLeft);
     audioEngine.setInputChannelMuted (1, state.muteRight);
-    selectedPresetName = state.selectedPresetName;
 
     persistedResidualCrossTargetBandsDb = state.residualCrossTargetBandsDb;
-
-    xtcPresets = appStateStore.loadXtcPresets();
-    refreshPresetOptions();
 }
 
 // Startup restoration remains synchronous to preserve the existing initial audition ordering.
@@ -4546,7 +4474,7 @@ void MainComponent::flushStateToStore (bool forceSave)
         : conditioningModeComboId (BrirConditioningMode::original);
     state.designFdwEnabled = conditioningModeFromComboId (state.designMeasurementConditioningModeIndex) == BrirConditioningMode::fdw;
     state.designFdwCycles = designFdwCyclesSlider.getValue();
-    state.designTimeWindowMs = designTimeWindowSlider.getValue();
+    state.designTimeWindowMs = (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue());
     state.averageLeftRightItdForDesign = false;
     state.headModelItdCorrection = headModelItdToggle.getToggleState();
     state.speakerResponseCeilingDb = persistedSpeakerResponseCeilingDb;
@@ -4563,7 +4491,6 @@ void MainComponent::flushStateToStore (bool forceSave)
     state.adaptiveHopMs = persistedAdaptiveHopMs;
     state.muteLeft = muteLeftToggle.getToggleState();
     state.muteRight = muteRightToggle.getToggleState();
-    state.selectedPresetName = selectedPresetName;
     state.residualCrossTargetBandsDb = persistedResidualCrossTargetBandsDb;
     if (forceSave)
         appStateStore.saveMainViewState (state);
@@ -4584,7 +4511,7 @@ adaptive::Settings MainComponent::buildCurrentSettings() const
     settings.designConditioningMode = BrirConditioningMode::timeWindow;
     settings.designFdwEnabled = settings.designConditioningMode == BrirConditioningMode::fdw;
     settings.designFdwCycles = designFdwCyclesSlider.getValue();
-    settings.designTimeWindowMs = designTimeWindowSlider.getValue();
+    settings.designTimeWindowMs = (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue());
     settings.headModelItdCorrection = headModelItdToggle.getToggleState();
     if (generation::isResearchXtc(settings.generator.kind))
     {
@@ -4638,26 +4565,24 @@ XtcPreset MainComponent::buildCurrentPreset (juce::String name) const
     return preset;
 }
 
-void MainComponent::applyPreset (const XtcPreset& preset, bool regenerate)
+void MainComponent::restorePresetSettings (const XtcPreset& preset)
 {
     invalidateFeatureEditors();
     delete sharedTrackingSettingsWindow.getComponent();
     delete sharedHrirSettingsWindow.getComponent();
-    const auto previousModeId = modeBox.getSelectedId();
     {
         const juce::ScopedValueSetter<bool> suppressRefresh (suppressAutoDesignRefresh, true);
-        selectedPresetName = preset.name;
         preampSlider.setValue (0, juce::dontSendNotification);
         legacyBypassGainOffsetDb = 0;
         if (!onProjectBypassGainChanged) bypassGainSlider.setValue (legacyBypassGainOffsetDb, juce::dontSendNotification);
-        trGainSlider.setValue (0, juce::dontSendNotification);
-        audioEngine.setTrGainOffsetDb ((float) trGainSlider.getValue());
+        audioEngine.setTrGainOffsetDb (0);
         audioEngine.setXtcInputGainDb (0);
         audioEngine.setBypassGainDb (0);
         generatorControls.setSettings(preset.generator);
         filterLengthBox.setSelectedId (preset.filterLength, juce::dontSendNotification);
         designConditioningModeBox.setSelectedId (preset.designMeasurementConditioningModeIndex, juce::dontSendNotification);
         designFdwCyclesSlider.setValue (preset.designFdwCycles, juce::dontSendNotification);
+        autoWindow.setToggleState(preset.designTimeWindowMs==10.,juce::dontSendNotification);
         designTimeWindowSlider.setValue (preset.designTimeWindowMs, juce::dontSendNotification);
         headModelItdToggle.setToggleState (preset.headModelItdCorrection, juce::dontSendNotification);
         persistedSpeakerResponseCeilingDb = preset.speakerResponseCeilingDb;
@@ -4685,66 +4610,10 @@ void MainComponent::applyPreset (const XtcPreset& preset, bool regenerate)
         persistedResidualCrossTargetBandsDb = preset.residualCrossTargetBandsDb;
         refreshModeUi();
         refreshDelayRange();
-        refreshPresetOptions();
         saveStateToStore();
     }
 
     refreshBypassButton();
-    if (!regenerate) return;
-    if (modeBox.getSelectedId() != previousModeId
-        || getCurrentDesignInputKind() == DesignInputKind::none)
-        applySpatialProcessingModeContractChange();
-    else
-        queueAutoDesignRefresh();
-}
-
-void MainComponent::savePresetAsNew()
-{
-    auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        name = "XTC Preset " + juce::String ((int) xtcPresets.size() + 1);
-
-    xtcPresets.push_back (buildCurrentPreset (name));
-    selectedPresetName = name;
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
-}
-
-void MainComponent::savePresetOverwrite()
-{
-    const auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        return;
-
-    const auto index = std::find_if (xtcPresets.begin(), xtcPresets.end(),
-                                     [&name] (const XtcPreset& preset) { return preset.name == name; });
-
-    if (index == xtcPresets.end())
-        xtcPresets.push_back (buildCurrentPreset (name));
-    else
-        *index = buildCurrentPreset (name);
-
-    selectedPresetName = name;
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
-}
-
-void MainComponent::deleteSelectedPreset()
-{
-    const auto name = presetBox.getText().trim();
-    if (name.isEmpty())
-        return;
-
-    xtcPresets.erase (std::remove_if (xtcPresets.begin(), xtcPresets.end(),
-                                      [&name] (const XtcPreset& preset) { return preset.name == name; }),
-                      xtcPresets.end());
-    if (selectedPresetName == name)
-        selectedPresetName.clear();
-    refreshPresetOptions();
-    appStateStore.saveXtcPresets (xtcPresets);
-    saveStateToStore();
 }
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -4820,8 +4689,8 @@ int MainComponent::getSourceActionsHeight (int availableWidth) const
 
 int MainComponent::getMeasurementCardHeight (int width) const
 {
-    std::array<int,7> widthProbe; widthProbe.fill(1);
-    const int sourceWidth=std::max(1,ui::layoutCards(width,widthProbe).cards[1].getWidth()-28);
+    std::array<int,7> widthProbe; widthProbe.fill(1);widthProbe[0]=spatializerHeaderHeight;
+    const int sourceWidth=std::max(1,xtcCards(width,widthProbe).cards[1].getWidth()-28);
     return 206 + (spatializerHeaderHeight == 0 ? 42 : 0) + getSourceActionsHeight(sourceWidth)-40;
 }
 
@@ -4829,8 +4698,8 @@ int MainComponent::getSettingsCardHeight (int width) const
 {
     // Card widths do not depend on their heights. Query the requested future
     // width rather than the child's bounds from the preceding layout.
-    std::array<int,7> widthProbe; widthProbe.fill(1);
-    const int generatorWidth=std::max(1,ui::layoutCards(width,widthProbe).cards[4].getWidth()-28);
+    std::array<int,7> widthProbe; widthProbe.fill(1);widthProbe[0]=spatializerHeaderHeight;
+    const int generatorWidth=std::max(1,xtcCards(width,widthProbe).cards[4].getWidth()-28);
     return 20 + 28 + generatorControls.getPreferredHeight(generatorWidth) + 8 + 66;
 }
 
@@ -4866,7 +4735,7 @@ void MainComponent::refreshModeUi()
     designFdwCyclesSlider.setVisible (false);
     designTimeWindowLabel.setVisible (true);
     designTimeWindowSlider.setVisible (true);
-    designTimeWindowSlider.setEnabled(!researchGenerator);
+    designTimeWindowSlider.setEnabled(!researchGenerator && !autoWindow.getToggleState());
     designTimeWindowSlider.setTooltip(researchGenerator
         ? juce::String::fromUTF8("연구 XTC는 전체 BRIR에서 자체 시간 창을 계산합니다. 이 시간 창 값은 다른 생성기를 위해 유지됩니다.") : juce::String());
     publicStaticMaximumColorationLabel.setVisible (false);

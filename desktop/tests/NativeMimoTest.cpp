@@ -213,6 +213,30 @@ void checkNativeMimo (const char* comparisonFile)
     std::puts ("Automatic BRIR/ORIR timing and stale source rejection passed.");
     auto recipe = fixture (root, false, true);
     expect (run (recipe, root, true).cancelled, "Cancellation lost.");
+    {
+        auto controlled = recipe.clone();
+        auto plant = controlled["measurement"];
+        auto config = plant["settings"];
+        set (config, "support_high_hz", 150.);
+        auto groups = juce::JSON::parse (R"([{"id":"L","enabled":false,"low":20,"high":145,"gain":-8},
+                                             {"id":"R","enabled":true,"low":20,"high":140,"gain":-12}])");
+        set (plant, "support_groups", groups);
+        expect (mimo::validRecipe (controlled), "Support groups rejected.");
+        auto generated = run (controlled, root);
+        expect (generated.complete && bool (generated.review["coefficients_reloaded"]), generated.detail);
+        expect (double (generated.review["settings"]["support_high_hz"]) == 150., "Fsiso lost.");
+        String reason;
+        std::shared_ptr<const LowbandMimoArtifact> artifact;
+        expect (loadLowbandMimoArtifact (File (generated.review["artifact"].toString()), artifact, reason), reason);
+        expect (artifact->firLength > 0 && artifact->fir.size() == size_t (4 * artifact->firLength), "Missing 2x2 FIR.");
+        for (int i=0; i<artifact->firLength; ++i)
+            expect (artifact->fir[size_t (artifact->firLength+i)] == 0.f, "Disabled L support leaked.");
+        expect (std::abs (lowbandMimoResponse (*artifact, 0, 0, 1000.)) > 0.01, "Disabled the primary path.");
+        expect (std::abs (lowbandMimoResponse (*artifact, 1, 0, 70.)) < 0.26, "Support exceeds -12 dB.");
+        auto bad = groups.getArray()->getReference(0);
+        set (bad, "high", 19);
+        expect (!mimo::validRecipe (controlled), "Inverted support range accepted.");
+    }
     auto changed = recipe.clone();
     auto measurement = changed["measurement"];
     set (measurement, "timing_reference", "paired_virtual_alignment");

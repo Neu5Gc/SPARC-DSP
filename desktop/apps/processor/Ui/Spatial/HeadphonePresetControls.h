@@ -19,7 +19,7 @@ public:
         for(auto* c:std::initializer_list<juce::Component*>{&label,&choice,&name,&saveButton,&notice})addAndMakeVisible(*c);
         label.setText(juce::String::fromUTF8("헤드폰 / IEM 프리셋"),juce::dontSendNotification);label.setColour(juce::Label::textColourId,ui::textColour());
         ui::styleComboBox(choice);ui::styleTextEditor(name);ui::styleSecondaryButton(saveButton);
-        notice.setColour(juce::Label::textColourId,ui::textColour());notice.setFont(juce::FontOptions(14.f));
+        notice.setColour(juce::Label::textColourId,ui::textColour());notice.setFont(juce::FontOptions(15.f));
         notice.setComponentID("headphone.preset.notice");notice.setJustificationType(juce::Justification::topLeft);
         choice.setTextWhenNothingSelected(juce::String::fromUTF8("저장된 보정 선택"));name.setTextToShowWhenEmpty(juce::String::fromUTF8("새 프리셋 이름"),ui::textColour());
         choice.setComponentID("headphone.preset.choice");name.setComponentID("headphone.preset.name");saveButton.setComponentID("headphone.preset.save");

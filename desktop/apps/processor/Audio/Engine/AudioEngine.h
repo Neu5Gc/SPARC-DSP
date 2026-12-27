@@ -1,6 +1,8 @@
 #pragma once
 
 #include "JuceIncludes.h"
+#include "Spatialization/NextGenStereoPipeline.h"
+#include "PersonalStereo.h"
 #include "ChainHeadroomMonitor.h"
 #include "InputPeakBank.h"
 #include "AtmosProgrammeGain.h"
@@ -20,6 +22,7 @@
 #include "MeasurementAudioEngine.h"
 
 #include <atomic>
+#include <future>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -28,6 +31,22 @@
 namespace xtc
 {
 struct AudioEngineTestAccess;
+
+struct NextGenDspSettings
+{
+    bool robustPoseTracker=true, dualPathUpmixer=true, fine32DynamicRenderer=true, anchorXtcRenderer=true;
+    static constexpr NextGenDspSettings bypass() noexcept {return {false,false,false,false};}
+    constexpr unsigned bits() const noexcept
+    {
+        return unsigned(robustPoseTracker)|(unsigned(dualPathUpmixer)<<1)
+            |(unsigned(fine32DynamicRenderer)<<2)|(unsigned(anchorXtcRenderer)<<3);
+    }
+};
+struct NextGenSigma
+{
+    float sigma_pos_mm=0, sigma_rot_deg=0;
+    unsigned flags=head_tracking::PoseUncertaintySnapshot::invalid;
+};
 
 struct AudioStageDiagnostics
 {
@@ -100,6 +119,27 @@ class AudioEngine : public juce::AudioIODeviceCallback,
                     private juce::Timer
 {
 public:
+    // Install after device preparation with callbacks stopped. Keep room data
+    // alive across device restarts. Config changes can be published live.
+    using StereoPipeline = spatial::NextGenStereoPipeline;
+    bool installNextGenRoom(const spatial::VirtualRoomBank& bank) noexcept {return stereoPipeline->installRoom(bank);}
+    bool installNextGenBeat(const StereoPipeline::Beat::Bank& bank) noexcept {return stereoPipeline->setBeatBank(bank);}
+    bool setNextGenStereo(StereoPipeline::Config c) noexcept {return stereoPipeline->setConfig(c);}
+    enum class ListeningMode { front, livingRoom };
+    void setSeatTracking(bool enabled) noexcept { trackSeat.store(enabled); }
+    bool selectListeningMode(ListeningMode, const StereoPipeline::Beat::Bank&, bool tracking=false);
+    int personalProfile() const noexcept {return personal.selected.load();}
+    void selectPersonalProfile(int id) noexcept
+    {
+        personal.heard.store(-1);
+        personal.selected.store(id>=0 && id<9?id:-1);
+    }
+    bool auditioned(int id) const noexcept {return personal.heard.load()==id && recentProgramBusPeakDb.load()>-75.f;}
+    void setNextGenDspSettings(NextGenDspSettings) noexcept;
+    NextGenDspSettings getNextGenDspSettings() const noexcept;
+    NextGenSigma getNextGenSigma() const noexcept;
+    // Serialized producer, same monotonic clock as JUCE high resolution milliseconds / 1000.
+    void receiveNextGenPose(const head_tracking::RobustPoseInput&,double endSeconds) noexcept;
     static constexpr float minimumXtcInputGainDb = -80.0f;
     static constexpr float maximumXtcInputGainDb = 12.0f;
 
@@ -276,6 +316,11 @@ public:
     void setOutputGainDb (float gainDb);
     RuntimePeakSnapshot getRuntimeInputPeak (int channel) const noexcept;
     bool inputMetersMatch (std::uint64_t source) const noexcept { return inputPeaks.matchesReceiver (source); }
+    float studioGainDb() const noexcept {return xtcInputGainDb.load(std::memory_order_relaxed);}
+    float takeStudioPeak(int channel) noexcept
+    {
+        return juce::isPositiveAndBelow(channel,2)?studioPeaks[channel].exchange(0.f,std::memory_order_relaxed):0.f;
+    }
     RuntimePeakSnapshot getRuntimeOutputPeak() const noexcept { return runtimePeakMonitor.snapshot(); }
     void resetRuntimeOutputPeak() noexcept { runtimePeakMonitor.requestReset();chainHeadroom.reset(); }
     // Legacy names for the coherent reference diagnostic/calibration readiness.
@@ -309,9 +354,13 @@ public:
     void setPlaybackOutputManaged(bool value) noexcept{playbackOutputManaged.store(value);}
     bool needsPlaybackOutputRevalidation() const noexcept{return playbackOutputRevalidation.load();}
     void acknowledgePlaybackOutputRevalidation() noexcept{playbackOutputRevalidation.store(false);}
-    void setPlaybackOutputGains(const std::array<float,32>& gains) noexcept
-    {for(size_t i=0;i<gains.size();++i)playbackOutputGains[i].store(std::isfinite(gains[i])?std::clamp(gains[i],0.f,1.f):0.f,std::memory_order_release);}
+    void setPlaybackOutputGains(const std::array<float,32>& gains,bool headphones=false) noexcept
+    {
+        headphoneOutput.store(headphones);
+        for(size_t i=0;i<gains.size();++i)playbackOutputGains[i].store(std::isfinite(gains[i])?std::clamp(gains[i],0.f,1.f):0.f,std::memory_order_release);
+    }
     void setSystemPresetMuted(bool mute) noexcept { systemPresetMuteRequested.store(mute); }
+    bool isAudioDeviceRunning() const noexcept { return audioDeviceRunning.load (std::memory_order_acquire); }
     bool isSystemPresetMuteSettled() const noexcept { return systemPresetMuteRequested.load() && (systemPresetGain.load() <= 0.000001f || !audioDeviceRunning.load()); }
     bool isSystemPresetTransactionActive() const noexcept { return systemPresetMuteRequested.load(); }
     std::uint64_t getProcessedOutputSamples() const noexcept { return processedOutputSamples.load(); }
@@ -397,6 +446,24 @@ public:
     void audioDeviceError (const juce::String&) override;
 
 private:
+    static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
+    std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
+    PersonalStereo personal;
+    std::atomic<bool> headphoneOutput{false};
+    std::atomic<bool> useStaticSeat{false}, trackSeat{true};
+    std::atomic<unsigned> nextGenBits{NextGenDspSettings{}.bits()};
+    std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
+    head_tracking::RobustPoseTracker poseTracker;
+    head_tracking::PoseUncertaintySnapshot callbackPose;
+    NextGenDspSettings callbackSettings;
+    spatial::ListenerRotation lastListener;
+    double lastPoseTime=-1;
+    void receiveListener(const spatial::ListenerPose&) noexcept;
+    void beginNextGenBlock(double now,bool measurement) noexcept;
+    void serviceFine32();
+    std::weak_ptr<spatial::SpatialGraph> fineTarget;
+    std::future<std::shared_ptr<const spatial::Fine32PackedBank>> fineBuild;
+    std::atomic<bool> cancelFine{false};
     friend struct AudioEngineTestAccess;
     friend struct AsioInputTestAccess;
     friend struct SpatialEngineTestAccess;
@@ -508,7 +575,7 @@ private:
     std::unique_ptr<RoutingFrontEndRuntime> fadingFrontEndRuntime;
     WasapiLoopbackCapture loopbackCapture;
     std::vector<std::unique_ptr<AuxOutputDeviceSink>> auxOutputSinks;
-    juce::AudioBuffer<float> primaryTransportHistory;
+    std::unique_ptr<juce::AudioBuffer<float>> primaryTransportHistory;
     std::atomic<int> commonOutputPresentationFrames { 0 };
     std::uint64_t outputTransportSignature = 0;
     int primaryTransportDelay = 0, primaryTransportPosition = 0, primaryTransportValid = 0;
@@ -547,13 +614,16 @@ private:
     juce::AudioBuffer<float> staticTransitionOldPostXtcBuffer;
     juce::AudioBuffer<float> renderedOutputBuffer;
     juce::AudioBuffer<float> correctedExcitationBuffer, rawReferenceBuffer;
-    juce::AudioBuffer<float> correctedExcitationView, rawReferenceView;
+    struct OutputBlockViews
+    {
+        juce::AudioBuffer<float> rendered, excitation, reference;
+    };
+    std::vector<OutputBlockViews> outputViewsByWidth;
     juce::AudioBuffer<float> inputBlockView;
     juce::AudioBuffer<float> programBusBlockView;
     juce::AudioBuffer<float> fadingProgramBusBlockView;
     juce::AudioBuffer<float> postXtcBlockView;
     juce::AudioBuffer<float> staticTransitionOldPostXtcBlockView;
-    juce::AudioBuffer<float> renderedOutputBlockView;
     RoutingState routingState;
     juce::String physicalResponseIdentity="physical-response-v1-neutral";
     CompiledRoutingPlan compiledRoutingPlan;
@@ -585,6 +655,7 @@ private:
     std::atomic<bool> inputCeilingReady{false};
     std::uint64_t automaticInputClampBaseRevision=0,automaticInputClampRevision=0;
     double automaticInputClampBeforeDb=0,automaticInputClampAfterDb=0;
+    std::atomic<float> studioPeaks[2]{};
     RuntimePeakMonitor runtimePeakMonitor;
     ChainHeadroomMonitor chainHeadroom;
     void publishRawOutputPeak (const float* const*, int channels, int samples) noexcept;

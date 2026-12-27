@@ -1,5 +1,7 @@
 #pragma once
+#include "../StudioModal.h"
 
+#include "Common/StudioCards.h"
 #include "JuceIncludes.h"
 
 #include "Audio/Engine/AudioEngine.h"
@@ -10,6 +12,7 @@
 
 namespace xtc
 {
+namespace measurement_ui { void notifyMicrophoneChanged (MeasurementAudioEngine&); }
 class OutputDeviceSelectorComponent;
 class PhysicalInputChannelsComponent;
 
@@ -25,6 +28,9 @@ public:
         measurementSidebar
     };
 
+    juce::String inputSummary() const;
+    juce::String outputSummary() const;
+    bool studioCompact=false;
     AudioDevicePanelComponent (AppStateStore&, AudioEngine&, LayoutMode = LayoutMode::options);
     ~AudioDevicePanelComponent() override;
 
@@ -74,7 +80,8 @@ private:
     void saveInputSourceState() const;
     void saveAuxOutputState() const;
     juce::String buildLoopbackStatusText() const;
-    juce::String buildAuxOutputStatusText (int index) const;
+    void refreshAuxOutputPresentation (int index);
+    juce::String buildAuxOutputStatusText (int index, const AuxOutputDeviceDiagnostics&) const;
     void refreshOutputSelectors();
     void rebuildAuxOutputSelectors();
     bool isDeviceEditingBlocked() const noexcept;
@@ -100,7 +107,7 @@ private:
     juce::TextButton resetAudioDevicesButton { juce::String::fromUTF8("오디오 설정 초기화...") };
     juce::Label audioResetStatusLabel;
     std::function<juce::String()> audioDeviceResetHandler;
-    juce::ScopedMessageBox audioResetConfirmation;
+    juce::Component::SafePointer<ui::StudioModal> audioResetConfirmation;
     bool audioResetConfirmationPending = false;
     juce::Label deviceRecoveryStatusLabel;
     juce::TextButton addOutputDeviceButton { "+" };

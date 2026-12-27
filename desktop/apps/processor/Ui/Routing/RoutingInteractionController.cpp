@@ -1,3 +1,4 @@
+#include "../StudioModal.h"
 #include "RoutingInteractionController.h"
 
 #include "PeqEditorComponent.h"
@@ -10,13 +11,12 @@ namespace xtc
 {
 namespace
 {
-const auto bodyColour = ui::bodyColour();
 
-void showFirLoadFailure (const juce::String& reason)
+
+void showFirLoadFailure (juce::Component& owner,const juce::String& reason)
 {
-    juce::AlertWindow::showMessageBoxAsync (
-        juce::MessageBoxIconType::WarningIcon,
-        "FIR not applied",
+    ui::StudioModal::showMessage(owner,
+        juce::String::fromUTF8("FIR 적용 실패"),
         "The selected FIR could not be applied. The previous routing and filters are retained.\n\n"
             + (reason.isNotEmpty() ? reason : juce::String ("Check the FIR file and audio-device settings.")));
 }
@@ -44,8 +44,9 @@ void RoutingInteractionController::chooseConvolutionFile (ChannelLayer layer, in
 
     const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     pendingFileChooser->launchAsync (chooserFlags,
-                                     [this, layer, channelIndex] (const juce::FileChooser& chooser)
+                                     [this, safe=juce::Component::SafePointer<RoutingComponent>(&owner), layer, channelIndex] (const juce::FileChooser& chooser)
                                      {
+                                         if(!safe||pendingFileChooser.get()!=&chooser)return;
                                          const auto selectedFile = chooser.getResult();
                                          pendingFileChooser.reset();
 
@@ -56,17 +57,17 @@ void RoutingInteractionController::chooseConvolutionFile (ChannelLayer layer, in
                                          owner.applyLinkedChannelCopies (layer, channelIndex);
                                          juce::String error;
                                          if (! owner.syncEngineToState (&error))
-                                             showFirLoadFailure (error);
+                                             showFirLoadFailure(owner,error);
                                          owner.refreshLinkState();
                                      });
 }
 
-void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices)
+void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current, std::function<void()> installed)
 {
     if (outputIndices.empty())
     {
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                                "Load multichannel FIR",
+        ui::StudioModal::showMessage(owner,
+                                                juce::String::fromUTF8("다채널 FIR 불러오기"),
                                                 "Select at least one Hardware Output first.");
         return;
     }
@@ -77,9 +78,8 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
         if (juce::isPositiveAndBelow (groupIndex, (int) owner.routingState.linkGroups.size())
             && owner.routingState.linkGroups[(size_t) groupIndex].memberChannels.size() > 1)
         {
-            juce::AlertWindow::showMessageBoxAsync (
-                juce::MessageBoxIconType::WarningIcon,
-                "Load multichannel FIR",
+            ui::StudioModal::showMessage(owner,
+                juce::String::fromUTF8("다채널 FIR 불러오기"),
                 "Hardware Output " + juce::String (output + 1)
                     + " belongs to a link group. Unlink mapped outputs before assigning different FIR channels.");
             return;
@@ -93,13 +93,15 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
     const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     pendingFileChooser->launchAsync (
         chooserFlags,
-        [this, outputIndices = std::move (outputIndices)] (const juce::FileChooser& chooser)
+        [this, safe=juce::Component::SafePointer<RoutingComponent>(&owner), current, installed, outputIndices = std::move (outputIndices)] (const juce::FileChooser& chooser)
         {
+            if(!safe||pendingFileChooser.get()!=&chooser)return;
             const auto selectedFile = chooser.getResult();
             pendingFileChooser.reset();
             if (! selectedFile.existsAsFile())
                 return;
 
+            if(current && !current())return;
             auto candidate = owner.routingState;
             juce::String error;
             if (! assignMultichannelConvolutionFileToOutputs (candidate,
@@ -109,15 +111,20 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
                                                                owner.audioEngine.getCurrentOutputSampleRate(),
                                                                error))
             {
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                                        "Load multichannel FIR",
+                ui::StudioModal::showMessage(owner,
+                                                        juce::String::fromUTF8("다채널 FIR 불러오기"),
                                                         error);
                 return;
             }
 
+            auto previous = owner.routingState;
             owner.routingState = std::move (candidate);
             if (! owner.syncEngineToState (&error))
-                showFirLoadFailure (error);
+            {
+                owner.routingState=std::move(previous);
+                showFirLoadFailure(owner,error);
+            }
+            else if(installed)installed();
             owner.refreshLinkState();
         });
 }
@@ -162,8 +169,7 @@ void RoutingInteractionController::openPeqEditor (ChannelLayer layer,int channel
         editor->setPreviewNotice(juce::String::fromUTF8("편집한 EQ는 재생에 반영됩니다."),false);
         owner.presentFeature(std::move(editor),title);return;
     }
-    juce::DialogWindow::LaunchOptions options;options.content.setOwned(editor.release());options.dialogTitle=title;options.componentToCentreAround=&owner;
-    options.escapeKeyTriggersCloseButton=true;options.useNativeTitleBar=true;options.resizable=true;options.dialogBackgroundColour=bodyColour;
-    auto* window=options.create();window->centreWithSize(1040,showTrControls?920:760);window->setVisible(true);
+    editor->setSize(1040,showTrControls?920:760);
+    ui::StudioModal::show(owner,title,std::move(editor));
 }
 } // namespace xtc

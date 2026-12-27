@@ -116,8 +116,9 @@ private:
     // Producer-published packet geometry; playback must retain a full packet
     // interval when the driver's delivery quantum exceeds the latency target.
     std::atomic<unsigned> maximumPlaybackPacketFrames { 0 };
-    // In measurement mode the producer never overwrites frames still owned by
-    // the consumer, even if an output callback is suspended mid-copy.
+    // Both modes publish the first frame still needed by the consumer.
+    static_assert (std::atomic<std::uint64_t>::is_always_lock_free);
+    bool reservePacket (unsigned frames) noexcept;
     std::atomic<std::uint64_t> nativeReadFrame { 0 };
     std::uint64_t nextPacketPosition = 0;
     bool packetPositionKnown = false;
