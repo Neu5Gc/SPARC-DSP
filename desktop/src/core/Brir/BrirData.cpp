@@ -186,9 +186,9 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
         return result;
     }
 
-    if (! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0.0)
+    if (! std::isfinite (reader->sampleRate) || reader->sampleRate < 8000.0 || reader->sampleRate > 768000.0)
     {
-        result.error = "The measurement file has an invalid sample rate.";
+        result.error = "Measurement sample rate must be between 8 and 768 kHz.";
         return result;
     }
 

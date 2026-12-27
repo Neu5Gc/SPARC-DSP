@@ -105,6 +105,30 @@ void checkPublicXtc()
         for (int i = 0; i < 4; ++i)
             check (data.data->getChannel (static_cast<ResponseChannel> (i)) == c[order[i]], "WAV path order");
     }
+    // Exercise the measurement loader independently of the export format.
+    juce::AudioFormatManager wavFormats;
+    wavFormats.registerBasicFormats();
+    const auto accepts = [&] (int hz, short channels, int frames)
+    {
+        juce::TemporaryFile input (".wav");
+        juce::MemoryOutputStream wav;
+        const short stride = short (channels * 2);
+        wav.write ("RIFF", 4); wav.writeInt (36 + frames * stride);
+        wav.write ("WAVEfmt ", 8); wav.writeInt (16);
+        wav.writeShort (1); wav.writeShort (channels);
+        wav.writeInt (hz); wav.writeInt (hz * stride);
+        wav.writeShort (stride); wav.writeShort (16);
+        wav.write ("data", 4); wav.writeInt (frames * stride);
+        for (int n = 0; n < frames * channels; ++n)
+            wav.writeShort (n < channels ? 8192 : 0);
+        check (input.getFile().replaceWithData (wav.getData(), wav.getDataSize()), "Cannot write rate fixture");
+        return bool (BrirData::loadFromFile (input.getFile(), wavFormats));
+    };
+    for (int hz : {8000, 48000, 768000})
+        check (accepts (hz, 4, 4096), "Supported measurement rate rejected");
+    for (int hz : {1, 7999, 768001, 10000000})
+        check (! accepts (hz, 4, 4096), "Invalid measurement rate accepted");
+    check (! accepts (48000, 0, 4096) && ! accepts (48000, 4, 0), "Empty measurement accepted");
     spatial::HeadphoneRoomSettings room;
     room.mode = 1;
     room.useSpeakerGenerator = room.physicalReferencePlayback = true;
