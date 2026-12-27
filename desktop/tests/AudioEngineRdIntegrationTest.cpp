@@ -304,16 +304,22 @@ struct AudioEngineTestAccess
             CHECK(brir);
             modeFixture=brir;
             using Mode=AudioEngine::ListeningMode;
-            const auto seat=[&](Mode mode)
+            DesignedFilterSet centre;
+            centre.sampleRate=48000;centre.filterLength=4096;centre.designDelaySamples=2048;
+            CHECK(master_xtc::renderCentre(StudioXtc::makeBank(*brir,false),centre));
+            CHECK(centre.impulseResponses[0][2048]==1.f && centre.impulseResponses[1][2060]==-.30f);
+            CHECK(!master_xtc::renderCentre({},centre));
+            const auto seat=[&](Mode mode,bool tracking=false)
             {
                 auto bank=StudioXtc::makeBank(*brir,mode==Mode::livingRoom);
-                CHECK(bank && e.selectListeningMode(mode,bank));
+                CHECK(bank && e.selectListeningMode(mode,bank,tracking));
                 counting=true;
                 const auto level=cycle();
                 counting=false;
                 return level;
             };
-            const auto front=seat(Mode::front),protectedRoom=seat(Mode::livingRoom),tracked=seat(Mode::tracking);
+            const auto front=seat(Mode::front),protectedRoom=seat(Mode::livingRoom),tracked=seat(Mode::livingRoom,true);
+            CHECK(std::abs(seat(Mode::front,true)-base)<1.e-5f);
             CHECK(front<protectedRoom && protectedRoom<tracked && std::abs(tracked-base)<1.e-5f);
             std::printf("wizard=%d front=%g room=%g tracking=%g\n",applied,front,protectedRoom,tracked);
         }

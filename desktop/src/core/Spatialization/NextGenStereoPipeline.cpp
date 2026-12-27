@@ -29,10 +29,27 @@ bool Pipeline::installRoom(const VirtualRoomBank &bank) noexcept
     return true;
 }
 
+bool Pipeline::installMaster(const Beat::Bank& bank) noexcept
+{
+    if (!setBeatBank(bank)) return false;
+    // A single BRIR only calibrates the centre. Fade to dry at the edges or on pose loss.
+    constexpr int stride=4*Beat::activeTaps;
+    float taps[4*stride]{};
+    for (int cell : {0,1,3})
+        taps[cell*stride]=taps[cell*stride+3]=1.f;
+    for(int k=0;k<Beat::activeTaps;++k)
+        for(int s=0;s<2;++s)
+            for(int i=0;i<2;++i)
+                taps[2*stride+4*k+2*s+i]=bank.coefficient(s,k,i);
+    useMaster=master.prepare(48000,taps,Beat::activeTaps);
+    return useMaster;
+}
+
 bool Pipeline::setBeatBank(const Beat::Bank &bank) noexcept
 {
     if (!bank || bank.leftLatency() || bank.rightLatency() || !beat.setConfig(bank))
         return false;
+    useMaster=false;
     initialBeat = bank;
     hasBeat = true;
     return true;
@@ -119,7 +136,7 @@ void Pipeline::processSpace(float *l, float *r, int n, double yaw, double pitch)
     }
 }
 
-void Pipeline::processBeat(const float *l, const float *r, float *outL, float *outR, int n, bool allowed) noexcept
+void Pipeline::processBeat(const float *l, const float *r, float *outL, float *outR, int n, bool allowed, bool protect, float lateralMm) noexcept
 {
     if (!allowed)
     {
@@ -137,14 +154,15 @@ void Pipeline::processBeat(const float *l, const float *r, float *outL, float *o
     }
     if (!beatStarted)
     {
-        beat.reset();
+        if(useMaster)master.reset();else beat.reset();
         beatStarted = true;
     }
     for (int pos = 0; pos < n;)
     {
         const int count = (std::min)(B, n - pos);
         float a[B], b[B];
-        if (!beat.process(l + pos, r + pos, a, b, count))
+        if (!(useMaster ? master.process(l + pos,r + pos,a,b,lateralMm,!protect,count)
+                        : beat.process(l + pos, r + pos, a, b, count)))
             return;
         for (int i = 0; i < count; ++i)
         {

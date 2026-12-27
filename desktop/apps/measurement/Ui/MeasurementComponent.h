@@ -297,11 +297,11 @@ private:
     bool studioMode() const {return processorIntegrated&&pageMode!=PageMode::selectable;}
     void setStudioStep(int);
     void layoutStudio();
-    static constexpr int studioHeight=550;
+    static constexpr int studioHeight=662;
     int studioStep=1;
     juce::Component studioExpert;
     studio::Meters studioMeters;
-    studio::SweepSettings studioSettings;
+    studio::SweepSettings studioSettings,studioBand;
     studio::ChannelChoice studioChannel;
     studio::Button studioOutputs{"측정 출력 선택"};
     void syncStudio();

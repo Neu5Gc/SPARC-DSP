@@ -43,6 +43,7 @@ GeneratorSettingsComponent::GeneratorSettingsComponent()
     kindSelector.setTextWhenNothingSelected (juce::String::fromUTF8 ("새 방식 선택"));
     kindSelector.addItem (juce::String::fromUTF8 ("정규화 역필터"), inverseId);
     kindSelector.addItem ("RACE", raceId);
+    kindSelector.addItem ("BeatBACCH-SPARC Master", masterId);
     raceSelector.addItem (juce::String::fromUTF8 ("기본 감쇠·지연"), basicId);
     raceSelector.addItem (juce::String::fromUTF8 ("수동 감쇠·지연"), manualId);
     strengthSelector.addItem (juce::String::fromUTF8 ("약함 (0.001)"), 1);
@@ -52,7 +53,9 @@ GeneratorSettingsComponent::GeneratorSettingsComponent()
     kindSelector.onChange = [this]
     {
         const auto id = kindSelector.getSelectedId();
-        if (updating || (id != raceId && id != inverseId)) return;
+        if (updating || (id != raceId && id != inverseId && id != masterId)) return;
+        const bool changed=masterSelected!=(id==masterId);
+        masterSelected=id==masterId;
 
         // Only an explicit selection may replace an unavailable preset. Never
         // reinterpret the original parameters or label an old FIR as a new one.
@@ -65,7 +68,12 @@ GeneratorSettingsComponent::GeneratorSettingsComponent()
             next = generation::Settings {};
             next.kind = kind;
         }
-        commitEdit (next);
+        if(changed && next==settings)
+        {
+            updateControls();
+            if(onChange)onChange();
+        }
+        else commitEdit (next);
     };
     raceSelector.onChange = [this]
     {
@@ -122,7 +130,8 @@ void GeneratorSettingsComponent::setSettings (const generation::Settings& next)
         const juce::ScopedValueSetter<bool> guard (updating, true);
         settings = next;
         const bool available = generation::publicStereoSupported (settings);
-        kindSelector.setSelectedId (available ? static_cast<int> (settings.kind) + 1 : 0, juce::dontSendNotification);
+        if(!available || settings.kind!=generation::GeneratorKind::regularized)masterSelected=false;
+        kindSelector.setSelectedId (masterSelected ? masterId : available ? static_cast<int> (settings.kind) + 1 : 0, juce::dontSendNotification);
         if (available)
         {
             raceSelector.setSelectedId (static_cast<int> (settings.raceModel) + 1, juce::dontSendNotification);
@@ -197,8 +206,8 @@ void GeneratorSettingsComponent::updateControls()
     detailsButton.setButtonText (expanded ? juce::String::fromUTF8 ("설정 접기") : juce::String::fromUTF8 ("상세 설정"));
     raceLabel.setVisible (editing && race);
     raceSelector.setVisible (editing && race);
-    strengthLabel.setVisible (editing && ! race);
-    strengthSelector.setVisible (editing && ! race);
+    strengthLabel.setVisible (editing && !race && !masterSelected);
+    strengthSelector.setVisible (editing && !race && !masterSelected);
     for (auto* label : { &leftGainLabel, &rightGainLabel, &leftDelayLabel, &rightDelayLabel })
         label->setVisible (editing && manual);
     for (auto* control : { &leftGain, &rightGain, &leftDelay, &rightDelay })
@@ -216,6 +225,7 @@ void GeneratorSettingsComponent::updateControls()
                 : race ? juce::String::fromUTF8 (" · 기본 RACE로 경로별 감쇠와 지연을 설정합니다.")
                        : juce::String::fromUTF8 (" · 정규화 강도를 높이면 역필터의 과도한 증폭을 줄일 수 있습니다.");
     }
+    if(masterSelected)status=juce::String::fromUTF8("48 kHz 개인 BRIR · 스테레오는 Master V2, 통합 공간 재생은 정면 FIR를 사용합니다.");
     if (statusLabel.getText() != status)
     {
         cachedStatusWidth = -1;

@@ -9,7 +9,7 @@ namespace xtc
 {
 namespace
 {
-constexpr int outputPanelHeight = 302;
+constexpr int outputPanelHeight = 324;
 
 const auto panelBaseColour = juce::Colour (0xffd9d9d9);
 
@@ -74,7 +74,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
         // general output-routing matrix. Custom cell FIRs are separate.
         addAndMakeVisible (outputProcessingLabel);
         outputProcessingLabel.setComponentID ("outputProcessingStatus." + juce::String (channelIndex));
-        outputProcessingLabel.setFont (juce::FontOptions (13.0f));
+        outputProcessingLabel.setFont (juce::FontOptions (14.5f));
         outputProcessingLabel.setJustificationType (juce::Justification::centred);
         outputProcessingLabel.setBorderSize ({});
         outputProcessingLabel.setColour (juce::Label::textColourId, ui::accentColour());
@@ -88,20 +88,20 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
         outputPositionLabel.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.82f));
         outputPositionLabel.setColour (juce::Label::backgroundColourId, ui::controlBackgroundColour());
         outputPositionLabel.setJustificationType (juce::Justification::centred);
-        outputPositionLabel.setFont (juce::FontOptions (13.0f));
+        outputPositionLabel.setFont (juce::FontOptions (14.5f));
         outputPositionLabel.setInterceptsMouseClicks (false, false);
     }
 
-    gainSlider.setSliderStyle (juce::Slider::LinearVertical);
-    gainSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 40, 18);
+    gainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    gainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 32);
     gainSlider.setRange (-24.0, 24.0, 0.1);
     gainSlider.setTextValueSuffix (" dB");
     gainSlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
     gainSlider.setColour (juce::Slider::trackColourId, ui::accentColour());
     ui::styleSliderTextBox (gainSlider);
 
-    delaySlider.setSliderStyle (juce::Slider::LinearVertical);
-    delaySlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 40, 18);
+    delaySlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    delaySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 32);
     delaySlider.setRange (0.0, 999.0, 0.1);
     delaySlider.setTextValueSuffix (" ms");
     delaySlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffc26d32));
@@ -122,7 +122,7 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
         for (auto* label : { &gainLabel, &delayLabel })
         {
             addAndMakeVisible (*label);
-            label->setFont (juce::FontOptions (14.0f));
+            label->setFont (juce::FontOptions (15.0f));
             label->setJustificationType (juce::Justification::centred);
             label->setBorderSize ({});
             label->setColour (juce::Label::textColourId, ui::textColour());
@@ -172,7 +172,8 @@ ChannelPanelComponent::ChannelPanelComponent (RoutingComponent& ownerToUse, int 
 void ChannelPanelComponent::refreshProcessingStatus()
 {
     if (layer != ChannelLayer::hardwareOutput) return;
-    convolutionStatusLabel.setText (owner.buildConvolutionStatusText (layer, channelIndex), juce::dontSendNotification);
+    const auto firStatus=owner.buildConvolutionStatusText(layer,channelIndex);
+    convolutionStatusLabel.setText (firStatus=="No channel FIR"?juce::String::fromUTF8("채널 FIR 없음"):firStatus, juce::dontSendNotification);
     convolutionStatusLabel.setTooltip (owner.buildConvolutionStatusTooltip (layer, channelIndex));
     if(owner.isHardwareOutputMatrixOwned(channelIndex))
     {
@@ -180,7 +181,7 @@ void ChannelPanelComponent::refreshProcessingStatus()
         convolutionStatusLabel.setTooltip(juce::String::fromUTF8("개별 FIR 설정은 보관됩니다. 물리 출력 MIMO가 이 출력을 소유하면 개별 FIR를 사용하지 않습니다. 현재 설치 상태는 위의 처리 상태와 재생 상태에서 확인하세요."));
     }
     const auto status = owner.getHardwareOutputProcessingStatus (channelIndex);
-    outputProcessingLabel.setText (status.text, juce::dontSendNotification);
+    outputProcessingLabel.setText (status.text=="Renderer feed"?juce::String::fromUTF8("렌더러 출력"):status.text, juce::dontSendNotification);
     outputProcessingLabel.setTooltip (status.tooltip);
 }
 
@@ -191,7 +192,7 @@ void ChannelPanelComponent::refreshFromState()
     delaySlider.setValue (config.delayMs, juce::dontSendNotification);
 
     const auto convolutionStatus = owner.buildConvolutionStatusText (layer, channelIndex);
-    convolutionStatusLabel.setText (convolutionStatus, juce::dontSendNotification);
+    convolutionStatusLabel.setText (convolutionStatus=="No channel FIR"?juce::String::fromUTF8("채널 FIR 없음"):convolutionStatus, juce::dontSendNotification);
     convolutionStatusLabel.setTooltip (owner.buildConvolutionStatusTooltip (layer, channelIndex));
 
     const auto* convolutionConfig = &owner.routingState.outputChannels[(size_t) channelIndex].convolution;
@@ -267,7 +268,7 @@ void ChannelPanelComponent::paint (juce::Graphics& g)
     const auto outerBounds = getLocalBounds().toFloat().reduced (selectionHighlighted ? 2.0f : 1.0f);
     ui::paintRoundedPanel (g,
                            outerBounds,
-                           linkBackground,
+                           ui::cardColour().interpolatedWith(linkBackground,.08f),
                            selectionHighlighted ? ui::accentColour() : (hostOutline ? ui::accentColour().withAlpha (0.46f) : ui::textColour().withAlpha (0.28f)),
                            15.0f,
                            selectionHighlighted ? 3.5f : (hostOutline ? 1.6f : 1.2f));
@@ -288,24 +289,17 @@ void ChannelPanelComponent::resized()
         area.removeFromTop (10);
     }
 
-    auto firButtons=area.removeFromBottom(24);
+    auto firButtons=area.removeFromBottom(34);
     loadConvolutionButton.setBounds(firButtons.removeFromLeft((firButtons.getWidth()-6)/2));
     firButtons.removeFromLeft(6);clearConvolutionButton.setBounds(firButtons);
     area.removeFromBottom(4);convolutionStatusLabel.setBounds(area.removeFromBottom(28));
     area.removeFromBottom(6);
     auto footerArea = area.removeFromBottom (28);
-    auto sliderArea = area;
-    auto sliderWidth = (sliderArea.getWidth() - 10) / 2;
-    auto gainArea = sliderArea.removeFromLeft (sliderWidth);
-    sliderArea.removeFromLeft (10);
-    auto delayArea = sliderArea.removeFromLeft (sliderWidth);
-    if (layer == ChannelLayer::hardwareOutput)
-    {
-        gainLabel.setBounds (gainArea.removeFromTop (20));
-        delayLabel.setBounds (delayArea.removeFromTop (20));
-    }
-    gainSlider.setBounds (gainArea);
-    delaySlider.setBounds (delayArea);
+    auto gainArea=area.removeFromTop(area.getHeight()/2);
+    gainLabel.setBounds(gainArea.removeFromTop(21));
+    gainSlider.setBounds(gainArea.reduced(2,1));
+    delayLabel.setBounds(area.removeFromTop(21));
+    delaySlider.setBounds(area.reduced(2,1));
 
     auto footerRow = footerArea.removeFromBottom (24);
     auto buttonWidth = (footerRow.getWidth() - 6) / 2;

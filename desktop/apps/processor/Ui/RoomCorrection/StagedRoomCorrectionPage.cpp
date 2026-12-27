@@ -242,12 +242,15 @@ void StagedRoomCorrectionComponent::handleAsyncUpdate() { if (isShowing()) refre
 
 int StagedRoomCorrectionComponent::getPreferredContentHeight (int width) const noexcept
 {
-    return 76 + hardware.getPreferredContentHeight (std::max (0, width - 8)) + 18 + (width < 900 ? 458 : 0) + (stage == RoomCorrectionStage::crossover ? 820 : 660) + 24;
+    const int graph=width<900?482:width<1200?486:594;
+    const int console=hardware.getPreferredContentHeight(width<900?width-8:width>=1200?500:320);
+    return 76 + (width<900?graph+18+console:std::max(graph,console)) + 24
+        + (stage==RoomCorrectionStage::crossover?820:660);
 }
 void StagedRoomCorrectionComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::bodyColour()); g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     xtc::ui::drawText (g, pageTitle (stage), 4, 4, getWidth() - 8, 26, juce::Justification::left, false);
     g.setFont (juce::FontOptions (ui::bodyFontSize));
     const auto description = stage == RoomCorrectionStage::subIntegration
@@ -265,21 +268,16 @@ void StagedRoomCorrectionComponent::resized()
     const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("저역 보정"):juce::String::fromUTF8("타깃 응답");
     statusLabel.setText(base+(canonical?juce::String::fromUTF8("\n다음 작업은 상단 탭의 ")+destination+juce::String::fromUTF8("에서 계속하세요."):juce::String{}),juce::dontSendNotification);
     const auto width = std::max (0, getWidth() - 8);
-    const auto hardwareHeight = hardware.getPreferredContentHeight (width);
-    hardware.setBounds (4, 76, width, hardwareHeight);
-    const auto top = hardware.getBottom() + 18;
-    const auto editorHeight = stage == RoomCorrectionStage::crossover ? 820 : 660;
-    juce::Rectangle<int> controls;
-    if (getWidth() >= 900)
-    {
-        plot.setBounds (4, top, std::max (0, width - 338), 356);
-        controls = { getWidth() - 324, top, 320, editorHeight };
-    }
-    else
-    {
-        plot.setBounds (4, top, width, 440);
-        controls = { 4, top + 458, width, editorHeight };
-    }
+    const bool wide=getWidth()>=900;
+    const int graphHeight=wide?(getWidth()<1200?486:594):482;
+    const int consoleWidth=wide?(getWidth()>=1200?500:320):width;
+    const int consoleHeight=hardware.getPreferredContentHeight(consoleWidth);
+    plot.setBounds(4,76,wide?width-consoleWidth-18:width,graphHeight);
+    hardware.setBounds(wide?getWidth()-consoleWidth-4:4,wide?76:plot.getBottom()+18,consoleWidth,consoleHeight);
+    const int editorHeight=stage==RoomCorrectionStage::crossover?820:660;
+    const bool beside=wide && consoleHeight<=100;
+    juce::Rectangle<int> controls(hardware.getX(),hardware.getBottom()+18,consoleWidth,editorHeight);
+    if(wide&&!beside)controls.setY(std::max(plot.getBottom(),hardware.getBottom())+32);
     const auto row = [&controls] (juce::Label& label, juce::Component& control)
     {
         label.setBounds (controls.removeFromTop (24)); control.setBounds (controls.removeFromTop (38)); controls.removeFromTop (8);
@@ -293,14 +291,16 @@ void StagedRoomCorrectionComponent::resized()
         if(stage==RoomCorrectionStage::crossover){row (crossoverLabel, frequency); row (orderLabel, order);}
     }
     if(stage!=RoomCorrectionStage::subIntegration)row (targetLabel, target);
+    if(beside && controls.getY()+170>plot.getBottom())
+        controls.setY(std::max(controls.getY(),plot.getBottom()+32));
     for (auto* button : { &generate, &useDelay, &apply, &exportPrediction, &next, &cancel })
         if (button->isVisible()) { button->setBounds (controls.removeFromTop (38)); controls.removeFromTop (6); }
     // Use the space below the graph so the guidance stays above the fold.
     if (stage == RoomCorrectionStage::correction && getWidth() >= 900)
     {
         const int height = ui::calculateEditorHeight (statusLabel.getText(), plot.getWidth(),
-                                                      statusLabel.getFont(), 64, 12, top + editorHeight - plot.getBottom() - 10);
-        statusLabel.setBounds (plot.getX(), plot.getBottom() + 10, plot.getWidth(), height);
+                                                      statusLabel.getFont(), 64, 12, editorHeight - 36);
+        statusLabel.setBounds (plot.getX(), plot.getBottom() + 32, plot.getWidth(), height);
     }
     else
         statusLabel.setBounds (controls);

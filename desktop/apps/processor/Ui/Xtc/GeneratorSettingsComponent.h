@@ -10,6 +10,11 @@ class GeneratorSettingsComponent final : public juce::Component
 {
 public:
     GeneratorSettingsComponent();
+    // Master is a live R3 stage over the regularized design. Keep legacy preset IDs stable.
+    static constexpr int masterId=100;
+    int selectedGenerator() const {return kindSelector.getSelectedId();}
+    void chooseGenerator(int id){kindSelector.setSelectedId(id,juce::sendNotificationSync);}
+    bool masterSelected=false,protectRoom=false;
     void setSettings (const generation::Settings&);
     generation::Settings getSettings() const { return settings; }
     void setInputContext (bool shared, bool measuredBundle, double motionRange, bool yaw);

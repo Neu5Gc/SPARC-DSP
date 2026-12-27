@@ -28,6 +28,8 @@ public:
         measurementSidebar
     };
 
+    juce::String inputSummary() const;
+    juce::String outputSummary() const;
     bool studioCompact=false;
     AudioDevicePanelComponent (AppStateStore&, AudioEngine&, LayoutMode = LayoutMode::options);
     ~AudioDevicePanelComponent() override;

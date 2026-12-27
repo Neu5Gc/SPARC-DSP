@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "MainComponent.h"
+#include "MasterXtcDesign.h"
 #include "../../../measurement/Ui/Common/StudioCards.h"
 #include "Ui/Spatial/SpatialRendererComponent.h"
 namespace xtc
@@ -37,45 +38,25 @@ class StudioXtc final:public juce::Component,private juce::Timer
             g.drawFittedText(description,16,39,getWidth()-30,getHeight()-46,juce::Justification::topLeft,2,.9f);
         }
     };
-    std::array<SeatCard,3> seats;
+    std::array<SeatCard,2> seats;
+    juce::ToggleButton tracking{studio::tr("머리 추적")};
+    juce::ComboBox generator;
+    bool master=false;
+    const DesignedFilterSet* published=nullptr;
     Mode mode=Mode::front;
     std::shared_ptr<BrirData> installed;
     bool modeReady=true;
-    // A bounded first-order inverse of the two measured cross paths.
-    // In reflective rooms reduce the correction as late energy increases.
     static Beat::Bank makeBank(const BrirData& data,bool protective)
     {
-        if(data.getSampleRate()!=48000)return {};
-        float matrix[4*Beat::activeTaps]{};
-        matrix[0]=matrix[3]=1.f;
-        const auto peak=[](const auto& v){
-            return int(std::max_element(v.begin(),v.end(),[](float a,float b){return std::abs(a)<std::abs(b);})-v.begin());
-        };
-        for(int input=0;input<2;++input)
-        {
-            const auto& direct=data.getChannel(ResponseChannel(input?0:3));
-            const auto& cross=data.getChannel(ResponseChannel(input?2:1));
-            if(direct.empty()||cross.empty())return {};
-            const int d=peak(direct),x=peak(cross),lag=x-d;
-            if(lag<0||lag>=Beat::activeTaps||std::abs(direct[d])<1.e-8f)return {};
-            double energy=0,late=0;
-            for(int k=0;k<int(cross.size());++k)
-            {
-                const double e=double(cross[k])*cross[k];
-                energy+=e;
-                if(k>x+96)late+=e;
-            }
-            const float limit=protective?float(.15/(1.+late/std::max(energy,1.e-15))):.30f;
-            matrix[4*lag+2-input]=-juce::jlimit(-limit,limit,cross[x]/direct[d]);
-        }
-        return Beat::Bank::certifyR3(matrix,std::size(matrix));
+        return master_xtc::makeBank(data,protective);
     }
     void updateSeat()
     {
-        for(int i=0;i<3;++i)seats[i].setToggleState(i==int(mode),juce::dontSendNotification);
-        const bool fixed=installed && mode!=Mode::tracking;
+        for(int i=0;i<2;++i)seats[i].setToggleState(master&&i==int(mode),juce::dontSendNotification);
+        const bool fixed=installed && master && expert.activeStaticFilters
+            && expert.activeStaticFilters->summary=="BeatBACCH-SPARC Master";
         const auto bank=fixed?makeBank(*installed,mode==Mode::livingRoom):Beat::Bank{};
-        modeReady=engine.selectListeningMode(mode,bank)&&(!fixed||bool(bank));
+        modeReady=engine.selectListeningMode(mode,bank,tracking.getToggleState())&&(!fixed||bool(bank));
         repaint();
     }
     studio::Button reset{"피크 초기화"},clear{"기록 초기화"};
@@ -105,7 +86,14 @@ class StudioXtc final:public juce::Component,private juce::Timer
         const auto current=(selection.xtc||selection.stereoXtc)&&!engine.isXtcBypassed()
             &&engine.hasActiveFilters()&&expert.isPersonalizedStaticModeSelected()&&!expert.designJobInFlight
             ?expert.getMeasurement():nullptr;
-        if(installed!=current){installed=current;updateSeat();}
+        auto& controls=expert.generatorControls;
+        generator.setEnabled(selection.editable&&!expert.designJobInFlight);
+        generator.setSelectedId(controls.selectedGenerator(),juce::dontSendNotification);
+        tracking.setEnabled(generator.isEnabled());
+        if(installed!=current || master!=controls.masterSelected || published!=expert.activeStaticFilters.get())
+        {
+            installed=current;master=controls.masterSelected;published=expert.activeStaticFilters.get();updateSeat();
+        }
         apply.setEnabled(selection.editable&&!expert.designJobInFlight);
         if(!draft&&!gain.isMouseButtonDown())gain.setValue(engine.studioGainDb(),juce::dontSendNotification);
     }
@@ -170,11 +158,10 @@ public:
     {
         for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&remove,&apply,&gain,&meters,&reset,&clear,&diagnosis,&advanced,&message})
             addAndMakeVisible(c);
-        const char* titles[]={"정면 초정밀","잔향 거실 보호","이동 추적 안전"};
+        const char* titles[]={"정면 초정밀","잔향 거실 보호"};
         const char* descriptions[]={"정면에 앉아 들을 때 좌우 소리를 가장 또렷하게 분리",
-                                    "거실 울림이 있어도 원래 음색을 자연스럽게 유지",
-                                    "고개를 움직이거나 추적이 끊겨도 끊김 없이 보호"};
-        for(int i=0;i<3;++i)
+                                    "거실 울림이 있어도 원래 음색을 자연스럽게 유지"};
+        for(int i=0;i<2;++i)
         {
             auto& button=seats[i];
             addAndMakeVisible(button);
@@ -182,9 +169,33 @@ public:
             button.setButtonText(studio::tr(titles[i]));
             button.description=studio::tr(descriptions[i]);
             button.setDescription(button.description);
-            button.setToggleState(i==0,juce::dontSendNotification);
-            button.onClick=[this,i]{mode=Mode(i);updateSeat();};
+            button.setTooltip(studio::tr("선택하면 BeatBACCH-SPARC Master로 설계합니다. 머리 추적 설정은 유지됩니다."));
+            button.setToggleState(false,juce::dontSendNotification);
+            button.onClick=[this,i]{
+                const bool changed=mode!=Mode(i);
+                mode=Mode(i);
+                expert.generatorControls.protectRoom=i==1;
+                if(!master)
+                    generator.setSelectedId(GeneratorSettingsComponent::masterId,juce::sendNotificationSync);
+                else if(changed)
+                {
+                    ++expert.designInputRevision;
+                    expert.queueAutoDesignRefresh();
+                }
+                updateSeat();
+            };
         }
+        addAndMakeVisible(generator);
+        generator.setComponentID("studio.xtc.generator");
+        generator.addItem(studio::tr("정규화 역필터"),1+int(generation::GeneratorKind::regularized));
+        generator.addItem("RACE",1+int(generation::GeneratorKind::race));
+        generator.addItem("BeatBACCH-SPARC Master",GeneratorSettingsComponent::masterId);
+        generator.setScrollWheelEnabled(false);
+        generator.onChange=[this]{expert.generatorControls.chooseGenerator(generator.getSelectedId());sync();};
+        addAndMakeVisible(tracking);
+        tracking.setComponentID("studio.xtc.tracking");
+        tracking.onClick=[this]{engine.setSeatTracking(tracking.getToggleState());};
+        tracking.setTooltip(studio::tr("두 음향 모드에서 독립적으로 켜고 끌 수 있습니다. 추적 입력은 장치 설정에서 연결하세요."));
         addChildComponent(expert);
         advanced.setComponentID("studio.xtc.expert");diagnosis.setComponentID("studio.xtc.diagnostics");
         load.setComponentID("studio.xtc.import");result.setComponentID("studio.xtc.result");
@@ -237,7 +248,7 @@ public:
     bool expanded() const {return advanced.getToggleState();}
     int preferredHeight(int width) const
     {
-        return 600+(diagnosis.getToggleState()?52:0)+(expanded()?expert.getPreferredContentHeight(width)+12:0);
+        return 666+(diagnosis.getToggleState()?52:0)+(expanded()?expert.getPreferredContentHeight(width)+12:0);
     }
     void resized() override
     {
@@ -245,27 +256,29 @@ public:
         const bool ready=bool(shown);
         load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
-        const int stride=(w-44+12)/3;
-        for(int i=0;i<3;++i)
+        generator.setBounds(128,218,juce::jmin(285,w/3),40);
+        tracking.setBounds(w/2+16,218,135,40);
+        const int stride=(w-44+12)/2;
+        for(int i=0;i<2;++i)
         {
             const int x=22+i*stride;
-            seats[i].setBounds(x,218,i==2?w-22-x:stride-12,90);
+            seats[i].setBounds(x,276,i==1?w-22-x:stride-12,90);
         }
         load.setBounds(centre-200,158,190,38);result.setBounds(centre+4,158,196,38);
         message.setBounds(20,194,w-40,22);
         remove.setBounds(w-140,104,120,38);gain.setBounds(116,158,w-336,38);apply.setBounds(w-200,158,178,38);
-        reset.setBounds(w-152,350,130,38);meters.setBounds(22,394,w-44,88);
-        diagnosis.setBounds(0,488,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,538,130,38);
-        advanced.setBounds(0,546+extra,w,48);
+        reset.setBounds(w-152,416,130,38);meters.setBounds(22,460,w-44,88);
+        diagnosis.setBounds(0,554,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,604,130,38);
+        advanced.setBounds(0,612+extra,w,48);
         expert.setVisible(expanded());
-        if(expanded())expert.setBounds(0,612+extra,w,expert.getPreferredContentHeight(w));
+        if(expanded())expert.setBounds(0,678+extra,w,expert.getPreferredContentHeight(w));
     }
     void paint(juce::Graphics& g) override
     {
         using namespace studio;
         const int w=getWidth();
         steps(g,{0,0,w,56},!shown?1:active?3:2,{"BRIR 소스 준비","설계 검토","재생 반영"});
-        card(g,{0,70,w,256},shown?tr("설계 검토"):juce::String());
+        card(g,{0,70,w,322},shown?tr("설계 검토"):juce::String());
         if(!shown)
         {
             text(g,tr("BRIR 소스를 준비하세요"),{0,82,w,36},22,true,juce::Justification::centred);
@@ -278,8 +291,10 @@ public:
         }
         if(!modeReady&&shown)
             text(g,tr("응답의 형식과 좌우 도착 순서를 확인하세요."),{22,196,w-44,22},15,false,juce::Justification::centred);
-        card(g,{0,340,w,146},tr("실시간 출력 피크"));
-        if(diagnosis.getToggleState())text(g,counts,{22,536,w-190,40});
+        text(g,tr("필터 생성기"),{22,218,102,40},15,true);
+        text(g,tr(master?"두 모드에서 독립 설정":"아래 모드 선택 시 Master 사용"),{w/2+144,218,w/2-164,40},14);
+        card(g,{0,406,w,146},tr("실시간 출력 피크"));
+        if(diagnosis.getToggleState())text(g,counts,{22,602,w-190,40});
     }
 };
 }

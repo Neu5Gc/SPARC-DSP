@@ -289,6 +289,7 @@ public:
         return ui::AsioAttributionComponent::preferredHeight > 0 ? (width >= 360 ? 80 : 96) : 0;
     }
 
+    juce::String deviceName() const {return outputCombo.getText();}
     bool studioCompact=false;
     int getPreferredHeight (int width) const noexcept
     {
@@ -721,7 +722,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     };
     inputSettingsCard.setComponentID ("preferences-input-card");
     addAndMakeVisible (inputSettingsCard);
-    inputSettingsTitle.setText (juce::String::fromUTF8 ("재생 입력"), juce::dontSendNotification);
+    inputSettingsTitle.setText (juce::String::fromUTF8 ("음향 장치 · 입력"), juce::dontSendNotification);
     inputSettingsTitle.setFont (juce::FontOptions (17.0f, juce::Font::bold));
     inputSettingsTitle.setColour (juce::Label::textColourId, ui::textColour());
     inputSettingsCard.addAndMakeVisible (inputSettingsTitle);
@@ -826,7 +827,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     addOutputDeviceButton.onClick = [this] { addAuxOutputDevice(); };
     addAndMakeVisible (addOutputDeviceButton);
 
-    audioSelector = std::make_unique<OutputDeviceSelectorComponent> (juce::String::fromUTF8("기본 출력 장치"),
+    audioSelector = std::make_unique<OutputDeviceSelectorComponent> (juce::String::fromUTF8("음향 장치 · 출력"),
                                                                      audioEngine.getDeviceManager(),
                                                                      [this]
                                                                      {
@@ -892,6 +893,17 @@ AudioDevicePanelComponent::~AudioDevicePanelComponent()
     cancelPendingUpdate();
     audioEngine.removeChangeListener (this);
     audioEngine.getDeviceManager().removeChangeListener (this);
+}
+
+juce::String AudioDevicePanelComponent::inputSummary() const
+{
+    const auto device=loopbackDeviceCombo.isVisible()?loopbackDeviceCombo.getText():juce::String{};
+    return inputSourceCombo.getText()+(device.isNotEmpty()?"  ·  "+device:juce::String{});
+}
+juce::String AudioDevicePanelComponent::outputSummary() const
+{
+    const auto device=audioSelector?audioSelector->deviceName():juce::String{};
+    return device.isEmpty()?juce::String::fromUTF8("출력 장치 미연결"):device;
 }
 
 void AudioDevicePanelComponent::paint (juce::Graphics& g)

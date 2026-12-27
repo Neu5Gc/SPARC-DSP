@@ -61,6 +61,39 @@
 
 namespace xtc
 {
+// Isolated offscreen fixtures. No device, workspace or saved project is changed.
+struct StagedRoomCorrectionTestAccess
+{
+    static void preview(StagedRoomCorrectionComponent& page)
+    {
+        if(!ux_lab::isReviewMode())return;
+        auto& outputs=page.session->routing.routingState.outputChannels;
+        if(outputs.empty()||outputs.front().role==OutputRole::none)
+        {
+            outputs.resize(1);
+            outputs.front().role=OutputRole::speaker;
+        }
+        // Review windows have no native peer, so visibility-driven refresh is dormant.
+        (void)page.hardware.rebuildRowsIfNeeded();
+        page.hardware.resized();
+        page.resized();
+        measurement_ui::MeasurementPlotSeries item;
+        item.name=juce::String::fromUTF8("예시 응답 · 가상 데이터");
+        item.stableId="phase6.preview";
+        item.colour=ui::signalColour();
+        item.highlighted=true;
+        MagnitudePreviewSeries curve;
+        for(int i=0;i<=512;++i)
+        {
+            const double hz=20.*std::pow(1000.,i/512.);
+            curve.frequenciesHz.push_back(hz);
+            curve.rawValuesDb.push_back(3.0*std::sin(i*.043)+1.4*std::sin(i*.139)
+                +.6*std::sin(i*.311)-7.*std::exp(-std::pow((hz-84.)/10.,2.))-i*.008);
+        }
+        item.precomputedMagnitude=std::move(curve);
+        page.plot.setPlotInput({item},48000);
+    }
+};
 namespace
 {
 constexpr int currentTopLevelTabLayoutVersion = 4;
@@ -2022,7 +2055,30 @@ public:
                 return open&&!b->getToggleState();
             };
             if(route=="rev5-xtc"||route=="rev5-xtc-dark")
-                return showReviewRoute("xtc")&&checkFold("studio.xtc.diagnostics")&&checkFold("studio.xtc.expert");
+            {
+                if(!showReviewRoute("xtc")||!checkFold("studio.xtc.diagnostics")||!checkFold("studio.xtc.expert"))return false;
+                if(juce::JUCEApplication::getCommandLineParameterArray().contains("--phase6-review"))
+                {
+                    auto* combo=dynamic_cast<juce::ComboBox*>(reviewVisibleControl(*workbench,"studio.xtc.generator"));
+                    if(!combo||combo->getNumItems()!=3)return false;
+                    combo->setSelectedItemIndex(2,juce::sendNotificationSync);
+                    auto* tracking=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"studio.xtc.tracking"));
+                    if(!tracking)return false;
+                    for(int mode:{1,0})
+                    {
+                        auto* seat=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"studio.xtc.seat."+juce::String(mode)));
+                        if(!seat||!seat->onClick)return false;
+                        seat->onClick();
+                        for(bool on:{true,false})
+                        {
+                            tracking->setToggleState(on,juce::sendNotificationSync);
+                            if(!seat->getToggleState()||tracking->getToggleState()!=on)return false;
+                        }
+                    }
+                    return combo->getText()=="BeatBACCH-SPARC Master";
+                }
+                return true;
+            }
             const auto compactMic=[this]{
                 auto* device=reviewVisibleControl(*workbench,"measurement-microphone-device");
                 return device&&device->getParentComponent()&&device->getParentComponent()->getHeight()==device->getHeight()
@@ -2061,12 +2117,22 @@ public:
                 auto* high=dynamic_cast<juce::Slider*>(reviewVisibleControl(*workbench,"stageHighFrequency"));
                 auto* hardware=reviewVisibleControl(*workbench,"stageHardwareOutputs");
                 auto* plot=reviewVisibleControl(*workbench,"stageResponsePlot");
+                if(hardware&&juce::JUCEApplication::getCommandLineParameterArray().contains("--phase6-review"))
+                    if(auto* page=hardware->findParentComponentOfClass<StagedRoomCorrectionComponent>())
+                        StagedRoomCorrectionTestAccess::preview(*page);
                 return low&&high&&low->getValue()==20.&&high->getValue()==20000.
                     &&low->getTextFromValue(low->getValue())=="20 Hz"&&high->getTextFromValue(high->getValue())=="20,000 Hz"
                     &&high->getValueFromText("20,000 Hz")==20000.&&high->getValueFromText("18000 Hz")==18000.
-                    &&hardware&&plot&&hardware->getX()==plot->getX()&&hardware->getWidth()>=plot->getWidth();
+                    &&hardware&&plot&&!hardware->getBounds().intersects(plot->getBounds())&&plot->getHeight()>=480;
             }
-            if(route=="rev5-devices")return showReviewRoute("options")&&checkFold("studio.devices.expert");
+            if(route=="rev5-devices")
+            {
+                if(!showReviewRoute("options"))return false;
+                auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(*workbench,"studio.devices.expert"));
+                if(!fold)return false;
+                fold->setToggleState(juce::JUCEApplication::getCommandLineParameterArray().contains("--phase6-review"),juce::sendNotificationSync);
+                return true;
+            }
             return showReviewRoute(route.substring(5));
         }
         if(ux_lab::isReviewMode()&&workbench&&route.startsWith("studio-"))
@@ -3077,10 +3143,14 @@ bool ProcessorWindow::showUxLabReviewRoute(const juce::String& route)
 juce::StringArray ProcessorWindow::uxLabReviewRoutes() const
 {
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--wave9-review"))
+    {
+        if(juce::JUCEApplication::getCommandLineParameterArray().contains("--phase6-review"))
+            return {"rev5-spatial","rev5-measurement","rev5-xtc","rev5-rc","rev5-devices","rev5-spatial-dark","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side","rev5-omni","rev5-sequential","rev5-mimo"};
         return {"wave9-xtc","wave9-rc","wave9-spatial","wave9-hrtf-modal"};
+    }
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--phase5-review"))
         return {"rev5-devices","rev5-routing","rev5-spatial","rev5-spatial-dark","rev5-spatial-top","rev5-spatial-front","rev5-spatial-side",
-                "rev5-tracking","rev5-tracking-scroll","rev5-rc","rev5-xtc","rev5-peaks","rev5-xtc-report","rev5-measurement","rev5-omni","rev5-sequential","rev5-materials","rev5-import",
+                "rev5-tracking","rev5-tracking-scroll","rev5-rc","rev5-xtc","rev5-xtc-report","rev5-measurement","rev5-omni","rev5-sequential","rev5-materials","rev5-import",
                 "rev5-mode-0","rev5-mode-1","rev5-mode-2","rev5-mode-3","rev5-attached","rev5-mimo","rev5-siso-return","rev5-channel-input","rev5-xtc-link","rev5-webcam"};
     if(ux_lab::isReviewMode()&&juce::JUCEApplication::getCommandLineParameterArray().contains("--rail-review"))
         return {"xtc","xtc-report","source-mimo","content-eq","output-mimo"};

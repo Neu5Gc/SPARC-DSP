@@ -1767,7 +1767,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     const bool compact=fixedMicrophoneFamily&&engine.isProcessorIntegrated();
     const studio::SetupCards setupCards((width-16)/2,studioMic.contentHeight());
     page->setupHeight=setupCards.height;
-    const int top = compact?setupCards.bottom()+16:56+workflowHeight+12;
+    const int top = compact?setupCards.bottom()+(viewport.getHeight()>760?70:50):56+workflowHeight+12;
     page->cards[0] = { x, top, cardWidth, mappingHeight };
     page->cards[1] = { twoColumns ? x + cardWidth + 16 : x, twoColumns ? top : top + mappingHeight + 16, cardWidth, captureHeight };
     page->cards[2] = { x, juce::jmax(page->cards[0].getBottom(),page->cards[1].getBottom()) + 16, contentWidth, resultHeight };
@@ -1788,7 +1788,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     {
         layoutMappingRow (a.removeFromTop (mappingRowHeight (*directionLabels[i], a.getWidth(), 40)),
                           *directionLabels[i], *outputChannels[i], *outputTrims[i]);
-        auto angles=a.removeFromTop(36);
+        auto angles=a.removeFromTop(36).reduced(0,2);
         layoutMappingRow(angles,*angleLabels[i],*azimuths[i],*elevations[i]);
     }
     auto b = page->cards[1].reduced (20);
@@ -1832,7 +1832,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     if(compact)
     {
         const int half=(width-16)/2;
-        measureDirect.setBounds(half+36,setupCards.actionY(),half-146,38);stop.setBounds(width-116,setupCards.actionY(),96,38);
+        measureDirect.setBounds(half+36,setupCards.actionY()-6,half-146,44);stop.setBounds(width-116,setupCards.actionY()-6,96,44);
         status.setBounds(setupCards.statusBounds(half+36,half-40));
     }
     else

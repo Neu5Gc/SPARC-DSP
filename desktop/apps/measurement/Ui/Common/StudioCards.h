@@ -10,7 +10,7 @@ inline void text(juce::Graphics& g,const juce::String& t,Box box,float size=ui::
                  juce::Justification alignment=juce::Justification::centredLeft)
 {
     g.setColour(bold?ui::textColour():ui::mutedTextColour());
-    g.setFont(juce::FontOptions(juce::jlimit(ui::captionFontSize,bold?17.f:15.f,size),bold?juce::Font::bold:juce::Font::plain));
+    g.setFont(juce::FontOptions(juce::jlimit(ui::captionFontSize,bold?22.f:15.5f,size),bold?juce::Font::bold:juce::Font::plain));
     g.drawFittedText(t,box,alignment,1,.8f);
 }
 inline void card(juce::Graphics& g,Box box,const juce::String& title={})
@@ -63,9 +63,10 @@ class SweepSettings final:public juce::Component
     std::array<juce::Slider,2> edits;
     std::array<juce::Component::SafePointer<juce::Slider>,2> sources;
 public:
-    void bind(juce::Slider& seconds,juce::Slider& gain)
+    bool band=false;
+    void bind(juce::Slider& seconds,juce::Slider& gain,bool frequency=false)
     {
-        sources[0]=&seconds;sources[1]=&gain;
+        band=frequency;sources[0]=&seconds;sources[1]=&gain;
         for(size_t i=0;i<2;++i)
         {
             auto& control=edits[i];addAndMakeVisible(control);
@@ -90,7 +91,7 @@ public:
     }
     void paint(juce::Graphics& g) override
     {
-        text(g,tr("스윕 길이"),{0,0,78,38});text(g,tr("출력 레벨"),{0,44,78,38});
+        text(g,tr(band?"시작 Hz":"스윕 길이"),{0,0,78,38});text(g,tr(band?"종료 Hz":"출력 레벨"),{0,44,78,38});
     }
     void resized() override
     {
@@ -133,7 +134,7 @@ public:
 struct SetupCards
 {
     SetupCards(int cardWidth, int microphoneHeight)
-        : height(cardWidth < 400 || microphoneHeight > ui::controlHeight ? 346 : 324) {}
+        : height(microphoneHeight + (cardWidth < 400 ? 366 : 338)) {}
     const int height;
     int bottom() const { return 72 + height; }
     int actionY() const { return bottom() - 18 - ui::controlHeight; }

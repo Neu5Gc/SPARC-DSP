@@ -41,9 +41,9 @@ public:
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int height) override
-    { return juce::FontOptions (juce::jlimit (captionFontSize, bodyFontSize, height * 0.65f)); }
+    { return juce::FontOptions (juce::jlimit (secondaryFontSize, 15.f, height * 0.65f)); }
     juce::Font getComboBoxFont (juce::ComboBox&) override
-    { return juce::FontOptions (bodyFontSize); }
+    { return juce::FontOptions (15.f); }
     juce::Font getLabelFont (juce::Label& label) override
     { return label.getFont().withHeight (juce::jmax (secondaryFontSize, label.getFont().getHeight())); }
     juce::Font getPopupMenuFont() override

@@ -3,14 +3,14 @@ namespace xtc::adaptive
 {
 // Single owner. Configure while stopped. Copies four calibrated room/pinna
 // matrices [anchor, -50 mm, centre, +50 mm][tap][speaker][input].
-// Count per matrix is round(192 * rate / 48000). Pad final block to 128 frames.
+// Count per matrix is round(192 * rate / 48000). Process 1..128 frames per call.
 class MasterFlagshipV2Renderer final
 {
   public:
     bool prepare(int rate, const float *taps, int count) noexcept;
     bool setConfig(int rate, const float *taps, int count) noexcept;
     void reset() noexcept;
-    bool process(const float *l, const float *r, float *lo, float *ro, float mm, bool valid) noexcept;
+    bool process(const float *l, const float *r, float *lo, float *ro, float mm, bool valid, int frames=128) noexcept;
 
   private:
     struct Protection

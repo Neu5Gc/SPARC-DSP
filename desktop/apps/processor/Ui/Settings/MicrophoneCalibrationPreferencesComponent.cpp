@@ -83,7 +83,7 @@ MicrophoneCalibrationPreferencesComponent::~MicrophoneCalibrationPreferencesComp
 
 int MicrophoneCalibrationPreferencesComponent::getPreferredHeight (int width) const noexcept
 {
-    return width < 420 ? 284 : 222;
+    return width < 420 ? 284 : 182;
 }
 void MicrophoneCalibrationPreferencesComponent::paint (juce::Graphics& g)
 {
@@ -107,8 +107,9 @@ void MicrophoneCalibrationPreferencesComponent::resized()
         actions.removeFromLeft (16); clearButton.setBounds (actions);
     }
     area.removeFromTop (10);
-    useFrToggle.setBounds (area.removeFromTop (28));
-    conventionBox.setBounds (area.removeFromTop (30));
+    auto useRow=area.removeFromTop(30);
+    useFrToggle.setBounds(getWidth()<420?useRow:useRow.removeFromLeft(172));
+    conventionBox.setBounds(getWidth()<420?area.removeFromTop(30):useRow);
     area.removeFromTop (8); status.setBounds (area);
 }
 

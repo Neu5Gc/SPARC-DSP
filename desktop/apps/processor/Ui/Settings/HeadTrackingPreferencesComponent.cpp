@@ -365,15 +365,15 @@ int HeadTrackingPreferencesComponent::getPreferredHeight (int width) const noexc
 {
     const auto compact = width < compactCardWidth;
     const auto controlRowHeight = compact ? 22 + 4 + 34 : 34;
-    const auto headerHeight = 36 + 26 + 12 + 28 + 10;
-    const auto footerHeight = controlRowHeight + 14 + 36 + 10
+    const auto headerHeight = 36 + 26 + 8 + 32 + 6;
+    const auto footerHeight = controlRowHeight + 8 + 36 + 6
                             + (compact ? compactStatusHeight : wideStatusHeight);
     if (! isWebcamSourceSelected())
         return headerHeight + controlRowHeight + 14 + footerHeight;
 
     const auto cameraHeight = compact ? 22 + 4 + 34 + 8 + 34 + 10 : 22 + 4 + 34 + 10;
     const auto qualityHeight = compact ? 22 + 4 + 34 + 8 + 22 + 4 + 34 + 10 : 34 + 10;
-    const auto runtimeHeight = (compact ? 54 : 38) + 14;
+    const auto runtimeHeight = (compact ? 54 : 34) + 8;
     return headerHeight + cameraHeight + qualityHeight + runtimeHeight + footerHeight;
 }
 
@@ -393,7 +393,7 @@ void HeadTrackingPreferencesComponent::resized()
     const auto compact = getWidth() < compactCardWidth;
     auto area = getLocalBounds().reduced (18);
     title.setBounds (area.removeFromTop (26));
-    area.removeFromTop (12);
+    area.removeFromTop (8);
     auto sourceRow=area.removeFromTop(32);
     enabledToggle.setBounds(sourceRow.removeFromLeft(92));
     sourceLabel.setBounds(sourceRow.removeFromLeft(52));
@@ -444,8 +444,8 @@ void HeadTrackingPreferencesComponent::resized()
         }
         area.removeFromTop (10);
 
-        helperStatus.setBounds (area.removeFromTop (compact ? 54 : 38));
-        area.removeFromTop (14);
+        helperStatus.setBounds (area.removeFromTop (compact ? 54 : 34));
+        area.removeFromTop (8);
     }
     else
     {
@@ -476,11 +476,11 @@ void HeadTrackingPreferencesComponent::resized()
         staleTimeoutLabel.setBounds (timeoutRow.removeFromLeft (180));
         staleTimeoutEditor.setBounds (timeoutRow);
     }
-    area.removeFromTop (14);
+    area.removeFromTop (8);
 
     applyButton.setBounds (area.removeFromTop (36).removeFromLeft (
         juce::jmin (220, area.getWidth())));
-    area.removeFromTop (10);
+    area.removeFromTop (6);
     status.setBounds (area);
 }
 

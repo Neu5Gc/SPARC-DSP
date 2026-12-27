@@ -44,7 +44,8 @@ private:
     bool showsHeadphoneConnections() const;
     AudioDevicePanelComponent audioDevicePanel;
     studio::Button darkTheme{"다크"},lightTheme{"라이트"};
-    juce::Rectangle<int> displayCard;
+    juce::Rectangle<int> displayCard,deviceSummary;
+    studio::Button ioDetails{"음향 장치 · 입출력 상세 설정"};
     studio::Fold advanced{"고급 장치 설정"};
     BootModePanel bootModePanel;
     HeadTrackingPreferencesComponent headTrackingPreferences;

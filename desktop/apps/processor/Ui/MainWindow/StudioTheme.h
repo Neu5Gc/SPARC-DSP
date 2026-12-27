@@ -28,6 +28,7 @@ struct StudioTheme final : public SparcLookAndFeel
     }
     static juce::Font font(float size, const char* weight="Regular")
     {
+        size=juce::jmax(captionFontSize,size);
         static const auto styles=juce::Font::findAllTypefaceStyles(family());
         if(styles.contains(weight,true))return juce::FontOptions(family(),weight,size);
         const bool bold=juce::String(weight)=="Bold"||juce::String(weight)=="SemiBold";
@@ -50,7 +51,7 @@ struct StudioTheme final : public SparcLookAndFeel
     static void card(juce::Graphics& g,juce::Rectangle<int> bounds,const juce::String& label)
     {
         paintCard(g,bounds);
-        g.setColour(textColour());g.setFont(font(17.f,"SemiBold"));
+        g.setColour(textColour());g.setFont(font(18.f,"SemiBold"));
         g.drawFittedText(label,bounds.reduced(18,10).removeFromTop(26),juce::Justification::centredLeft,1);
     }
     juce::Button* createDocumentWindowButton(int type) override

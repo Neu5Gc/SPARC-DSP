@@ -125,8 +125,9 @@ public:
     bool installNextGenRoom(const spatial::VirtualRoomBank& bank) noexcept {return stereoPipeline->installRoom(bank);}
     bool installNextGenBeat(const StereoPipeline::Beat::Bank& bank) noexcept {return stereoPipeline->setBeatBank(bank);}
     bool setNextGenStereo(StereoPipeline::Config c) noexcept {return stereoPipeline->setConfig(c);}
-    enum class ListeningMode { front, livingRoom, tracking };
-    bool selectListeningMode(ListeningMode, const StereoPipeline::Beat::Bank&);
+    enum class ListeningMode { front, livingRoom };
+    void setSeatTracking(bool enabled) noexcept { trackSeat.store(enabled); }
+    bool selectListeningMode(ListeningMode, const StereoPipeline::Beat::Bank&, bool tracking=false);
     int personalProfile() const noexcept {return personal.selected.load();}
     void selectPersonalProfile(int id) noexcept
     {
@@ -449,7 +450,7 @@ private:
     std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
     PersonalStereo personal;
     std::atomic<bool> headphoneOutput{false};
-    std::atomic<bool> useStaticSeat{false};
+    std::atomic<bool> useStaticSeat{false}, trackSeat{true};
     std::atomic<unsigned> nextGenBits{NextGenDspSettings{}.bits()};
     std::atomic<std::uint64_t> nextGenSigma{head_tracking::PoseUncertaintySnapshot::invalid};
     head_tracking::RobustPoseTracker poseTracker;

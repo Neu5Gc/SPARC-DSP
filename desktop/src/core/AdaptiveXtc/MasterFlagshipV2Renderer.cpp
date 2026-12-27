@@ -153,26 +153,28 @@ void MasterFlagshipV2Renderer::convolve(float *lo, float *ro, int n, const Fir &
     }
 #endif
 }
-// Padded final block is the caller's responsibility. No history reset on pose loss.
+// Round SIMD reads within internal history only. No history reset on pose loss.
 bool MasterFlagshipV2Renderer::process(const float *l, const float *r, float *lo, float *ro, float mm,
-                                       bool valid) noexcept
+                                       bool valid, int frames) noexcept
 {
-    if (!length || !l || !r || !lo || !ro || lo == ro)
+    if (frames<1 || frames>B || !length || !l || !r || !lo || !ro || lo == ro)
         return false;
     select(mm, valid);
-    std::memcpy(x[0] + T, l, B * sizeof(float));
-    std::memcpy(x[1] + T, r, B * sizeof(float));
-    convolve(old[0], old[1], B, fir[1 - active]);
-    convolve(lo, ro, B, fir[active]);
+    std::memcpy(x[0] + T, l, frames * sizeof(float));
+    std::memcpy(x[1] + T, r, frames * sizeof(float));
+    float next[2][B];
+    const int padded=(frames+31)&~31;
+    convolve(old[0], old[1], padded, fir[1 - active]);
+    convolve(next[0], next[1], padded, fir[active]);
     for (int i = 0; i < 2; ++i)
     {
-        float *y = i ? ro : lo;
-        for (int k = 0; k < B; ++k)
-            bus[2 * k + i] = old[i][k] + fade[k] * (y[k] - old[i][k]);
-        std::memmove(x[i], x[i] + B, T * sizeof(float));
+        const float *y = next[i];
+        for (int k = 0; k < frames; ++k)
+            bus[2 * k + i] = old[i][k] + fade[(k+1)*B/frames-1] * (y[k] - old[i][k]);
+        std::memmove(x[i], x[i] + frames, T * sizeof(float));
     }
-    guard.process(bus, bus, B);
-    for (int k = 0; k < B; k++)
+    guard.process(bus, bus, frames);
+    for (int k = 0; k < frames; k++)
     {
         lo[k] = bus[2 * k];
         ro[k] = bus[2 * k + 1];

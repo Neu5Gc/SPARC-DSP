@@ -39,7 +39,7 @@ private:
     int loadGeneration = 0;
     bool loading = false;
     juce::String loadWarnings;
-    juce::Label title { {}, juce::String::fromUTF8 ("측정 마이크 FR 보정") };
+    juce::Label title { {}, juce::String::fromUTF8 ("음향 장치 · 측정 마이크 FR 보정") };
     juce::Label status;
     juce::TextButton loadButton { juce::String::fromUTF8 ("FR 파일 불러오기") };
     juce::TextButton clearButton { juce::String::fromUTF8 ("FR 보정 지우기") };

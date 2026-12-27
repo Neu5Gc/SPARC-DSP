@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "MasterXtcDesign.h"
 #include "Xtc/Processing/FdrpCentreDesign.h"
 #include "Xtc/Unavailable.h"
 #include "HeadTracking/SceneListenerAdapter.h"
@@ -164,6 +165,8 @@ public:
           geometry (std::move (geometryToUse)),
           settings (std::move (settingsToUse))
     {
+        master=owner->generatorControls.masterSelected;
+        protectRoom=owner->generatorControls.protectRoom;
     }
 
     JobStatus runJob() override
@@ -227,6 +230,9 @@ public:
                 else error=generated.error;
             }
             if(renderedFilters==nullptr) renderedFilters=std::make_shared<DesignedFilterSet>();
+            if(master && error.isEmpty() && (!measurement || !master_xtc::renderCentre(
+                    master_xtc::makeBank(*measurement,protectRoom),*renderedFilters)))
+                error=juce::String::fromUTF8("Master 설계에는 직접음과 반대쪽 귀의 도착 순서가 유효한 48 kHz 개인 BRIR가 필요합니다.");
             if (renderedFilters->isValid() && error.isEmpty())
                 preparedStaticInstall =
                     audioEngine->prepareStaticFilterInstall (*renderedFilters);
@@ -267,6 +273,7 @@ private:
     shared_dummy_head::Settings sharedDummyHeadSettings;
     shared_dummy_head::TrackingSettings geometry;
     adaptive::Settings settings;
+    bool master=false,protectRoom=false;
 };
 
 class MainComponent::HeadTrackedDesignJob final : public juce::ThreadPoolJob
@@ -3940,7 +3947,7 @@ void MainComponent::refreshDisplayedStatusText()
     if (activeStaticFilters != nullptr && activeStaticFilters->isValid())
     {
         const auto& filter = *activeStaticFilters;
-        statusText << "Installed: " << generation::name(filter.effectiveGenerator)
+        statusText << "Installed: " << (filter.summary=="BeatBACCH-SPARC Master"?filter.summary:generation::name(filter.effectiveGenerator))
                    << " | " << filter.filterLength << " taps | Delay "
                    << juce::String(1000.0 * filter.designDelaySamples / filter.sampleRate, 2) << " ms.";
         if (filter.generatorSettings.kind != filter.effectiveGenerator)

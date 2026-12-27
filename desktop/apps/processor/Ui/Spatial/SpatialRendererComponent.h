@@ -182,7 +182,7 @@ private:
     juce::Label assetsTitle, brirAssetLabel{{},"BRIR"}, orirAssetLabel{{},"ORIR"};
     juce::TextEditor brirAssets, orirAssets;
     std::unique_ptr<juce::Component> studioPlayback;
-    studio::Fold spaceExpert{"전문 공간 설정"};
+
     juce::TextButton viewSwitch;
     std::unique_ptr<SceneView> scene;
     std::unique_ptr<SceneInputEditor> sceneEditor;

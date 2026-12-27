@@ -41,6 +41,7 @@ public:
 
 private:
     friend struct ToneControlTestAccess;
+    friend struct StagedRoomCorrectionTestAccess;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void handleAsyncUpdate() override;
     [[nodiscard]] bool rebuildRowsIfNeeded();

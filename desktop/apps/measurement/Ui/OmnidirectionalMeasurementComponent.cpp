@@ -438,7 +438,7 @@ OmnidirectionalMeasurementComponent::OmnidirectionalMeasurementComponent (AppSta
     measurementOutputsTitle.setText (juce::String::fromUTF8("측정할 출력"), juce::dontSendNotification);
     measurementOutputsTitle.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     measurementOutputsTitle.setComponentID ("measurement.setup.outputs");
-    measurementOutputsHint.setFont (juce::FontOptions (14.0f));
+    measurementOutputsHint.setFont (juce::FontOptions (ui::bodyFontSize));
     measurementOutputsHint.setJustificationType (juce::Justification::topLeft);
     measurementOutputsHint.setMinimumHorizontalScale (1.0f);
     measurementOutputsHint.setComponentID ("measurement.setup.outputs.hint");

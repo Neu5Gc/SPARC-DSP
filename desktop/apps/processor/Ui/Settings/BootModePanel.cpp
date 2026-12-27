@@ -158,7 +158,7 @@ int bootPolicyHelperMain(const juce::String& command)
 }
 BootModePanel::BootModePanel(Runner run):runner(std::move(run))
 {
-    title.setText(juce::String::fromUTF8("가상 AVR / Windows 시작"),juce::dontSendNotification);title.setFont(juce::FontOptions(20,juce::Font::bold));
+    title.setText(juce::String::fromUTF8("가상 리시버 (Virtual AVR) · Windows 시작"),juce::dontSendNotification);title.setFont(juce::FontOptions(18,juce::Font::bold));
     const auto folder = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
                             .getSiblingFile ("Virtual AVR Test");
     driver.setEnabled (folder.getChildFile ("TESTING.ko.md").existsAsFile() && !ux_lab::isReviewMode());
@@ -244,12 +244,12 @@ void BootModePanel::paint(juce::Graphics& g){ui::paintCard(g,getLocalBounds());}
 void BootModePanel::resized()
 {
     auto a=getLocalBounds().reduced(18);
-    version.setBounds (a.removeFromTop (26));
-    auto links = a.removeFromTop (32);
+    auto links = a.removeFromBottom (32);
+    version.setBounds (a.removeFromBottom (26));
     updates.setBounds (links.removeFromLeft (links.getWidth() / 2));
     links.removeFromLeft (8);
     release.setBounds (links);
-    a.removeFromTop (12);
+    a.removeFromBottom (12);
     title.setBounds(a.removeFromTop(28));a.removeFromTop(6);running.setBounds(a.removeFromTop(24));saved.setBounds(a.removeFromTop(24));a.removeFromTop(8);
     auto row=a.removeFromTop(32);
     if(getWidth()<760){selection.setBounds(row);a.removeFromTop(8);refresh.setBounds(a.removeFromTop(32));}

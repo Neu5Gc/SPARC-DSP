@@ -12,14 +12,14 @@ namespace xtc
 namespace
 {
 constexpr int headerHeight = 52;
-constexpr int stripWidth = 128;
-constexpr int stripGap = 8;
+constexpr int minStripWidth = 220;
+constexpr int stripGap = 14;
 constexpr int horizontalInset = 18;
 constexpr int bottomInset = 18;
 
 int columnCount (int width) noexcept
 {
-    return juce::jlimit (1, 6, (width - horizontalInset * 2 + stripGap) / (stripWidth + stripGap));
+    return juce::jlimit (1, 6, (width - horizontalInset * 2 + stripGap) / (minStripWidth + stripGap));
 }
 
 std::vector<int> normalisedIndices (const std::vector<int>& indices)
@@ -68,15 +68,15 @@ void HardwareOutputProcessingComponent::paint (juce::Graphics& g)
 {
     ui::paintCard (g, getLocalBounds());
     g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    xtc::ui::drawText (g, juce::String::fromUTF8("채널별 개별 필터"), 16, 12, getWidth() - 32, 24,
+    g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    xtc::ui::drawText (g, juce::String::fromUTF8("스피커 필터  ·  밸런스와 지연"), 16, 12, getWidth() - 32, 24,
                 juce::Justification::left, false);
     if (rows.empty())
     {
         g.setColour (ui::textColour().withAlpha (0.7f));
         g.setFont (juce::FontOptions (ui::bodyFontSize));
-        xtc::ui::drawText (g, eligibleOutputIndices ? juce::String::fromUTF8("해당하는 장치 출력이 없습니다.") : juce::String::fromUTF8("사용 가능한 장치 출력이 없습니다."),
-                    horizontalInset, 40, getWidth() - horizontalInset * 2, 26,
+        xtc::ui::drawText (g, eligibleOutputIndices ? juce::String::fromUTF8("해당하는 장치 출력이 없습니다.") : juce::String::fromUTF8("미배정 스피커"),
+                    horizontalInset, 40, getWidth() - (deviceSettings.isVisible()?144:36), 28,
                     juce::Justification::left, false);
     }
 }
@@ -84,8 +84,9 @@ void HardwareOutputProcessingComponent::paint (juce::Graphics& g)
 void HardwareOutputProcessingComponent::resized()
 {
     deviceSettings.setVisible (rows.empty() && !eligibleOutputIndices && bool (deviceSettings.onClick));
-    deviceSettings.setBounds (horizontalInset + 254, 36, 108, 34);
-    const auto columns = columnCount (getWidth());
+    deviceSettings.setBounds (getWidth()-116, 38, 100, 34);
+    const auto columns = std::min (columnCount (getWidth()), std::max (1, (int) rows.size()));
+    const int stripWidth = std::max (1, (getWidth() - 2 * horizontalInset + stripGap) / columns - stripGap);
     for (size_t index = 0; index < rows.size(); ++index)
     {
         auto& row = *rows[index];

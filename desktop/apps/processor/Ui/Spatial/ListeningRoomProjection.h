@@ -50,12 +50,28 @@ public:
         const double floor = -halfRoomHeight*extent, ceiling = halfRoomHeight*extent;
         const auto line = [&](Position a, Position b)
         { g.drawLine(juce::Line<float>(project(a), project(b)), 1.f); };
-        const auto ink=ui::studioDark?ui::metaColour():ui::accentColour();
+        const auto ink=ui::studioColour(0xff59616c,0xffa4b2c4);
+        const auto surface=[&](Position a,Position b,Position c,Position d,juce::Colour tint)
+        {
+            juce::Path p;
+            p.startNewSubPath(project(a));p.lineTo(project(b));p.lineTo(project(c));p.lineTo(project(d));p.closeSubPath();
+            g.setGradientFill(juce::ColourGradient(tint.darker(.08f),project(a),tint,project(c),false));
+            g.fillPath(p);
+        };
+        const double back=std::cos(yaw)>=0?depth:-depth;
+        const double side=std::sin(yaw)>=0?-width:width;
+        surface({-width,floor,back},{width,floor,back},{width,ceiling,back},{-width,ceiling,back},
+                ui::studioColour(0xfffafafb,0xff202936));
+        surface({side,floor,-depth},{side,floor,depth},{side,ceiling,depth},{side,ceiling,-depth},
+                ui::studioColour(0xfff3f4f6,0xff19212c));
+        if(back>0)
+            surface({-.6*extent,0,depth},{.6*extent,0,depth},{.6*extent,.55*extent,depth},{-.6*extent,.55*extent,depth},
+                    ui::studioColour(0xffffffff,0xff384859));
         juce::Path plane;
         plane.startNewSubPath(project({-width,floor,-depth}));
         plane.lineTo(project({width,floor,-depth}));plane.lineTo(project({width,floor,depth}));
         plane.lineTo(project({-width,floor,depth}));plane.closeSubPath();
-        g.setColour(ui::studioColour(0xffedf1f6,0xff18232f));g.fillPath(plane);
+        g.setGradientFill(juce::ColourGradient(ui::studioColour(0xffdcdee1,0xff151b24),project({0,floor,back}),ui::studioColour(0xfff3f4f6,0xff242c38),project({0,floor,-back}),false));g.fillPath(plane);
         for(int i=-7;i<=7;++i)
         {
             g.setColour(ink.withAlpha(i==0?.27f:i%2?.07f:.12f));
@@ -84,26 +100,23 @@ public:
     {
         const auto centre=project({0,0,0});
         const auto anchor=project({0,-halfRoomHeight*extent,0});
-        const float r=juce::jlimit(13.f,32.f,float(.213*sceneScale()));
+        const float r=float(.18*sceneScale());
         const float shadow=std::max(3.f,1.45f*r*float(std::abs(std::sin(pitch))));
         g.setColour(ui::accentColour().withAlpha(.16f));
         g.fillEllipse(juce::Rectangle<float>(2.3f*r,shadow).withCentre(anchor));
         g.setColour(ui::metaColour().withAlpha(.42f));g.drawLine({centre,anchor},1.f);
 
-        // Intersect orthographic camera rays with the head, neck, pinnae and
-        // nose. A shared depth test hides the far ear even at steep pitches.
+        // Depth-test the geometric head and forward marker.
         const double cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
         const Position eye{sy*cp,sp,-cy*cp};
         struct Part {Position centre,radius;juce::Colour tint;};
         const auto shell=ui::studioColour(0xff456885,0xff9bbcd1);
-        const auto ear=ui::studioColour(0xff274867,0xff507892);
+        const auto neck=ui::studioColour(0xff274867,0xff507892);
         const Part parts[]={
-            {{0,-1.05,-.14},{.48,.62,.46},ear},
+            {{0,-1.05,-.14},{.48,.62,.46},neck},
             {{0,.06,0},{.83,1.12,.98},shell},
             {{0,-.36,.34},{.70,.72,.67},shell},
-            {{0,-.12,1.0},{.18,.28,.30},ui::signalColour()},
-            {{-.84,-.07,.02},{.21,.42,.25},ear},{{.84,-.07,.02},{.21,.42,.25},ear},
-            {{-.97,-.05,.03},{.105,.27,.15},shell},{{.97,-.05,.03},{.105,.27,.15},shell}};
+            {{0,-.12,1.0},{.18,.28,.30},ui::signalColour()}};
         const int side=2*int(std::ceil(1.85*r));
         juce::Image image(juce::Image::ARGB,side*2,side*2,true);
         juce::Image::BitmapData pixels(image,juce::Image::BitmapData::writeOnly);
@@ -159,7 +172,7 @@ public:
         const auto normal=fromPose(azimuth,elevation,-1.);
         const auto right=fromPose(azimuth-90.,0.,1.);
         const auto up=fromPose(azimuth,elevation+90.,1.);
-        const auto unit=juce::jlimit(7.,16.,.103*sceneScale())*extent/sceneScale();
+        const auto unit=.103*extent;
         auto vertex=[&](double x,double y,double z){
             return project({centre.x+unit*(right.x*x+up.x*y+normal.x*z),
                             centre.y+unit*(right.y*x+up.y*y+normal.y*z),

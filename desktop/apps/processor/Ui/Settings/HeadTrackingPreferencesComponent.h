@@ -97,7 +97,7 @@ private:
     // Product UI leaves this empty: runtime paths resolve relative to this app.
     juce::String helperExecutableOverride;
 
-    juce::Label title { {}, juce::String::fromUTF8("머리 추적 입력") };
+    juce::Label title { {}, juce::String::fromUTF8("헤드 트래킹 입력") };
     juce::Label description;
     juce::ToggleButton enabledToggle { juce::String::fromUTF8("사용") };
     juce::Label sourceLabel { {}, juce::String::fromUTF8("소스") };

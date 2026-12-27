@@ -33,7 +33,7 @@ inline juce::Colour primaryControlColour() { return accentColour(); }
 inline juce::Colour disabledControlColour() { return subtleColour(); }
 inline juce::Colour sliderControlColour() { return accentColour(); }
 inline juce::Colour okColour() { return studioColour(0xff15803d,0xff70d4ac); }
-inline juce::Colour metaColour() { return studioColour(0xff64748b,0xff99a8ba); }
+inline juce::Colour metaColour() { return studioColour(0xff475569,0xff99a8ba); }
 inline juce::Colour strongBorderColour() { return studioColour(0xffc4cdd9,0xff3a495b); }
 inline juce::Colour readableControlFill (juce::Colour fill)
 {
@@ -51,8 +51,8 @@ inline constexpr int controlHeight = 38, controlGap = 8, sectionGap = 16;
 inline constexpr int primaryTabHeight = 44, secondaryTabHeight = 40;
 // Logical JUCE pixel heights, before Windows display scaling. Keep secondary
 // copy readable; only compact plot annotations use the smaller caption size.
-inline constexpr float controlRadius = 7.0f, bodyFontSize = 14.5f;
-inline constexpr float secondaryFontSize = 13.0f, captionFontSize = 13.0f;
+inline constexpr float controlRadius = 7.0f, bodyFontSize = 15.5f;
+inline constexpr float secondaryFontSize = 14.5f, captionFontSize = 13.5f;
 enum class ButtonRole { secondary, primary, danger };
 inline ButtonRole buttonRole (const juce::Button& button)
 { return (ButtonRole) (int) button.getProperties().getWithDefault ("sparc.buttonRole", (int) ButtonRole::secondary); }

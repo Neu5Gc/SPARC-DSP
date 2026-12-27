@@ -29,6 +29,7 @@ public:
         static Bank certifyR3(const float* matrix, std::size_t count) noexcept;
         static constexpr double r3Limit = 1.32;
         explicit operator bool() const noexcept { return upper > 0; }
+        float coefficient(int speaker, int tap, int input) const noexcept { return h[speaker][tap][input]; }
         double driveBound() const noexcept { return upper; }
         int leftLatency() const noexcept { return onset[0]; }
         int rightLatency() const noexcept { return onset[1]; }

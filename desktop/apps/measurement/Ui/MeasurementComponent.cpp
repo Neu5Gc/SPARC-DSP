@@ -597,7 +597,7 @@ public:
 
     bool refresh (bool scanDevices = false)
     {
-        if (ux_lab::isReviewMode()) {statusLabel.setText(juce::String::fromUTF8(requiredChannelCount==1?"마이크를 연결한 뒤 입력 한 개를 선택하세요.":"마이크를 연결한 뒤 좌우 입력을 선택하세요."),juce::dontSendNotification);return false;}
+        if (ux_lab::isReviewMode()) {statusLabel.setText(juce::String::fromUTF8(requiredChannelCount==1?"마이크를 연결한 뒤 입력 한 개를 선택하세요.":"양 귀 측정에는 서로 다른 마이크 입력 2개가 필요합니다. 모노 마이크는 무지향 측정에서 사용하세요."),juce::dontSendNotification);return false;}
         const juce::ScopedValueSetter<bool> scopedRefresh (refreshing, true);
         auto setup = manager.getAudioDeviceSetup();
         juce::StringArray inputChannelNames;
@@ -1334,6 +1334,8 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
         addAndMakeVisible(studioSettings);
         auto* omni=omnidirectionalComponent.get();
         studioMeters.mono=omni!=nullptr;
+        addAndMakeVisible(studioBand);
+        studioBand.bind(omni?omni->sweepStartSlider:sweepStartSlider,omni?omni->sweepEndSlider:sweepEndSlider,true);
         studioSettings.bind(omni?omni->durationSlider:sweepDurationSlider,omni?omni->gainSlider:sweepGainSlider);
         if(omni)
         {
@@ -1557,7 +1559,7 @@ void MeasurementComponent::syncStudio()
     studioRun.setEnabled(run.isEnabled());studioRun.setButtonText(run.getButtonText());
     studioNext.setEnabled(!busy&&(studioStep!=3||omni||bool(studioResult())));
     studioBack.setEnabled(!busy);
-    studioSettings.sync();
+    studioSettings.sync();studioBand.sync();
     if(omni)
     {
         studioChannel.sync();
@@ -1599,17 +1601,18 @@ void MeasurementComponent::layoutStudio()
         studioChannel.setBounds(20,first,half-40,38);
         studioOutputs.setBounds(20,first+55,half-40,38);
     }
+    studioBand.setVisible(capture);studioBand.setBounds(32,308,w-300,82);
     studioSettings.setVisible(setup);studioSettings.setBounds(half+36,cards.settingsY(),half-40,82);
     studioCheck.setVisible(setup);
     studioCheck.setBounds(half+36,cards.actionY(),half-40,38);
     studioMeters.setVisible(studioStep!=3);
     studioMeters.setBounds(setup?half+36:32,setup?118:154,setup?half-40:w-64,90);
     studioRun.setVisible(capture);studioRun.setBounds(w-214,345,180,38);
-    studioStatus.setBounds(setup?cards.statusBounds(half+36,half-40):studio::Box(32,247,w-64,74));
-    studioFold.setBounds(0,bottom+16,w,48);
-    studioNext.setVisible(!capture);studioNext.setBounds(w-176,bottom+80,176,38);
+    studioStatus.setBounds(setup?cards.statusBounds(half+36,half-40):studio::Box(32,247,w-64,58));
+    studioFold.setBounds(0,bottom+76,w,48);
+    studioNext.setVisible(!capture);studioNext.setBounds(w-244,bottom+14,244,44);
     studioNext.setButtonText(studio::tr(setup?"다음 단계로 →":omnidirectionalComponent?"결과 검토 →":"XTC에서 사용 →"));
-    studioBack.setVisible(!setup);studioBack.setBounds(0,bottom+80,140,38);
+    studioBack.setVisible(!setup);studioBack.setBounds(0,bottom+14,152,44);
     studioBack.setButtonText(studio::tr(capture?"이전 단계":"다시 준비"));
     if(!omnidirectionalComponent)studioStatus.setText(setup?studio::tr("좌우 마이크의 입력 신호를 확인하세요."):statusLabel.getText(),juce::dontSendNotification);
 }

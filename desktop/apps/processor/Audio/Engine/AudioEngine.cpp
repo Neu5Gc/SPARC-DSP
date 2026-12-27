@@ -182,13 +182,14 @@ struct AudioEngine::RoutingFrontEndRuntime
     InputStageProcessor inputStage, upper;
 };
 
-bool AudioEngine::selectListeningMode(ListeningMode mode,const StereoPipeline::Beat::Bank& bank)
+bool AudioEngine::selectListeningMode(ListeningMode,const StereoPipeline::Beat::Bank& bank,bool tracking)
 {
     // Bank certification runs before this short, control-thread publication.
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
-    const bool fixed=mode!=ListeningMode::tracking && bool(bank);
-    if(fixed && !installNextGenBeat(bank))return false;
+    const bool fixed=bool(bank);
+    if(fixed && !stereoPipeline->installMaster(bank))return false;
     if(!setNextGenStereo({StereoPipeline::Space::off,fixed}))return false;
+    trackSeat.store(tracking);
     useStaticSeat.store(fixed);
     return true;
 }
@@ -244,7 +245,7 @@ void AudioEngine::beginNextGenBlock(double now,bool measurement) noexcept
         spatial::ListenerRotation::fromDegrees(p.yawDegrees,p.pitchDegrees,p.rollDegrees);
     for(auto* graph:{spatialGraph.get(),previousSpatialGraph.get()})
         if(graph)graph->configureNextGen(callbackSettings.dualPathUpmixer,callbackSettings.fine32DynamicRenderer,
-            rotation,measurement);
+            graph->design().physicalXtc&&!trackSeat.load()?spatial::ListenerRotation{}:rotation,measurement);
 }
 
 // Only the control timer starts/collects jobs. A retired graph never receives
@@ -882,7 +883,9 @@ bool AudioEngine::enqueueSceneListener(const spatial::ListenerRotation& rotation
     if(!rotation.valid())return false;
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
     receiveListener({rotation});
-    const bool accepted=spatialGraph&&spatialGraph->enqueueListener(rotation);
+    const auto listener=spatialGraph&&spatialGraph->design().physicalXtc&&!trackSeat.load()
+        ?spatial::ListenerRotation{}:rotation;
+    const bool accepted=spatialGraph&&spatialGraph->enqueueListener(listener);
     if(previousSpatialGraph)previousSpatialGraph->enqueueListener(rotation);
     return accepted;
 }
@@ -893,6 +896,7 @@ bool AudioEngine::enqueueScenePhysicalListener(const std::shared_ptr<spatial::Sp
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
     if(graph!=spatialGraph||!graph->design().trackedField||!graph->design().physicalXtc)return false;
     receiveListener({rotation});
+    if(!trackSeat.load())return graph->enqueueListener({});
     if(!cell)return graph->enqueueListener(rotation);
     if(!staticStftProcessor||graph->design().physicalXtc!=staticStftProcessor->rmsCoefficients())return false;
     return graph->enqueuePhysicalListener(rotation,std::move(cell));
@@ -902,7 +906,9 @@ bool AudioEngine::enqueueSceneListenerPose(const spatial::ListenerPose& pose)
     if(!pose.valid())return false;
     const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
     receiveListener(pose);
-    const bool accepted=spatialGraph&&spatialGraph->enqueueListenerPose(pose);
+    const auto listener=spatialGraph&&spatialGraph->design().physicalXtc&&!trackSeat.load()
+        ?spatial::ListenerPose{}:pose;
+    const bool accepted=spatialGraph&&spatialGraph->enqueueListenerPose(listener);
     if(previousSpatialGraph)previousSpatialGraph->enqueueListenerPose(pose);
     return accepted;
 }
@@ -3417,10 +3423,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         &&!xtcBypassed.load()&&!staticFilterTransitionActive;
     if(!anchorAllowed)outputChainProcessor.resetAnchor();
     const bool anchorActive=anchorAllowed&&outputChainProcessor.renderAnchor(programBusBlock,postXtcBlock,
-        callbackPose,callbackSettings.anchorXtcRenderer&&!useStaticSeat.load());
+        callbackPose,callbackSettings.anchorXtcRenderer&&trackSeat.load()&&!useStaticSeat.load());
     if (stereoAllowed)
+    {
+        // Fail towards the dry stereo pair when the tracker loses the sweet spot.
+        const bool protect=trackSeat.load() && ((callbackPose.flags & head_tracking::PoseUncertaintySnapshot::invalid)
+            || std::abs(callbackPose.pose.yawDegrees)>15. || std::abs(callbackPose.pose.pitchDegrees)>15.);
         stereoPipeline->processBeat(programBusBlock.getReadPointer(0), programBusBlock.getReadPointer(1),
-            postXtcBlock.getWritePointer(0), postXtcBlock.getWritePointer(1), numSamples, anchorAllowed);
+            postXtcBlock.getWritePointer(0), postXtcBlock.getWritePointer(1), numSamples, anchorAllowed, protect,
+            trackSeat.load()?float(callbackPose.pose.xCentimetres*10.):0.f);
+    }
     if(!measurementActive && headphoneOutput.load() && !isPlaybackOutputHeld() && callbackSampleRate.load()==48000.
        && postXtcBlock.getNumChannels()>=2)
         personal.process(postXtcBlock.getWritePointer(0),postXtcBlock.getWritePointer(1),numSamples);

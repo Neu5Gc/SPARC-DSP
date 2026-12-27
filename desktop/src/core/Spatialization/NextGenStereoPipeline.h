@@ -1,4 +1,5 @@
 #pragma once
+#include "../AdaptiveXtc/MasterFlagshipV2Renderer.h"
 #include "../AdaptiveXtc/BeatBacchXtcRenderer.h"
 #include "DynamicVirtualRoomProcessor.h"
 #include "NearfieldDistanceProcessor.h"
@@ -25,6 +26,7 @@ class NextGenStereoPipeline final
         double distanceMetres = 2, leftCosine = 0;
     };
     bool prepare(double rate, int maxBlock) noexcept;
+    bool installMaster(const Beat::Bank&) noexcept;
     bool installRoom(const VirtualRoomBank &) noexcept;
     bool setBeatBank(const Beat::Bank &) noexcept;
     bool setConfig(Config) noexcept;
@@ -32,7 +34,7 @@ class NextGenStereoPipeline final
     // Audio owner. Call in order with the same frame count. processBeat
     // blends the parallel R3 result into an already rendered legacy output.
     void processSpace(float *l, float *r, int n, double yaw, double pitch) noexcept;
-    void processBeat(const float *l, const float *r, float *outL, float *outR, int n, bool allowed) noexcept;
+    void processBeat(const float *l, const float *r, float *outL, float *outR, int n, bool allowed, bool protect=false, float lateralMm=0) noexcept;
     int spaceDelay() const noexcept
     {
         return roomMix || nearMix ? 128 : 0;
@@ -58,6 +60,8 @@ class NextGenStereoPipeline final
     VirtualRoomBank roomBank;
     Beat::Bank initialBeat;
     float planar[2][B]{}, pairs[2 * B]{}, nearOut[2 * B]{}, roomOut[2 * B]{};
+    adaptive::MasterFlagshipV2Renderer master;
+    bool useMaster=false;
     int fill = 0, warm = 0, nearMix = 0, roomMix = 0, beatMix = 0, maximum = 0;
     bool hasRoom = false, hasBeat = false, started = false, beatStarted = false;
 };

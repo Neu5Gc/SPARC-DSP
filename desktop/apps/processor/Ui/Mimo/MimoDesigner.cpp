@@ -343,7 +343,7 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     tabs.setComponentID("mimo.steps");curveSelection.setComponentID("mimo.review.curve");phaseDisplay.setComponentID("mimo.review.phase");
     report.setComponentID("mimo.review.report");
     for(auto* label:{&heading,&description,&status})label->setMinimumHorizontalScale(1.f);
-    heading.setText(recipe["domain"].toString()=="source"?juce::String::fromUTF8("공간 · ORIR MIMO 설계"):juce::String::fromUTF8("출력 보정 · MIMO 설계"),juce::dontSendNotification);heading.setFont(juce::FontOptions(24.f,juce::Font::bold));
+    heading.setText(recipe["domain"].toString()=="source"?juce::String::fromUTF8("공간 · ORIR MIMO 설계"):juce::String::fromUTF8("룸 · 스피커 보정   /   MIMO"),juce::dontSendNotification);heading.setFont(juce::FontOptions(18.f,juce::Font::bold));
     const bool source=recipe["domain"].toString()=="source";
     reference.setButtonText(source?juce::String::fromUTF8("소스 응답의 시간·레벨 기준 확인"):juce::String::fromUTF8("공통 측정 시간·레벨 기준 확인"));
     reference.setTooltip(source?juce::String::fromUTF8("현재 ORIR와 BRIR 양 귀의 도달 표식·상대 레벨을 소스 설계 기준으로 사용함을 확인합니다. 미확인 상태도 계산·검토는 가능하지만 적용은 차단됩니다. 확인은 파일을 정렬하거나 레벨을 바꾸는 작업이 아니며 물리 시간 측정을 대신하지 않습니다.")
@@ -364,7 +364,7 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     reviewViewport->setComponentID("mimo.review.viewport");reviewViewport->setScrollBarsShown(true,false);
     reviewPage.setComponentID("mimo.review.page");
     reviewViewport->setViewedComponent(&reviewPage,false);
-    tabs.setOutline(0);tabs.addTab(juce::String::fromUTF8("1  측정"),ui::bodyColour(),&measurements,false);tabs.addTab(juce::String::fromUTF8("2  설계 설정"),ui::bodyColour(),&options,false);tabs.addTab(juce::String::fromUTF8("3  검토·적용"),ui::bodyColour(),reviewViewport,true);
+    tabs.setOutline(0);tabs.addTab(juce::String::fromUTF8("1  측정"),ui::bodyColour(),&measurements,false);tabs.addTab(juce::String::fromUTF8("2  타깃 응답 · 설계"),ui::bodyColour(),&options,false);tabs.addTab(juce::String::fromUTF8("3  필터 검토 · 적용"),ui::bodyColour(),reviewViewport,true);
     ui::styleSingleLineTextEditor(report);report.setMultiLine(true);report.setReadOnly(true);report.setScrollbarsShown(false);
     report.setFont(juce::Font(juce::FontOptions(ui::bodyFontSize)));
     curveSelection.onChange=[this]{if(review["curves"].isArray()){const int i=curveSelection.getSelectedId()-1;if(juce::isPositiveAndBelow(i,review["curves"].getArray()->size())){curves->setCurve(review["curves"].getArray()->getReference(i),(double)review["settings"]["correction_low_hz"],.65*(double)review["settings"]["support_high_hz"]);}}};curveSelection.setScrollWheelEnabled(false);
