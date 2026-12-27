@@ -575,7 +575,7 @@ private:
     std::unique_ptr<RoutingFrontEndRuntime> fadingFrontEndRuntime;
     WasapiLoopbackCapture loopbackCapture;
     std::vector<std::unique_ptr<AuxOutputDeviceSink>> auxOutputSinks;
-    juce::AudioBuffer<float> primaryTransportHistory;
+    std::unique_ptr<juce::AudioBuffer<float>> primaryTransportHistory;
     std::atomic<int> commonOutputPresentationFrames { 0 };
     std::uint64_t outputTransportSignature = 0;
     int primaryTransportDelay = 0, primaryTransportPosition = 0, primaryTransportValid = 0;

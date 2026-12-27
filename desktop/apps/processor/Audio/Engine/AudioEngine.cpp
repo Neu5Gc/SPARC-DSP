@@ -3051,19 +3051,30 @@ RealtimeAudioDiagnostics AudioEngine::getRealtimeAudioDiagnostics() const noexce
     diagnostics.lastTransportCallbackEpochMs = lastTransportCallbackEpochMs.load (std::memory_order_acquire);
     for (int attempt=0;attempt<3;++attempt)
     {
-        const auto before = transportEventSequence.load (std::memory_order_acquire);
+        const auto before = transportEventSequence.load (std::memory_order_seq_cst);
         if ((before & 1u) != 0) continue;
-        diagnostics.lastTransportChangeMs = lastTransportChangeMs.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryBufferFrames = lastPrimaryBufferFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDriverLatencyFrames = lastPrimaryDriverLatencyFrames.load (std::memory_order_relaxed);
-        diagnostics.lastLargestBufferFrames = lastLargestBufferFrames.load (std::memory_order_relaxed);
-        diagnostics.lastLargestDriverLatencyFrames = lastLargestDriverLatencyFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPresentationBeforeFrames = lastPresentationBeforeFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPresentationAfterFrames = lastPresentationAfterFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDelayBeforeFrames = lastPrimaryDelayBeforeFrames.load (std::memory_order_relaxed);
-        diagnostics.lastPrimaryDelayAfterFrames = lastPrimaryDelayAfterFrames.load (std::memory_order_relaxed);
-        diagnostics.lastTransportTransitionReason = lastTransportTransitionReason.load (std::memory_order_relaxed);
-        if (before == transportEventSequence.load (std::memory_order_acquire)) break;
+        const auto snapshot_lastTransportChangeMs = lastTransportChangeMs.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryBufferFrames = lastPrimaryBufferFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDriverLatencyFrames = lastPrimaryDriverLatencyFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastLargestBufferFrames = lastLargestBufferFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastLargestDriverLatencyFrames = lastLargestDriverLatencyFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPresentationBeforeFrames = lastPresentationBeforeFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPresentationAfterFrames = lastPresentationAfterFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDelayBeforeFrames = lastPrimaryDelayBeforeFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastPrimaryDelayAfterFrames = lastPrimaryDelayAfterFrames.load (std::memory_order_seq_cst);
+        const auto snapshot_lastTransportTransitionReason = lastTransportTransitionReason.load (std::memory_order_seq_cst);
+        if (before != transportEventSequence.load (std::memory_order_seq_cst)) continue;
+        diagnostics.lastTransportChangeMs = snapshot_lastTransportChangeMs;
+        diagnostics.lastPrimaryBufferFrames = snapshot_lastPrimaryBufferFrames;
+        diagnostics.lastPrimaryDriverLatencyFrames = snapshot_lastPrimaryDriverLatencyFrames;
+        diagnostics.lastLargestBufferFrames = snapshot_lastLargestBufferFrames;
+        diagnostics.lastLargestDriverLatencyFrames = snapshot_lastLargestDriverLatencyFrames;
+        diagnostics.lastPresentationBeforeFrames = snapshot_lastPresentationBeforeFrames;
+        diagnostics.lastPresentationAfterFrames = snapshot_lastPresentationAfterFrames;
+        diagnostics.lastPrimaryDelayBeforeFrames = snapshot_lastPrimaryDelayBeforeFrames;
+        diagnostics.lastPrimaryDelayAfterFrames = snapshot_lastPrimaryDelayAfterFrames;
+        diagnostics.lastTransportTransitionReason = snapshot_lastTransportTransitionReason;
+        break;
     }
     if(!audioDeviceRunning.load(std::memory_order_acquire))
     {
@@ -3600,7 +3611,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const auto trGainStep = (float) (numSamples / (0.02 * juce::jmax (1.0, callbackSampleRate.load())));
     currentTrGainLinear += juce::jlimit (-trGainStep, trGainStep, trGainTarget - currentTrGainLinear);
     const auto currentXtc=!unifiedScene&&isSpeakerModeActive()&&!xtcBypassed.load()&&staticStftProcessor->hasFilters()?staticStftProcessor->rmsReferenceCoefficients().get():nullptr;
-    const auto* acceptedRmsMatrices=outputMatrixRuntime.accepted(false).get();
+    const auto* acceptedRmsMatrices=outputMatrixRuntime.acceptedIdentity(false);
     const bool calibratedMatrices=rmsMatrices==acceptedRmsMatrices
         ||(rmsTransitionMatrices&&rmsTransitionMatrices==acceptedRmsMatrices&&(previousSpatialGraph||outputMatrixRuntime.transitionActive()));
     const bool preparedRmsRollback=preparedRmsSourceJob&&spatialFault.load()==1
@@ -3697,7 +3708,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     chainPeaks[7]=outputChainProcessor.intermediatePeaks()[0];chainPeaks[8]=outputChainProcessor.intermediatePeaks()[1];
     chainPeaks[9]=outputChainProcessor.getRuntimePeakBlock();
     const std::array<std::uintptr_t,5> chainKey{(std::uintptr_t)spatialGraph.get(),(std::uintptr_t)currentXtc,
-        (std::uintptr_t)outputMatrixRuntime.accepted(false).get(),(std::uintptr_t)routingPlanRevision.load(),(std::uintptr_t)((fixedPolicy&&fixedValid?1:0)|(spatialEnabled.load()?2:0))};
+        (std::uintptr_t)outputMatrixRuntime.acceptedIdentity(false),(std::uintptr_t)routingPlanRevision.load(),(std::uintptr_t)((fixedPolicy&&fixedValid?1:0)|(spatialEnabled.load()?2:0))};
     const bool chainReady=inputSettledAtBlockStart&&atmosProgrammeGain.isSettled()&&(spatialEnableMix==0.f||spatialEnableMix>=1.f)&&!measurementActive&&!isSpeakerOutputSuppressed()&&spatialFault.load()==0
         &&recentNonFiniteInputSamples.load()==0&&!staticFilterTransitionActive&&!outputMatrixRuntime.transitionActive()
         &&!outputChainProcessor.hasPendingRuntimeTransitions()&&spatialWarmup==0&&spatialGraphMix>=1.f
@@ -4190,77 +4201,101 @@ int AudioEngine::getAuxOutputChannelCountBefore (int index) const noexcept
 
 void AudioEngine::refreshOutputTransport (bool force)
 {
-    const juce::ScopedLock primaryLock (deviceManager.getAudioCallbackLock());
-    auto* primary = deviceManager.getCurrentAudioDevice();
-    const int block = primary != nullptr ? std::max (1, primary->getCurrentBufferSizeSamples()) : 512;
-    const int latency = primary != nullptr ? std::max (0, primary->getOutputLatencyInSamples()) : 0;
-    int largestBlock = block, largestLatency = latency;
-    int requiredPresentation = OutputTransportTiming::devicePresentationFloor (block, latency);
-    std::uint64_t signature = (std::uint64_t) block * 65537 + latency;
-    bool hasAux = false;
+    // Declare owners before the lock so retirement also runs unlocked.
+    std::unique_ptr<juce::AudioBuffer<float>> prepared;
     std::vector<std::pair<AuxOutputDeviceSink*, std::uint64_t>> timingSnapshots;
-    for (const auto& sink : auxOutputSinks)
+    for (;;)
     {
-        if (sink == nullptr || sink->getAssignedOutputChannelCount() <= 0) continue;
-        const auto timing = sink->getTimingSnapshot();
-        const auto revision = timing.revision;
-        timingSnapshots.emplace_back (sink.get(), revision);
-        hasAux = true;
-        largestBlock = std::max (largestBlock, timing.block);
-        largestLatency = std::max (largestLatency, timing.latency);
-        // Each device needs its own buffer headroom plus its driver delay.
-        // Combining the largest block of one device with the largest delay of
-        // another adds latency that neither output actually requires.
-        requiredPresentation = std::max (requiredPresentation,
-            OutputTransportTiming::devicePresentationFloor (timing.block, timing.latency));
-        signature = signature * 1099511628211ULL + revision + 1;
-    }
-    const int presentation = hasAux ? requiredPresentation : 0;
-    const int delay = hasAux ? presentation - latency : 0;
-    const int channels = std::max (1, getPrimaryOutputChannelCount());
-    const OutputTransportTiming::InstalledShape installed {
-        commonOutputPresentationFrames.load(), primaryTransportDelay,
-        primaryTransportHistory.getNumChannels(), outputTransportSignature
-    };
-    const OutputTransportTiming::InstalledShape requested {
-        presentation, delay, channels, signature
-    };
-    const auto transition = OutputTransportTiming::classifyTransition (
-        installed, requested, force);
-    if (! transition.publishAuxiliaryTiming) return;
+        const juce::ScopedLock primaryLock (deviceManager.getAudioCallbackLock());
+        if (timingSnapshots.capacity() < auxOutputSinks.size())
+        {
+            const auto count = auxOutputSinks.size();
+            const juce::ScopedUnlock unlock (deviceManager.getAudioCallbackLock());
+            timingSnapshots.reserve (count);
+            continue;
+        }
+        timingSnapshots.clear();
+        auto* primary = deviceManager.getCurrentAudioDevice();
+        const int block = primary != nullptr ? std::max (1, primary->getCurrentBufferSizeSamples()) : 512;
+        const int latency = primary != nullptr ? std::max (0, primary->getOutputLatencyInSamples()) : 0;
+        int largestBlock = block, largestLatency = latency;
+        int requiredPresentation = OutputTransportTiming::devicePresentationFloor (block, latency);
+        std::uint64_t signature = (std::uint64_t) block * 65537 + latency;
+        bool hasAux = false;
+        for (const auto& sink : auxOutputSinks)
+        {
+            if (sink == nullptr || sink->getAssignedOutputChannelCount() <= 0) continue;
+            const auto timing = sink->getTimingSnapshot();
+            const auto revision = timing.revision;
+            timingSnapshots.emplace_back (sink.get(), revision);
+            hasAux = true;
+            largestBlock = std::max (largestBlock, timing.block);
+            largestLatency = std::max (largestLatency, timing.latency);
+            // Each device needs its own buffer headroom plus its driver delay.
+            // Combining the largest block of one device with the largest delay of
+            // another adds latency that neither output actually requires.
+            requiredPresentation = std::max (requiredPresentation,
+                OutputTransportTiming::devicePresentationFloor (timing.block, timing.latency));
+            signature = signature * 1099511628211ULL + revision + 1;
+        }
+        const int presentation = hasAux ? requiredPresentation : 0;
+        const int delay = hasAux ? presentation - latency : 0;
+        const int channels = std::max (1, getPrimaryOutputChannelCount());
+        const OutputTransportTiming::InstalledShape installed {
+            commonOutputPresentationFrames.load(), primaryTransportDelay,
+            primaryTransportHistory ? primaryTransportHistory->getNumChannels() : 0, outputTransportSignature
+        };
+        const OutputTransportTiming::InstalledShape requested {
+            presentation, delay, channels, signature
+        };
+        const auto transition = OutputTransportTiming::classifyTransition (
+            installed, requested, force);
+        if (! transition.publishAuxiliaryTiming) return;
 
-    // This is a control boundary. Independent aux callbacks never take primaryLock.
-    // Do not join loopback here. All storage is prepared before callbacks resume.
-    if (transition.resetPrimaryHistory())
-    {
-        if (measurementSession.isMeasurementCaptureActive())
-            measurementSession.failMeasurementForDeviceLoss();
-        primaryTransportHistory.setSize (channels, std::max (1, delay + 1));
-        primaryTransportHistory.clear();
-        primaryTransportDelay = delay;
-        primaryTransportPosition = 0; primaryTransportValid = 0;
-        previousTransportCallbackMs = 0.0; previousTransportBlockSize = 0;
-        transportFadeSamples = hasAux ? 128 : 0;
-        publishedPrimaryTransportDelayFrames.store (delay, std::memory_order_release);
-        transportHistoryResetCount.fetch_add (1, std::memory_order_relaxed);
+        // This is a control boundary. Independent aux callbacks never take primaryLock.
+        // Do not join loopback here. All storage is prepared before callbacks resume.
+        if (transition.resetPrimaryHistory())
+        {
+            const int samples = std::max (1, delay + 1);
+            if (! prepared || prepared->getNumChannels() != channels
+                           || prepared->getNumSamples() != samples)
+            {
+                // Only the dimensions survive. Re-read devices, revisions and
+                // installed state on re-entry, even for a forced transition.
+                const juce::ScopedUnlock unlock (deviceManager.getAudioCallbackLock());
+                prepared = std::make_unique<juce::AudioBuffer<float>> (channels, samples);
+                prepared->clear();
+                continue;
+            }
+            if (measurementSession.isMeasurementCaptureActive())
+                measurementSession.failMeasurementForDeviceLoss();
+            primaryTransportHistory.swap (prepared);
+            primaryTransportDelay = delay;
+            primaryTransportPosition = 0; primaryTransportValid = 0;
+            previousTransportCallbackMs = 0.0; previousTransportBlockSize = 0;
+            transportFadeSamples = hasAux ? 128 : 0;
+            publishedPrimaryTransportDelayFrames.store (delay, std::memory_order_release);
+            transportHistoryResetCount.fetch_add (1, std::memory_order_relaxed);
+        }
+        else transportHistoryPreserveCount.fetch_add (1, std::memory_order_relaxed);
+        for (const auto& snapshot : timingSnapshots)
+            snapshot.first->setCommonPresentationFrames (presentation, snapshot.second);
+        commonOutputPresentationFrames.store (presentation);
+        outputTransportSignature = signature;
+        transportEventSequence.fetch_add (1, std::memory_order_seq_cst);
+        lastTransportChangeMs.store (juce::Time::currentTimeMillis(), std::memory_order_seq_cst);
+        lastPrimaryBufferFrames.store (block, std::memory_order_seq_cst);
+        lastPrimaryDriverLatencyFrames.store (latency, std::memory_order_seq_cst);
+        lastLargestBufferFrames.store (largestBlock, std::memory_order_seq_cst);
+        lastLargestDriverLatencyFrames.store (largestLatency, std::memory_order_seq_cst);
+        lastPresentationBeforeFrames.store (installed.presentationFrames, std::memory_order_seq_cst);
+        lastPresentationAfterFrames.store (presentation, std::memory_order_seq_cst);
+        lastPrimaryDelayBeforeFrames.store (installed.primaryDelayFrames, std::memory_order_seq_cst);
+        lastPrimaryDelayAfterFrames.store (delay, std::memory_order_seq_cst);
+        lastTransportTransitionReason.store ((int) transition.primary, std::memory_order_seq_cst);
+        transportEventSequence.fetch_add (1, std::memory_order_seq_cst);
+        return;
     }
-    else transportHistoryPreserveCount.fetch_add (1, std::memory_order_relaxed);
-    for (const auto& snapshot : timingSnapshots)
-        snapshot.first->setCommonPresentationFrames (presentation, snapshot.second);
-    commonOutputPresentationFrames.store (presentation);
-    outputTransportSignature = signature;
-    transportEventSequence.fetch_add (1, std::memory_order_acq_rel);
-    lastTransportChangeMs.store (juce::Time::currentTimeMillis(), std::memory_order_relaxed);
-    lastPrimaryBufferFrames.store (block, std::memory_order_relaxed);
-    lastPrimaryDriverLatencyFrames.store (latency, std::memory_order_relaxed);
-    lastLargestBufferFrames.store (largestBlock, std::memory_order_relaxed);
-    lastLargestDriverLatencyFrames.store (largestLatency, std::memory_order_relaxed);
-    lastPresentationBeforeFrames.store (installed.presentationFrames, std::memory_order_relaxed);
-    lastPresentationAfterFrames.store (presentation, std::memory_order_relaxed);
-    lastPrimaryDelayBeforeFrames.store (installed.primaryDelayFrames, std::memory_order_relaxed);
-    lastPrimaryDelayAfterFrames.store (delay, std::memory_order_relaxed);
-    lastTransportTransitionReason.store ((int) transition.primary, std::memory_order_relaxed);
-    transportEventSequence.fetch_add (1, std::memory_order_release);
 }
 
 bool AudioEngine::retireAvrInputHistory(int source,std::uint64_t epoch) noexcept
@@ -4330,15 +4365,15 @@ void AudioEngine::dispatchOutputTransport (juce::AudioBuffer<float>& source, flo
     }
     for (int sample = 0; sample < samples; ++sample)
     {
-        const auto read = (primaryTransportPosition + 1) % primaryTransportHistory.getNumSamples();
+        const auto read = (primaryTransportPosition + 1) % primaryTransportHistory->getNumSamples();
         for (int channel = 0; channel < channels; ++channel)
         {
             float value = 0.0f;
-            if (channel < primaryTransportHistory.getNumChannels())
+            if (channel < primaryTransportHistory->getNumChannels())
             {
                 if (primaryTransportValid >= primaryTransportDelay)
-                    value = primaryTransportHistory.getSample (channel, read);
-                primaryTransportHistory.setSample (channel, primaryTransportPosition,
+                    value = primaryTransportHistory->getSample (channel, read);
+                primaryTransportHistory->setSample (channel, primaryTransportPosition,
                     channel < source.getNumChannels() ? source.getSample (channel, sample) : 0.0f);
             }
             if (outputs != nullptr && outputs[channel] != nullptr) outputs[channel][sample] = value;

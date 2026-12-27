@@ -84,7 +84,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/LayoutSweepSequence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/HeadphoneRoomSimulation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirSourcePreparation.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirPeakCorrespondence.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Spatialization/BrirPeakCorrespondence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/BrirCorrespondenceAlignment.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/FilterLatency.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Spatialization/PerceptualField.cpp
@@ -132,7 +132,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenSeeFacePacketParser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenTrackUdpParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/OpenTrackUdpParser.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/YawCellSelector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/HeadTracking/YawCellSelector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/HeadTracking/YawCellSelector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Persistence/AppStateStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Persistence/HeadphonePresetLibrary.cpp
@@ -190,7 +190,7 @@ set(XTC_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/OmnidirectionalCorrectionDesigner.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionApplyRequest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionApplyRequest.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionTargetCurve.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/core/Measurements/RoomCorrectionTargetCurve.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionTargetCurve.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionWorkspace.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Measurements/RoomCorrectionWorkspace.h

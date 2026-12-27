@@ -102,6 +102,41 @@ int projectTimingAdvance (const BrirData& data, const juce::String& comment)
     return safeAcquisitionAdvance (data, origin) >= advance ? advance : 0;
 }
 
+// The WAV decoder zero-fills short reads. Check the declared RIFF and
+// chunk bounds on the decoder's own stream before allocating sample buffers.
+bool hasCompleteWaveChunks (juce::InputStream& stream, juce::int64 frameBytes)
+{
+    char header[12];
+    if (! stream.setPosition (0) || stream.read (header, 12) != 12)
+        return false;
+    if (std::memcmp (header, "RF64", 4) == 0)
+        return true; // ds64 sizes are handled separately by the RF64 decoder.
+    if (std::memcmp (header, "RIFF", 4) != 0 || std::memcmp (header + 8, "WAVE", 4) != 0)
+        return false;
+
+    const auto end = juce::int64 { 8 } + juce::ByteOrder::littleEndianInt (header + 4);
+    if (end > stream.getTotalLength() || frameBytes <= 0)
+        return false;
+
+    bool foundData = false;
+    for (juce::int64 offset = 12; offset < end;)
+    {
+        if (end - offset < 8 || ! stream.setPosition (offset) || stream.read (header, 8) != 8)
+            return false;
+        const juce::int64 bytes = juce::ByteOrder::littleEndianInt (header + 4);
+        offset += 8 + bytes + (bytes & 1); // odd-sized chunks have a pad byte
+        if (offset > end)
+            return false;
+        if (std::memcmp (header, "data", 4) == 0)
+        {
+            if (bytes % frameBytes != 0)
+                return false;
+            foundData = true;
+        }
+    }
+    return foundData;
+}
+
 bool hasSafeBrirImportLayout (juce::int64 frames, unsigned int sourceChannels) noexcept
 {
     return sourceChannels >= 4
@@ -168,6 +203,15 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
     {
         result.error = "The measurement file has an invalid or unsupported layout.";
         return result;
+    }
+    if (reader->getFormatName() == juce::WavAudioFormat().getFormatName())
+    {
+        const auto frameBytes = (juce::int64) reader->numChannels * reader->bitsPerSample / 8;
+        if (reader->input == nullptr || ! hasCompleteWaveChunks (*reader->input, frameBytes))
+        {
+            result.error = "The measurement WAV is truncated or has invalid chunk sizes.";
+            return result;
+        }
     }
     std::array<int, 4> sourceChannels { 0, 1, 2, 3 };
     spatial::SweepResponseMap mapping;

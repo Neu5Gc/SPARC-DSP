@@ -163,7 +163,8 @@ bool DSP::process(const float *l, const float *r, float *left, float *right, int
         int n = (std::min)(32 - start, frames - j);
         for (int i = 0; i < n; i++)
         {
-            Z x{l[j + i], r[j + i]};
+            const auto a = l[j + i], b = r[j + i];
+            Z x{std::isfinite(a) ? a : 0.f, std::isfinite(b) ? b : 0.f};
             delayed[i] = uniform ? Z{} : mid.tick(x) + late.tick(x) + tail.tick(x);
             head.tick(x, i == n - 1);
         }

@@ -22,14 +22,18 @@ void SpeakerProtectionProcessor::prepare(Config next) noexcept
 }
 void SpeakerProtectionProcessor::process(const float *in, float *out, int n) noexcept
 {
+    if (!in || !out) return;
     for (int i = 0; i < n; i++, in += 2, out += 2)
     {
+        // Sanitize before updating recursive state, including in-place processing.
+        const double sample[2] { std::isfinite(in[0]) ? in[0] : 0.f,
+                                 std::isfinite(in[1]) ? in[1] : 0.f };
         double displacement = 0, risk = 0;
         for (int j = 0; j < 2; j++)
         {
-            v[j] += c.pole * (in[j] - v[j]);
+            v[j] += c.pole * (sample[j] - v[j]);
             x[j] += c.pole * (v[j] - x[j]);
-            lp[j] += c.low * (in[j] - lp[j]);
+            lp[j] += c.low * (sample[j] - lp[j]);
             displacement = max(displacement, std::abs(x[j]) * c.dc);
             risk = max(risk, max(displacement / c.knee, std::abs(lp[j])));
         }
@@ -40,7 +44,7 @@ void SpeakerProtectionProcessor::process(const float *in, float *out, int n) noe
         double y[2], peak = .976;
         for (int j = 0; j < 2; j++)
         {
-            y[j] = in[j] + (g - 1) * lp[j];
+            y[j] = sample[j] + (g - 1) * lp[j];
             peak = max(peak, max(std::abs(y[j]), std::abs(1.5 * y[j] - .5 * prev[j])));
             prev[j] = y[j];
         }

@@ -41,6 +41,7 @@ bool HeadphoneHpTfProcessor::setConfig(const Profile &p) noexcept
 }
 void HeadphoneHpTfProcessor::process(const double *in, double *out, int frames) noexcept
 {
+    if (!in || !out) return;
     for (int i = 0; i < frames; ++i)
     {
         auto &a = paths[active];
@@ -50,7 +51,9 @@ void HeadphoneHpTfProcessor::process(const double *in, double *out, int frames) 
             b.cursor = b.cursor ? b.cursor - 1 : 79;
         for (int c = 0; c < 2; ++c)
         {
-            double x = in[2 * i + c], y = a.tick(x, c);
+            const double raw = in[2 * i + c];
+            const double x = std::isfinite(raw) ? raw : 0.0;
+            double y = a.tick(x, c);
             if (fade < fadeFrames)
             {
                 double t = double(fade) / (fadeFrames - 1);
