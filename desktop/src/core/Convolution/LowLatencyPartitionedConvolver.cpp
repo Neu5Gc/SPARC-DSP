@@ -2,16 +2,87 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+#include <intrin.h>
+#include <immintrin.h>
+#define XTC_CONV_WIDE
+#pragma float_control(precise, on, push)
+#endif
 
 namespace xtc::convolution
 {
+#ifdef XTC_CONV_WIDE
+namespace
+{
+// Dispatch once before audio starts. Keep the baseline translation unit at SSE2.
+const bool wide = [] {
+    int r[4];
+    __cpuid(r, 0);
+    if (r[0] < 7)
+        return false;
+    __cpuidex(r, 1, 0);
+    constexpr int required = (1 << 27) | (1 << 28);
+    if ((r[2] & required) != required || (_xgetbv(0) & 0xe6) != 0xe6)
+        return false;
+    __cpuidex(r, 7, 0);
+    return (r[1] & (1 << 16)) != 0;
+}();
+
+// Four independent complex products, retaining both rounding steps.
+__forceinline __m512d product(__m512d a, __m512d b) noexcept
+{
+    const auto x = _mm512_mul_pd(_mm512_permute_pd(a, 0), b);
+    const auto y = _mm512_mul_pd(_mm512_permute_pd(a, 255), _mm512_permute_pd(b, 85));
+    return _mm512_mask_sub_pd(_mm512_add_pd(x, y), 0x55, x, y);
+}
+
+template <class Z>
+__declspec(noinline) void butterflies(Z *z, const Z *tw, int size, bool inverse) noexcept
+{
+    static_assert(sizeof(Z) == 2 * sizeof(double));
+    const auto sign = _mm512_maskz_set1_epi64(inverse ? 0xaa : 0, INT64_MIN);
+    for (int n = 4; n < size; n *= 2)
+        for (int i = 0; i < size; i += 2 * n)
+            for (int j = 0; j < n; j += 4)
+            {
+                auto *base = z + i + j;
+                const auto a = _mm512_loadu_pd(base);
+                const auto w = _mm512_xor_si512(_mm512_loadu_si512(tw + n + j), sign);
+                const auto t = product(_mm512_loadu_pd(base + n), _mm512_castsi512_pd(w));
+                _mm512_storeu_pd(base, _mm512_add_pd(a, t));
+                _mm512_storeu_pd(base + n, _mm512_sub_pd(a, t));
+            }
+}
+
+template <class Z>
+__declspec(noinline) void accumulate(Z *tmp, const Z *z, const Z *d, const Z *m, int size) noexcept
+{
+    const auto sign = _mm512_maskz_set1_epi64(0xaa, INT64_MIN);
+    // DC wraps to itself. Leave it and the last three bins to scalar code.
+    for (int k = 1; k < size - 3; k += 4)
+    {
+        const auto reverse = _mm512_shuffle_f64x2(_mm512_loadu_pd(z + size - k - 3),
+                                                  _mm512_loadu_pd(z + size - k - 3), 0x1b);
+        const auto reflected = _mm512_castsi512_pd(_mm512_xor_si512(_mm512_castpd_si512(reverse), sign));
+        const auto sum = _mm512_add_pd(_mm512_loadu_pd(tmp + k), product(_mm512_loadu_pd(d + k), _mm512_loadu_pd(z + k)));
+        _mm512_storeu_pd(tmp + k, _mm512_add_pd(sum, product(_mm512_loadu_pd(m + k), reflected)));
+    }
+}
+} // namespace
+#endif
+
 using DSP = LowLatencyPartitionedConvolver;
 template <int H, int Start, int Stop> void DSP::Tier<H, Start, Stop>::fft(Z *z, bool inverse) const noexcept
 {
     for (int j = 0; j < N; j++)
         if (j < rev[j])
             std::swap(z[j], z[rev[j]]);
-    for (int n = 1; n < N; n *= 2)
+#ifdef XTC_CONV_WIDE
+    const int limit = wide ? 4 : N;
+#else
+    constexpr int limit = N;
+#endif
+    for (int n = 1; n < limit; n *= 2)
         for (int i = 0; i < N; i += 2 * n)
             for (int j = 0; j < n; j++)
             {
@@ -22,6 +93,10 @@ template <int H, int Start, int Stop> void DSP::Tier<H, Start, Stop>::fft(Z *z, 
                 z[i + j] = a + t;
                 z[i + j + n] = a - t;
             }
+#ifdef XTC_CONV_WIDE
+    if (wide)
+        butterflies(z, tw, N, inverse);
+#endif
 }
 
 // X = L + iR. The two real inputs are recovered from X[k] and conj(X[-k]).
@@ -74,7 +149,16 @@ template <int H, int Start, int Stop> void DSP::Tier<H, Start, Stop>::compute() 
     for (int p = 0; p < parts; p++)
     {
         const Z *z = hist[row];
-        for (int k = 0; k < N; k++)
+        int first = 0;
+#ifdef XTC_CONV_WIDE
+        if (wide)
+        {
+            tmp[0] = tmp[0] + direct[p][0] * z[0] + mirror[p][0] * Z{z[0].x, -z[0].y};
+            accumulate(tmp, z, direct[p], mirror[p], N);
+            first = N - 3;
+        }
+#endif
+        for (int k = first; k < N; k++)
         {
             const auto reflected = z[(N - k) & (N - 1)];
             tmp[k] = tmp[k] + direct[p][k] * z[k] + mirror[p][k] * Z{reflected.x, -reflected.y};
@@ -179,3 +263,6 @@ bool DSP::process(const float *l, const float *r, float *left, float *right, int
     return true;
 }
 } // namespace xtc::convolution
+#ifdef XTC_CONV_WIDE
+#pragma float_control(pop)
+#endif
