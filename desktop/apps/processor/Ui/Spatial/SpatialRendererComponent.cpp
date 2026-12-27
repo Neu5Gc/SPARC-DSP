@@ -315,7 +315,7 @@ public:
             room.drawDrop(g,p.position,p.id==selectedId);
             if(p.id==selectedId)
             {
-                const auto axis=room.project({0,0,0})-p.pixel;
+                const auto axis=room.project(room.listenerCentre)-p.pixel;
                 const juce::Point<float> spread(-axis.y*.28f,axis.x*.28f);
                 const auto end=p.pixel+axis*.82f;
                 juce::Path cone;
@@ -329,7 +329,7 @@ public:
         bool listenerDrawn=false;
         for(const auto& p:points)
         {
-            if(!listenerDrawn&&room.depthOf(p.position)>=0){room.drawListener(g);listenerDrawn=true;}
+            if(!listenerDrawn&&room.depthOf(p.position)>=room.depthOf(room.listenerCentre)){room.drawListener(g);listenerDrawn=true;}
             room.drawSpeaker(g,p.position,p.azimuth,p.elevation,p.id==selectedId);
         }
         if(!listenerDrawn)room.drawListener(g);
@@ -340,7 +340,7 @@ public:
             // Indicate direction independently of the calibrated speaker geometry.
             const auto p=sourcePoint();
             g.setColour(ui::signalColour());
-            g.drawLine(juce::Line<float>(room.project({0,0,0}),p),1.6f);
+            g.drawLine(juce::Line<float>(room.project(room.listenerCentre),p),1.6f);
             g.drawEllipse(p.x-10,p.y-10,20.f,20.f,2.f);
             g.fillEllipse(p.x-3,p.y-3,6.f,6.f);
         }
@@ -379,9 +379,9 @@ private:
         {return room.depthOf(a.position)<room.depthOf(b.position);});
         for(auto& p:points)
         {p.pixel=room.project(p.position);p.label={};}
-        const auto origin=room.project({0,0,0});
-        const auto waist=room.project({0,-.65*room.extent,0});
-        const auto listener=juce::Rectangle<float>(origin,waist).expanded(float(.32*room.sceneScale()),float(.38*room.sceneScale()));
+        const auto origin=room.project(room.listenerCentre);
+        const auto tip=room.project(room.gazeTip());
+        const auto listener=juce::Rectangle<float>(origin,tip).expanded(float(.19*room.sceneScale()));
         for(auto& p:points)
         {
             const auto pos=p.pixel.roundToInt();

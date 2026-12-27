@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SPARCDSP VERSION 0.7.11 LANGUAGES C CXX)
+project(SPARCDSP VERSION 0.8.0 LANGUAGES C CXX)
 
 set(SPARC_VERSION_SUFFIX "" CACHE STRING "Pre-release suffix appended to the numeric project version")
 if (SPARC_VERSION_SUFFIX STREQUAL "")
@@ -133,6 +133,8 @@ add_subdirectory(apps/processor)
 if(BUILD_TESTING)
     add_executable(desktop_receiver_test tests/ReceiverTest.cpp tests/RenderTest.cpp tests/XtcTest.cpp tests/TrackerInstallTest.cpp)
     target_link_libraries(desktop_receiver_test PRIVATE sparc_virtual_avr sparc_spatial_runtime)
+    target_sources(desktop_receiver_test PRIVATE tests/ListeningRoomProjectionTest.cpp)
+    add_test(NAME desktop_listening_room COMMAND desktop_receiver_test --listening-room)
     target_sources(desktop_receiver_test PRIVATE tests/BinauralBrirTest.cpp)
     add_test(NAME desktop_binaural_brir COMMAND desktop_receiver_test --binaural-brir)
     xtc_apply_common_definitions(desktop_receiver_test)

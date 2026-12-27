@@ -55,7 +55,7 @@ public:
     }
     juce::Rectangle<float> guideLabel(int angle) const
     {
-        const auto origin=project({0,0,0});
+        const auto origin=project(listenerCentre);
         return juce::Rectangle<float>(42.f,18.f).withCentre(origin+(guideEnd(angle)-origin)*.76f);
     }
     bool overlapsAngleGuide(juce::Rectangle<float> box) const
@@ -116,7 +116,7 @@ public:
         g.setFont(15.f);
         if(showsAngles())
         {
-            const auto origin=project({0,0,0});
+            const auto origin=project(listenerCentre);
             for(int angle : {0,-30,30,-110,110})
             {
                 const auto end=guideEnd(angle);
@@ -131,26 +131,43 @@ public:
                    juce::Justification::centred);
     }
 
+    static constexpr Position listenerCentre {0.,0.,0.};
+    Position ear(int side) const { return {side*.096*extent,0.,0.}; }
+    Position gazeTip() const { return {0.,0.,.42*extent}; }
+
     void drawListener(juce::Graphics& g) const
     {
-        const auto c=project({0,-halfRoomHeight*extent,0});
-        auto forward=project({0,-halfRoomHeight*extent,extent})-c;
-        const float length=forward.getDistanceFromOrigin();
-        forward=length>1.f?forward/length:juce::Point<float>{0.f,-1.f};
-        const juce::Point<float> right{-forward.y,forward.x};
-        juce::Path view;
-        view.startNewSubPath(c);
-        for(int i=-24;i<=24;++i)
+        const auto ink=ui::signalColour();
+        const Position right{1,0,0}, up{0,1,0}, forward{0,0,1};
+        const auto drawEar=[&](int side)
         {
-            const float angle=float(i)*.025f;
-            view.lineTo(c+(forward*std::cos(angle)+right*std::sin(angle))*46.f);
-        }
-        view.closeSubPath();
-        g.setColour(ui::signalColour().withAlpha(.18f));g.fillPath(view);
-        g.setColour(ui::signalColour());
-        g.drawEllipse(c.x-11,c.y-11,22,22,2.f);
-        g.drawLine(juce::Line<float>(c-right*15.f,c+right*15.f),2.f);
-        g.drawArrow(juce::Line<float>(c-forward*15.f,c+forward*38.f),2.f,12.f,10.f);
+            drawBox(g,ear(side),right,up,forward,{.018,.046,.031},ink.darker(.4f));
+        };
+        const auto drawGaze=[&]
+        {
+            drawBox(g,{0,0,.195*extent},right,up,forward,{.013,.013,.105},ink);
+            // Square pyramid with its axis on the zero-elevation centre line.
+            const double r=.062*extent, z=.30*extent;
+            const std::array<Position,4> base {{{-r,-r,z},{r,-r,z},{r,r,z},{-r,r,z}}};
+            const auto tip=project(gazeTip());
+            for(size_t i=0;i<base.size();++i)
+            {
+                juce::Path face;
+                face.startNewSubPath(project(base[i]));
+                face.lineTo(project(base[(i+1)%base.size()]));
+                face.lineTo(tip);
+                face.closeSubPath();
+                g.setColour(ink);
+                g.fillPath(face);
+            }
+        };
+        const int nearSide=depthOf(right)>0 ? 1 : -1;
+        const bool facingCamera=depthOf(forward)>0;
+        if(!facingCamera)drawGaze();
+        drawEar(-nearSide);
+        drawBox(g,listenerCentre,right,up,forward,{.084,.105,.094},ink);
+        drawEar(nearSide);
+        if(facingCamera)drawGaze();
     }
     void drawDrop(juce::Graphics& g,Position centre,bool selected) const
     {
@@ -165,14 +182,20 @@ public:
         const auto normal=fromPose(azimuth,elevation,-1.);
         const auto right=fromPose(azimuth-90.,0.,1.);
         const auto up=fromPose(azimuth,elevation+90.,1.);
-        const auto unit=.103*extent;
+        const auto ink=selected?ui::signalColour():ui::studioColour(0xff61758a,0xff8ca1b5);
+        drawBox(g,centre,right,up,normal,{.103*.74,.103,.103*.65},ink);
+    }
+
+private:
+    void drawBox(juce::Graphics& g,Position centre,Position right,Position up,Position normal,
+                 Position halfSize,juce::Colour ink) const
+    {
+        const auto unit=extent;
         auto vertex=[&](double x,double y,double z){
             return project({centre.x+unit*(right.x*x+up.x*y+normal.x*z),
                             centre.y+unit*(right.y*x+up.y*y+normal.y*z),
                             centre.z+unit*(right.z*x+up.z*y+normal.z*z)});
         };
-        const auto ink=selected?ui::signalColour():ui::studioColour(0xff61758a,0xff8ca1b5);
-        constexpr double x=.74,y=1.,z=.65;
         auto face=[&](Position axis,double sign,auto a,auto b,auto c,auto d){
             juce::Path p;
             p.startNewSubPath(a);p.lineTo(b);p.lineTo(c);p.lineTo(d);p.closeSubPath();
@@ -180,6 +203,7 @@ public:
             g.setColour(light>0?ink.brighter(.62f*light):ink.darker(-.68f*light));
             g.fillPath(p);
         };
+        const auto [x,y,z]=halfSize;
         const double u=depthOf(right)>0?1.:-1.,v=depthOf(up)>0?1.:-1.,w=depthOf(normal)>0?1.:-1.;
         face(right,u,vertex(u*x,-y,-z),vertex(u*x,y,-z),vertex(u*x,y,z),vertex(u*x,-y,z));
         face(up,v,vertex(-x,v*y,-z),vertex(x,v*y,-z),vertex(x,v*y,z),vertex(-x,v*y,z));

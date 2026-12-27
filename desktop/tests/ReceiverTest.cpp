@@ -55,8 +55,15 @@ void checkPublicXtc();
 void checkBinauralBrir();
 void checkTrackerInstall (const juce::File&);
 
+void checkListeningRoom(const char* directory);
+
 int main(int argc, char** argv) try
 {
+    if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--listening-room") == 0)
+    {
+        checkListeningRoom(argc == 3 ? argv[2] : nullptr);
+        return 0;
+    }
     if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--input-monitor") == 0)
     {
         checkInputMonitor (argc == 3 ? argv[2] : nullptr);
