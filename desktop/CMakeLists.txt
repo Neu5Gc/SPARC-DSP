@@ -168,5 +168,16 @@ if(BUILD_TESTING)
     # Fine32 writes its standalone parity fixture relative to the working directory.
     set_tests_properties(Fine32DynamicRendererTest PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(${rd_tests} PROPERTIES RUN_SERIAL TRUE)
-    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test ${rd_tests})
+    add_executable(desktop_mimo_siso_test tests/MimoSisoTest.cpp
+        apps/processor/Audio/Routing/OutputChainProcessor.cpp
+        apps/processor/Audio/Routing/OutputMimoRuntime.cpp
+        apps/processor/Audio/Routing/RoutingDsp.cpp
+        apps/processor/Audio/Routing/TrOutputProcessor.cpp)
+    target_link_libraries(desktop_mimo_siso_test PRIVATE sparc_spatial_runtime sparc_virtual_avr ole32 uuid)
+    xtc_apply_common_definitions(desktop_mimo_siso_test)
+    add_test(NAME desktop_mimo_siso COMMAND desktop_mimo_siso_test)
+    add_test(NAME workbench-route-context-check COMMAND ${CMAKE_COMMAND}
+        "-Dapp=$<TARGET_FILE:SPARCDSP>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/WorkbenchRoute.cmake")
+    set_tests_properties(workbench-route-context-check PROPERTIES RUN_SERIAL TRUE TIMEOUT 450)
+    add_custom_target(sparc_public_check DEPENDS SPARCDSP desktop_receiver_test desktop_mimo_siso_test ${rd_tests})
 endif()

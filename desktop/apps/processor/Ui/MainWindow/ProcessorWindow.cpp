@@ -2383,7 +2383,6 @@ private:
         int originalSection=-1;
         std::uint64_t generation=0,editRevision=0,outputRevision=0,routingRevision=0;
         size_t index=0;bool passed=true;
-        juce::Component::SafePointer<juce::Button> openedSweep;
     };
     void reviewNarrowMeasurementRoutes()
     {
@@ -2424,18 +2423,6 @@ private:
                     else state->passed=false;
                 }
                 workbench->resized();
-                // The full six-control workflow lives behind the Studio fold.
-                // Open it through the user action before probing every control.
-                if(pages[i]==P::binauralMeasurement||pages[i]==P::roomMeasurement)
-                {
-                    auto* fold=dynamic_cast<juce::Button*>(reviewVisibleControl(tabs,"studio.sweep.expert"));
-                    if(!fold||!fold->isEnabled())state->passed=false;
-                    else if(!fold->getToggleState())
-                    {
-                        state->openedSweep=fold;
-                        fold->setToggleState(true,juce::sendNotificationSync);
-                    }
-                }
             }
             // Normal visibility/activation handlers may post the reviewed
             // owner's next coalesced update. Observe after that message turn;
@@ -2479,18 +2466,22 @@ private:
         }
         bool controlsReachable=true,localStatusFits=true;juce::Array<juce::var> controls;
         std::vector<std::pair<juce::Component::SafePointer<juce::Viewport>,juce::Point<int>>> positions;
-        const char* secondaryAction=i==0||i==3?"measurement.capture.levelCheck":"measurement.capture.stop";
-        for(const auto* id:{"measurement.setup.title","measurement.capture.title","measurement.review.title",
-            "measurement.capture.start",secondaryAction,"measurement.capture.state"})
+        // Studio replaced the expert fold with two separate screens. Visit
+        // both through navigation only, without starting a hardware capture.
+        const bool studio=i==0||i==3;
+        const char* standardIds[]={"measurement.setup.title","measurement.capture.title","measurement.review.title",
+            "measurement.capture.start","measurement.capture.stop","measurement.capture.state"};
+        const char* studioIds[]={"studio.sweep.settings","studio.sweep.levelCheck","studio.sweep.state","studio.sweep.next",
+            "studio.sweep.band","studio.sweep.start","studio.sweep.state","studio.sweep.back"};
+        const auto probe=[&](const char* id)
         {
-            auto* roomOwner=i==0&&roomCorrectionPage->measurementPage
-                ?roomCorrectionPage->measurementPage->getContent().getOmnidirectionalMeasurementComponent():nullptr;
-            // The fixed Omni wrapper retains its own empty binaural controls
-            // with these IDs. Inspect the actual mounted Omni children only.
-            auto* control=i==0?(roomOwner?roomOwner->findChildWithID(id):nullptr):reviewVisibleControl(tabs,id);
-            const bool ownerMatched=i!=0||(roomOwner&&control&&control->getParentComponent()==roomOwner
-                &&roomCorrectionPage->measurementTabs&&roomCorrectionPage->measurementTabs->roomSelected()
-                &&roomCorrectionPage->tabs.getCurrentTabIndex()==1);
+            auto* control=reviewVisibleControl(tabs,id);
+            const bool ownerMatched=i==0
+                ?roomCorrectionPage->measurementPage&&control
+                    &&control->getParentComponent()==&roomCorrectionPage->measurementPage->getContent()
+                    &&roomCorrectionPage->measurementTabs&&roomCorrectionPage->measurementTabs->roomSelected()
+                    &&roomCorrectionPage->tabs.getCurrentTabIndex()==1
+                :i!=3||tabs.getCurrentTabIndex()==1;
             bool visibleToTabs=control!=nullptr,reachesTabs=false;
             for(auto* parent=control;parent;parent=parent->getParentComponent())
             {
@@ -2515,13 +2506,13 @@ private:
                     &&bounds.getRight()<=viewport->getMaximumVisibleWidth();
                 viewport->setViewPosition(0,bounds.getY());
                 reachable=reachable&&viewport->getViewArea().contains(bounds)&&!viewport->getHorizontalScrollBar().isVisible();
-                if(juce::String(id)=="measurement.capture.state")
+                if(juce::String(id).endsWith(".state"))
                     if(auto* label=dynamic_cast<juce::Label*>(control))
                     {
                         const auto border=label->getBorderSize();
                         const auto required=ui::calculateTextHeight(label->getText(),(float)std::max(1,label->getWidth()-border.getLeftAndRight()),
                             label->getFont(),ui::textColour())+border.getTopAndBottom();
-                        localStatusFits=required<=label->getHeight();
+                        localStatusFits=localStatusFits&&required<=label->getHeight();
                     }
             }
             controlsReachable=controlsReachable&&reachable;
@@ -2536,27 +2527,22 @@ private:
             entry.getDynamicObject()->setProperty("contentBounds",content?content->getBounds().toString():juce::String{});
             entry.getDynamicObject()->setProperty("initialView",initialView.toString());
             entry.getDynamicObject()->setProperty("probedView",viewport?viewport->getViewArea().toString():juce::String{});
-            if(i==0&&roomCorrectionPage->measurementPage)
-                if(auto* omni=roomCorrectionPage->measurementPage->getContent().getOmnidirectionalMeasurementComponent())
-                {
-                    auto* retained=omni->findChildWithID(id);juce::Array<juce::var> ancestry;
-                    for(auto* parent=retained;parent;parent=parent->getParentComponent())
-                    {
-                        juce::var node(new juce::DynamicObject());node.getDynamicObject()->setProperty("id",parent->getComponentID());
-                        node.getDynamicObject()->setProperty("visible",parent->isVisible());node.getDynamicObject()->setProperty("bounds",parent->getBounds().toString());
-                        ancestry.add(node);if(parent==&tabs)break;
-                    }
-                    entry.getDynamicObject()->setProperty("retainedRoomControl",retained!=nullptr);
-                    entry.getDynamicObject()->setProperty("roomAncestry",ancestry);
-                }
             controls.add(entry);
-        }
-        for(auto& position:positions)if(position.first)position.first->setViewPosition(position.second);
-        if(auto* fold=state->openedSweep.getComponent())
+            if(studio&&(juce::String(id)=="studio.sweep.next"||juce::String(id)=="studio.sweep.back"))
+            {
+                auto* button=dynamic_cast<juce::Button*>(control);
+                if(reachable&&button&&button->isEnabled()&&button->onClick)button->onClick();
+                else controlsReachable=false;
+            }
+        };
+        if(studio)
         {
-            fold->setToggleState(false,juce::sendNotificationSync);
-            state->openedSweep=nullptr;
+            for(const auto* id:studioIds)probe(id);
+            controlsReachable=controlsReachable&&reviewVisibleControl(tabs,"studio.sweep.next")
+                &&!reviewVisibleControl(tabs,"studio.sweep.start");
         }
+        else for(const auto* id:standardIds)probe(id);
+        for(auto& position:positions)if(position.first)position.first->setViewPosition(position.second);
         const bool rowPassed=shellFits&&controlsReachable&&localStatusFits&&headphoneFirstOutputVisible;
         juce::var row(new juce::DynamicObject());auto* object=row.getDynamicObject();
         object->setProperty("page",names[i]);object->setProperty("passed",rowPassed);
@@ -2632,8 +2618,18 @@ private:
         const bool sectionOwnerMatches=ownerPage!=P::outputMatrix||roomCorrectionPage->tabs.getCurrentTabIndex()==4;
         const bool exclusiveToOtherOutput=!expectedApplicable&&(expectedPage==P::headphone||expectedPage==P::sourceMimo
             ||expectedPage==P::source||expectedPage==P::timing||expectedPage==P::correction||ownerPage==P::outputMatrix);
+        // Output MIMO is a dedicated editor, not a second visible correction tab.
+        // Programmatic dispatch deliberately leaves the editor closed. It must
+        // show the status and a way back to the selected correction menu.
+        auto* menu=dynamic_cast<juce::Button*>(reviewControl(*workbench,"workbench.menu.3"));
+        auto* back=dynamic_cast<juce::Button*>(reviewControl(*workbench,"workbench.method.0"));
+        const bool matrixPresentation=menu&&menu->isVisible()&&menu->getToggleState()
+            &&back&&back->isVisible()&&back->isEnabled()&&!back->getBounds().isEmpty()
+            &&!hostVisible&&reasonVisible&&reason->getText().trim().isNotEmpty()
+            &&!workbench->hasInlineFeatureEditor();
         const bool canonical=expectedPage==P::project?task==nullptr:task&&(expectedApplicable
-            ?task->isVisible()&&taskEnabled&&taskSelected
+            ?taskEnabled&&taskSelected&&(ownerPage==P::outputMatrix
+                ?!task->isVisible()&&matrixPresentation:task->isVisible())
             :!taskEnabled&&!hostVisible&&(exclusiveToOtherOutput?!task->isVisible():task->isVisible()&&reasonAvailable));
         const bool correctionActive=ui::SignalWorkbench::legacyPage(expectedPage)==2;
         const bool correctionAttached=roomCorrectionPage->getParentComponent()!=nullptr;
@@ -2663,6 +2659,8 @@ private:
         step.getDynamicObject()->setProperty("expectedApplicable",expectedApplicable);
         step.getDynamicObject()->setProperty("canonicalPredicatePassed",canonical);
         step.getDynamicObject()->setProperty("taskFound",task!=nullptr);
+        step.getDynamicObject()->setProperty("taskVisible",task&&task->isVisible());
+        step.getDynamicObject()->setProperty("matrixPresentation",matrixPresentation);
         step.getDynamicObject()->setProperty("taskEnabled",taskEnabled);step.getDynamicObject()->setProperty("taskSelected",taskSelected);
         step.getDynamicObject()->setProperty("reasonVisible",reasonVisible);step.getDynamicObject()->setProperty("reasonAvailable",reasonAvailable);step.getDynamicObject()->setProperty("reason",reasonText);
         step.getDynamicObject()->setProperty("hostVisible",hostVisible);

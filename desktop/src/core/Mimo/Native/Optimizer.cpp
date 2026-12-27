@@ -269,6 +269,29 @@ void configure (Column& column, const Dataset& d, const Model& m, const Problem&
         const int start = column.offsets[i];
         h.block (start, start, effort.rows(), effort.cols()).noalias() += m.s.regularization * effort;
     }
+    // Penalize primary correction energy preceding the baked direct arrival.
+    // Keep the direct pulse and helper timing unchanged. Build the causal
+    // prefix in the same normalized, whitened coordinates as the fit.
+    if (m.s.fir() && !m.s.source() && m.delay > 0)
+    {
+        const int i = d.primary[j];
+        const auto& map = column.maps[i]->map;
+        Mat prefix = Mat::Zero (m.delay, map.rows());
+        const auto& lp = m.basis.lowpassTaps;
+        const auto& eq = m.direct[i].taps;
+        const Vec impulse = convolve (lp.head (std::min (m.delay, int (lp.size()))),
+                                      eq.head (std::min (m.delay, int (eq.size()))));
+        for (int b = 0; b < map.rows(); ++b)
+        {
+            const int start = m.pathDelays(i,j) + b*m.basis.stride;
+            if (start >= m.delay) break;
+            const int count = std::min (m.delay-start, int (impulse.size()));
+            prefix.col (b).segment (start, count) = impulse.head (count) / problem.norm[b];
+        }
+        const Mat early = prefix * map;
+        const int offset = column.offsets[i];
+        h.block (offset, offset, map.cols(), map.cols()).noalias() += early.transpose() * early;
+    }
     Spectrum eig (h);
     column.vectors = std::move (eig.vectors);
     column.values = std::move (eig.values);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Mimo/MimoAuthoring.h"
+#include "MimoTestWav.h"
 #include "Persistence/LowbandMimoSerializer.h"
 #include "Spatialization/SourceOrirMimo.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -141,16 +142,55 @@ void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
     expect (prepared == (!source && bool (review["eligible"])), "Physical admission mismatch: " + String (reason));
     if (prepared)
     {
-        float l[128] {1}, r[128] {}, ol[128] {}, oright[128] {};
-        const float* ins[] {l,r}; float* outs[] {ol,oright};
-        double power = 0;
-        for (int block = 0; block < 32; ++block)
+        std::printf ("worst magnitude=%g dB phase=%g deg row=%g dB\n",
+                     double(review["magnitude_rms_db"]), double(review["phase_rms_deg"]), double(review["maximum_row_gain_db"]));
+        if (fir && juce::SystemStats::getEnvironmentVariable ("SPARC_MIMO_RENDER", {}) == "1")
         {
-            expect (processor.process (ins, 2, outs, 2, 128), "Failed physical MIMO process.");
-            l[0] = 0;
-            for (float v : ol) power += v*v;
+            processor.reset();
+            juce::Random random (2312);
+            juce::AudioBuffer<float> audio (2, 96000);
+            float l[128], r[128];
+            const float* ins[] {l,r};
+            for (int t=0; t<audio.getNumSamples(); t+=128)
+            {
+                for (int k=0; k<128; ++k)
+                {
+                    l[k]=.16f*(random.nextFloat()-.5f)+.05f*float(std::sin(2*juce::MathConstants<double>::pi*65*(t+k)/48000));
+                    r[k]=.16f*(random.nextFloat()-.5f);
+                }
+                float* outs[] {audio.getWritePointer(0,t), audio.getWritePointer(1,t)};
+                expect (processor.process (ins, 2, outs, 2, 128), "Native WAV render failed.");
+            }
+            xtc::test::writeMimoWav (audio, "native.wav");
         }
-        expect (std::isfinite (power) && power > 0, "No physical MIMO impulse.");
+        for (int input=0; input<2; ++input)
+        {
+            processor.reset();
+            float l[128] {}, r[128] {}, ol[128] {}, oright[128] {};
+            const float* ins[] {l,r}; float* outs[] {ol,oright};
+            (input ? r : l)[0]=1;
+            double power=0, beforePeak=0, peak=0;
+            for (int block=0; block<64; ++block)
+            {
+                expect (processor.process (ins, 2, outs, 2, 128), "Failed physical MIMO process.");
+                l[0]=r[0]=0;
+                for (int n=0; n<128; ++n)
+                {
+                    const double v=outs[a->primaryOutputs[input]][n];
+                    if (std::abs(v)>peak)
+                    {
+                        beforePeak=power;
+                        peak=std::abs(v);
+                    }
+                    power+=v*v;
+                }
+            }
+            expect (std::isfinite(power) && power>0, "No physical MIMO impulse.");
+            const double preDb=10*std::log10(std::max(1.e-30,beforePeak/(peak*peak)));
+            std::printf ("physical %s primary %d pre-peak energy/peak^2 = %.3f dB\n",
+                         fir ? "FIR" : "IIR", input, preDb);
+            expect (preDb <= -40., "Excess primary pre-ringing.");
+        }
     }
     if (source && bool (review["eligible"]))
     {

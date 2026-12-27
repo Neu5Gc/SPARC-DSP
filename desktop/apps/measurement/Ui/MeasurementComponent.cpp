@@ -1331,6 +1331,11 @@ void MeasurementComponent::initialiseComponent (const juce::String& audioInitial
             studioTracking.addChildComponent(headTrackingGuidanceLabel);
         }
         studioNext.setComponentID("studio.sweep.next");studioBack.setComponentID("studio.sweep.back");
+        studioSettings.setComponentID("studio.sweep.settings");
+        studioCheck.setComponentID("studio.sweep.levelCheck");
+        studioBand.setComponentID("studio.sweep.band");
+        studioRun.setComponentID("studio.sweep.start");
+        studioStatus.setComponentID("studio.sweep.state");
         studioStatus.setFont(juce::FontOptions(15.f));
         studioStatus.setJustificationType(juce::Justification::centredLeft);
         addAndMakeVisible(studioSettings);
