@@ -346,6 +346,27 @@ void collectReviewControls (juce::Component& component, juce::Component& root,
         o->setProperty ("visibleX", visible.getX()); o->setProperty ("visibleY", visible.getY());
         o->setProperty ("visibleWidth", visible.getWidth()); o->setProperty ("visibleHeight", visible.getHeight());
         o->setProperty ("partiallyClipped", visible != bounds);
+        if (visible != bounds)
+        {
+            // Test whether scrolling alone can expose the entire control.
+            auto rect = component.getLocalBounds();
+            bool reachable = true;
+            for (auto* child = &component; child != &root; child = child->getParentComponent())
+            {
+                auto* parent = child->getParentComponent();
+                rect = parent->getLocalArea (child, rect);
+                if (auto* view = dynamic_cast<juce::Viewport*> (parent->getParentComponent());
+                    view && view->getViewedComponent() == child)
+                {
+                    if (view->isVerticalScrollBarShown() && rect.getHeight() <= parent->getHeight())
+                        rect.setY (juce::jlimit (0, parent->getHeight() - rect.getHeight(), rect.getY()));
+                    if (view->isHorizontalScrollBarShown() && rect.getWidth() <= parent->getWidth())
+                        rect.setX (juce::jlimit (0, parent->getWidth() - rect.getWidth(), rect.getX()));
+                }
+                reachable = reachable && parent->getLocalBounds().contains (rect);
+            }
+            o->setProperty ("scrollReachable", reachable);
+        }
         o->setProperty ("enabled", component.isEnabled());
         if (!projectData && id.startsWith("workbench."))
             if (const auto* button=dynamic_cast<const juce::Button*>(&component))
@@ -434,6 +455,18 @@ struct ProcessorApplication::ReviewCapture final : private juce::Timer
             frames.clear();
             for(const auto width:{1280,1920})
                 for(const auto& route:routes)frames.push_back({route,width,width==1280?900:1080,1.f});
+        }
+        if (juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--dpi-review"))
+        {
+            frames.clear();
+            for (const auto& route : routes)
+            {
+                frames.push_back ({ route, 840, 400, 1.5f });
+                frames.push_back ({ route, 853, 480, 1.5f });
+                frames.push_back ({ route, 1280, 720, 1.5f });
+                frames.push_back ({ route, minimumWidth, minimumHeight, 1.f });
+                frames.push_back ({ route, 1920, 1080, 1.f });
+            }
         }
         juce::Array<juce::var> routeNames;
         for (const auto& frame : frames) routeNames.addIfNotAlreadyThere (frame.route);

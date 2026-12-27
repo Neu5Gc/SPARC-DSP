@@ -614,7 +614,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     sourceLabel.setText(juce::String::fromUTF8("응답 파일"),juce::dontSendNotification);inputLabel.setText(juce::String::fromUTF8("입력 배정"),juce::dontSendNotification);directionLabel.setText(juce::String::fromUTF8("모노 방향"),juce::dontSendNotification);
     outputLabel.setText(juce::String::fromUTF8("청취 출력"),juce::dontSendNotification);fieldLabel.setText(juce::String::fromUTF8("공간 모델"),juce::dontSendNotification);
     eventLabel.setText("Source-dependent first-order reflections; shared late reverberation.",juce::dontSendNotification);
-    loadButton.setButtonText(juce::String::fromUTF8("렌더러 프리셋 열기..."));importButton.setButtonText(juce::String::fromUTF8("BRIR / ORIR 연결..."));applyButton.setButtonText(juce::String::fromUTF8("필터 준비·적용"));bypassButton.setButtonText(juce::String::fromUTF8("스테레오 적용"));
+    loadButton.setButtonText(juce::String::fromUTF8("렌더러 JSON 열기…"));importButton.setButtonText(juce::String::fromUTF8("BRIR / ORIR 연결..."));applyButton.setButtonText(juce::String::fromUTF8("필터 준비·적용"));bypassButton.setButtonText(juce::String::fromUTF8("스테레오 적용"));
     eqButton.setButtonText(juce::String::fromUTF8("헤드폰 보정..."));sourceButton.setButtonText(juce::String::fromUTF8("BRIR 전처리"));timingButton.setButtonText(juce::String::fromUTF8("응답 앞부분"));
     reportButton.setButtonText(juce::String::fromUTF8("공간 처리 내역"));
     autoGain.setButtonText(juce::String::fromUTF8("우회 경로와 레벨 맞춤"));autoGain.setColour(juce::ToggleButton::textColourId,ui::textColour());
@@ -989,7 +989,7 @@ bool SpatialRendererComponent::attachResponses(const ImpulseBatchResult& batch,j
 }
 void SpatialRendererComponent::browse()
 {
-    if(chooser)return;chooser=std::make_unique<juce::FileChooser>("Open optional renderer lab package",package.manifest,"*.json");
+    if(chooser)return;chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("렌더러 JSON 열기"),package.manifest,"*.json");
     const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const auto& dialog)
     {if(!safe)return;const auto file=dialog.getResult();if(file!=juce::File())safe->loadPackage(file);juce::MessageManager::callAsync([safe]{if(safe)safe->chooser.reset();});});
@@ -1033,7 +1033,7 @@ void SpatialRendererComponent::timerCallback()
     }
     if(!pending)return;
     auto job=std::move(pending);
-    if(!job->result){setStatus("Package could not be loaded: "+job->result.error);updateEnabled();return;}
+    if(!job->result){setStatus(juce::String::fromUTF8("렌더러 패키지 읽기 실패 · ")+job->result.error);updateEnabled();return;}
     if(job->apply)
     {
         if(job->expectedHash!=job->result.hash||job->configurationSnapshot!=juce::JSON::toString(serialise(configuration)))setStatus("Package or draft changed during preparation. Review and apply again.");
@@ -1066,7 +1066,7 @@ void SpatialRendererComponent::timerCallback()
     {
         package=std::move(job->result);candidates.clear(juce::dontSendNotification);candidates.addItem(juce::String::fromUTF8("현재 프로젝트 · BRIR"),1);
         for(size_t i=0;i<package.presets.size();++i)candidates.addItem(package.presets[i].label,(int)i+2);
-        candidates.setSelectedId(2,juce::dontSendNotification);updatePreview();setStatus("Package reviewed; no filters installed yet.");
+        candidates.setSelectedId(2,juce::dontSendNotification);updatePreview();setStatus(juce::String::fromUTF8("JSON 확인 완료 · 필터 미적용"));
     }
     updateEnabled();
 }
@@ -1567,8 +1567,8 @@ void SpatialRendererComponent::updatePreview()
     for(const auto& response:configuration.virtualBrirs)
     {if(response.stereoFile.isNotEmpty())brirs.addIfNotAlreadyThere(response.stereoFile);if(response.omniFile.isNotEmpty())orirs.addIfNotAlreadyThere(response.omniFile);}
     const auto names=[](const juce::StringArray& paths){juce::StringArray out;for(const auto& path:paths)out.add(juce::File(path).getFileName());return out.joinIntoString("\n");};
-    brirAssets.setText(brirs.isEmpty()?"No imported BRIR (built-in HRTF is available)":names(brirs),false);brirAssets.setTooltip(brirs.joinIntoString("\n"));
-    orirAssets.setText(orirs.isEmpty()?"No ORIR attached":names(orirs),false);orirAssets.setTooltip(orirs.joinIntoString("\n"));
+    brirAssets.setText(brirs.isEmpty()?juce::String::fromUTF8("BRIR 없음 · 내장 HRTF 사용 가능"):names(brirs),false);brirAssets.setTooltip(brirs.joinIntoString("\n"));
+    orirAssets.setText(orirs.isEmpty()?juce::String::fromUTF8("ORIR 미연결"):names(orirs),false);orirAssets.setTooltip(orirs.joinIntoString("\n"));
     const bool nativeSpeakers=processing.getSelectedId()==2&&destination.getSelectedId()==2&&!speakerXtc.getToggleState();
     const juce::String firstField=nativeSpeakers?"No added field (native speakers)":configuration.virtualBrirs.empty()?"Direct HRTF (no added field)":juce::String::fromUTF8("측정 전체 응답");
     if(mode.getItemText(0)!=firstField){const int selected=mode.getSelectedId();mode.changeItemText(1,firstField);mode.setSelectedId(selected,juce::dontSendNotification);}
@@ -1697,7 +1697,7 @@ void SpatialRendererComponent::resized()
     const bool switchable=workbenchMode&&editableScene;
     const bool editPlan=switchable&&viewSwitch.getToggleState();
     viewSwitch.setVisible(false);
-    const int presetHeight=workbenchMode&&spatialMode?(inner<620?132:inner<880?92:48):0;
+    const int presetHeight=workbenchMode&&spatialMode?(inner<620&&candidates.getNumItems()>1?92:48):0;
     constexpr int dspHeight=StudioPlaybackPanel::preferredHeight;
     const int sceneHeight=juce::jlimit(242+dspHeight,620,viewport.getHeight()-presetHeight-listeningHeight-42);
     const bool stackRoom=inner<760;

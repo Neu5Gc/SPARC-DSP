@@ -3126,7 +3126,7 @@ ProcessorWindow::ProcessorWindow (AppStateStore& stateStore)
 {
     setUsingNativeTitleBar (! ux_lab::isReviewMode());
     setResizable (true, true);
-    setResizeLimits (860, 620, 16384, 8640);
+    setResizeLimits (840, 400, 16384, 8640);
 
     // The workbench centres its own 960 px canvas. JUCE already handles
     // native DPI, so a second width-based zoom would stretch every control.

@@ -1,8 +1,13 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "Audio/Routing/OutputChainProcessor.h"
 #include "Audio/Engine/PlaybackOutputLevels.h"
 #include "CallbackAllocationProbe.h"
 #include "MimoTestWav.h"
 #include "Spatialization/SpatialPostEq.h"
+#include "AdaptiveXtc/R14BoundedXtcRenderer.h"
+#include "SoakMemory.h"
 #include <limits>
 #include <chrono>
 #include <cstdio>
@@ -272,6 +277,64 @@ void renderWavs(Rig& rig)
     }
 }
 
+void soak(Rig& rig)
+{
+    using R14 = adaptive::R14BoundedXtcRenderer;
+    static R14 renderer;
+    static float keys[40]{}, taps[24*960]{};
+    for(int j=0;j<4;++j)
+    {
+        keys[10*j]=float(j);
+        taps[j*5760+200]=taps[j*5760+5*960+200]=.8f;
+        taps[j*5760+2*960+208]=.05f*j;
+    }
+    require(renderer.prepare(R14::Bank::certify(keys,40,taps,24*960,3)), "R14 prepare");
+    juce::AudioBuffer<float> speakers(3,block);
+    float last[6]{}, jump[2]{}, recovery[2]{};
+    constexpr int blocks=225000, period=375;
+    for(int b=-3000;b<blocks+128;++b)
+    {
+        if(b%period==0)
+        {
+            const int mode=(b/period+12)%3;
+            rig.install(mode);
+            R14::Config config;
+            config.key[0]=float(mode+1);
+            config.enabled=mode!=0;
+            counting=true;
+            require(renderer.setConfig(config),"R14 config");
+            counting=false;
+        }
+        for(int i=0;i<block;++i)
+            for(int c=0;c<3;++c)
+                rig.input.setSample(c,i,float(.2*std::sin(omega*61*(block*b+i))));
+        rig.render((b+1)%period==0);
+        if(b==blocks)
+        {
+            rig.output.setSample(0,10,std::numeric_limits<float>::quiet_NaN());
+            rig.output.setSample(1,20,-std::numeric_limits<float>::infinity());
+        }
+        counting=true;
+        require(renderer.process(rig.output.getArrayOfReadPointers(),speakers.getArrayOfWritePointers(),block),"R14 render");
+        counting=false;
+        for(int c=0;c<6;++c)
+            for(int i=0;i<block;++i)
+            {
+                if(b==blocks && c<3) continue; // deliberately damaged R14 input
+                const auto x=(c<3?rig.output:speakers).getSample(c%3,i);
+                require(std::isfinite(x),"nonfinite");
+                if(b>=0 && b<blocks) jump[c/3]=std::max(jump[c/3],std::abs(x-last[c]));
+                if(b==blocks+127) recovery[c/3]=std::max(recovery[c/3],std::abs(x));
+                last[c]=x;
+            }
+        if((b+1)%37500==0) require(soakMemory(b+1),"memory");
+    }
+    std::printf("chain frames=28800000 maxStep=%g R14=%g recovery=%g/%g new=%u\n",
+                jump[0],jump[1],recovery[0],recovery[1],allocations);
+    for(int i=0;i<2;++i)
+        require(jump[i]>0 && jump[i]<.005f && recovery[i]>.01f,"click or silent");
+}
+
 void transitions(Rig& rig)
 {
     // 50 ms runtime fade plus settled samples before the next hold.
@@ -325,6 +388,7 @@ int main(int argc,char** argv) try
     Rig rig;
     for (int mode=0;mode<3;++mode) compare(rig,mode);
     transitions(rig);
+    if(argc==2 && std::string(argv[1])=="--soak") soak(rig);
     if (argc==2 && std::string(argv[1])=="--render") renderWavs(rig);
     require(allocations==0,"render allocated");
     return 0;

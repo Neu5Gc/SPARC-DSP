@@ -28,6 +28,7 @@
 
 #include "WindowsTestErrorMode.h"
 #include "CallbackAllocationProbe.h"
+#include "SoakMemory.h"
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);std::exit(1);} } while(false)
 
 namespace xtc
@@ -362,6 +363,42 @@ struct AudioEngineTestAccess
             cycle();
         }
         counting=false;
+        if(std::getenv("SPARC_SOAK"))
+        {
+            float previous[2]{}, peak=0, step=0;
+            constexpr int blocks=225000;
+            for(int b=-3000;b<blocks+128;++b)
+            {
+                counting=true;
+                if(b%375==0)
+                    CHECK(e.setNextGenStereo({Space::off,(b/375)%2!=0}));
+                for(int i=0;i<128;++i)
+                {
+                    const double t=(128*b+i)*juce::MathConstants<double>::twoPi/48000;
+                    left[i]=float(.12*std::sin(61*t));
+                    right[i]=float(.09*std::sin(83*t));
+                }
+                if(b==blocks)
+                {
+                    left[12]=std::numeric_limits<float>::quiet_NaN();
+                    right[34]=std::numeric_limits<float>::infinity();
+                    peak=0;
+                }
+                block(128);
+                counting=false;
+                for(int c=0;c<2;++c)
+                    for(int i=0;i<128;++i)
+                    {
+                        const float x=out[c][i];
+                        if(b>=0 && b<blocks) step=std::max(step,std::abs(x-previous[c]));
+                        if(b==blocks+127) peak=std::max(peak,std::abs(x));
+                        previous[c]=x;
+                    }
+                if((b+1)%37500==0) CHECK(soakMemory(b+1));
+            }
+            std::printf("engine frames=28800000 maxStep=%g recoveryPeak=%g new=%u\n",step,peak,allocations);
+            CHECK(step>0 && step<.005f && peak>.01f && allocations==0);
+        }
         if(std::getenv("SPARC_WAVE9_CAPTURE"))
         {
             e.speakerModeSelected=false;

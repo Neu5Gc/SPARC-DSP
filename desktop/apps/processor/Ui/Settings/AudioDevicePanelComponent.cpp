@@ -648,7 +648,7 @@ private:
         if (statusLabel.getText().startsWith (juce::String::fromUTF8("장치 오류:")))
             return;
 
-        if (auto* device = selectedDevice)
+        if (auto* device = selectedDevice; device != nullptr && device->getActiveOutputChannels().countNumberOfSetBits() > 0)
         {
             statusLabel.setText (juce::String::fromUTF8("연결됨: ") + device->getName()
                                      + " | " + juce::String (device->getActiveOutputChannels().countNumberOfSetBits())

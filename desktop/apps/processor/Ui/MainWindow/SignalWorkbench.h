@@ -741,7 +741,7 @@ public:
             current.page==P::preferences||current.page==P::correction||trackingPage?4:0;
         const int lift=inlineEditor?8:trackingPage?0:std::min(6,inset);
         editor=editor.expanded(inset,0).withTop(editor.getY()-lift);
-        bodyViewport.setBounds(editor);
+        bodyViewport.setBounds(editor.getIntersection(workspace));
         // Deep retained editors have a real minimum canvas. Only this viewport
         // scrolls when needed; listening controls and navigation remain fixed.
         const int scroll=bodyViewport.getScrollBarThickness();

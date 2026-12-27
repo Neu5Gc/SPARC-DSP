@@ -529,9 +529,12 @@ juce::String SpatialImpulseImportComponent::compactReviewText(const spatial::Imp
         auto error=result.error;
         error=error.replace("Selected WAV channel is outside ",juce::String::fromUTF8("선택 채널이 WAV 범위를 벗어납니다: "))
             .replace("Cannot read impulse WAV: ",juce::String::fromUTF8("WAV를 읽을 수 없습니다: "))
+            .replace("Impulse read failed: ",juce::String::fromUTF8("WAV 읽기 중단 · "))
+            .replace("Non-finite impulse sample: ",juce::String::fromUTF8("WAV 샘플 값 오류 · "))
+            .replace("Select the folder containing FL.wav / FL_omni.wav etc.",juce::String::fromUTF8("FL.wav 등 응답 파일이 있는 폴더를 선택하세요."))
             .replace("Left and right ears must use different WAV channels.",juce::String::fromUTF8("왼쪽·오른쪽은 서로 다른 WAV 채널을 지정하세요."))
             .replace("Select a measurement WAV first.",juce::String::fromUTF8("측정 WAV를 선택하세요."))
-            .replace("Select BRIR, ORIR, or both. No matching response files were found.",juce::String::fromUTF8("대응하는 BRIR 또는 ORIR 파일을 선택하세요."))
+            .replace("Select BRIR, ORIR, or both. No matching response files were found.",juce::String::fromUTF8("일치하는 응답 파일 없음 · WAV 선택 또는 폴더 내 파일명 확인"))
             .replace("Explicit channel lists need one 1-based WAV index per direction/slot (1..64).",juce::String::fromUTF8("각 방향·슬롯에 WAV 채널 번호를 하나씩 지정하세요(1–64)."))
             .replace(": expected ",juce::String::fromUTF8(": 필요 "))
             .replace(" WAV channels at 48 kHz, 64..262144 impulse samples; found ",juce::String::fromUTF8("채널 · 48 kHz · 64–262144샘플 / 실제 "))
