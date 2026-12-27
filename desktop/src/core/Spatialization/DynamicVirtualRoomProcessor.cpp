@@ -166,31 +166,52 @@ template <int taps, int frames>
 __declspec(noinline) void filterWide(const float* input, const float* a, const float* b, float* output,
                                      int stride) noexcept
 {
-    for (int i = 0; i < frames; ++i)
+    // Share coefficient loads across adjacent frames. Keep each frame's FMA
+    // chains and horizontal reduction in the original order.
+    static_assert(frames % 2 == 0);
+    for (int i = 0; i < frames; i += 2)
     {
-        __m512 u = _mm512_setzero_ps(), v = u, x = u, y = u;
+        __m512 u0 = _mm512_setzero_ps(), v0 = u0, x0 = u0, y0 = u0;
+        __m512 u1 = _mm512_setzero_ps(), v1 = u1, x1 = u1, y1 = u1;
         for (int k = 0; k < taps; k += 32)
         {
-            auto z = _mm512_loadu_ps(input + i + k);
-            auto r = _mm512_loadu_ps(input + i + k + 16);
-            u = _mm512_fmadd_ps(z, _mm512_loadu_ps(a + k), u);
-            v = _mm512_fmadd_ps(z, _mm512_loadu_ps(b + k), v);
-            // Preserve the two different accumulation orders of Fine32 and the direct EQ.
+            const auto a0 = _mm512_loadu_ps(a + k), b0 = _mm512_loadu_ps(b + k);
+            const auto a1 = _mm512_loadu_ps(a + k + 16), b1 = _mm512_loadu_ps(b + k + 16);
+            const auto z0 = _mm512_loadu_ps(input + i + k + 0);
+            u0 = _mm512_fmadd_ps(z0, a0, u0);
+            v0 = _mm512_fmadd_ps(z0, b0, v0);
+            const auto z1 = _mm512_loadu_ps(input + i + k + 1);
+            u1 = _mm512_fmadd_ps(z1, a0, u1);
+            v1 = _mm512_fmadd_ps(z1, b0, v1);
+            const auto r0 = _mm512_loadu_ps(input + i + k + 16);
+            const auto r1 = _mm512_loadu_ps(input + i + k + 17);
             if constexpr (taps == 384)
             {
-                x = _mm512_fmadd_ps(r, _mm512_loadu_ps(a + k + 16), x);
-                y = _mm512_fmadd_ps(r, _mm512_loadu_ps(b + k + 16), y);
+                x0 = _mm512_fmadd_ps(r0, a1, x0);
+                y0 = _mm512_fmadd_ps(r0, b1, y0);
+                x1 = _mm512_fmadd_ps(r1, a1, x1);
+                y1 = _mm512_fmadd_ps(r1, b1, y1);
             }
             else
             {
-                u = _mm512_fmadd_ps(r, _mm512_loadu_ps(a + k + 16), u);
-                v = _mm512_fmadd_ps(r, _mm512_loadu_ps(b + k + 16), v);
+                u0 = _mm512_fmadd_ps(r0, a1, u0);
+                v0 = _mm512_fmadd_ps(r0, b1, v0);
+                u1 = _mm512_fmadd_ps(r1, a1, u1);
+                v1 = _mm512_fmadd_ps(r1, b1, v1);
             }
         }
-        auto left = _mm512_add_ps(u, x);
-        auto delta = _mm512_sub_ps(_mm512_add_ps(v, y), left);
-        output[stride * i] =
-            _mm512_reduce_add_ps(_mm512_fmadd_ps(_mm512_set1_ps(float(i) / frames), delta, left));
+        {
+            auto left = _mm512_add_ps(u0, x0);
+            auto delta = _mm512_sub_ps(_mm512_add_ps(v0, y0), left);
+            output[stride * (i + 0)] =
+                _mm512_reduce_add_ps(_mm512_fmadd_ps(_mm512_set1_ps(float(i + 0) / frames), delta, left));
+        }
+        {
+            auto left = _mm512_add_ps(u1, x1);
+            auto delta = _mm512_sub_ps(_mm512_add_ps(v1, y1), left);
+            output[stride * (i + 1)] =
+                _mm512_reduce_add_ps(_mm512_fmadd_ps(_mm512_set1_ps(float(i + 1) / frames), delta, left));
+        }
     }
 }
 #else
