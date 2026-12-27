@@ -280,9 +280,11 @@ bool Renderer::process(const float *const *input, float *const *output, int fram
 void Renderer::convolve(const float *h, float *y) const noexcept
 {
 #if defined(__AVX2__) && (defined(_MSC_VER) || defined(__FMA__))
-    for (int i = 0; i < block; i += 32)
+    // Eight independent accumulators share each coefficient broadcast.
+    static_assert(block % 64 == 0);
+    for (int i = 0; i < block; i += 64)
     {
-        __m256 a = _mm256_setzero_ps(), b = a, c = a, d = a;
+        __m256 a = _mm256_setzero_ps(), b = a, c = a, d = a, e = a, f = a, g = a, h3 = a;
         for (int ch = 0; ch < 2; ++ch)
         {
             const float *x = history[ch] + taps + i;
@@ -293,12 +295,20 @@ void Renderer::convolve(const float *h, float *y) const noexcept
                 b = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 8), b);
                 c = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 16), c);
                 d = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 24), d);
+                e = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 32), e);
+                f = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 40), f);
+                g = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 48), g);
+                h3 = _mm256_fmadd_ps(v, _mm256_loadu_ps(x - k + 56), h3);
             }
         }
         _mm256_storeu_ps(y + i, a);
         _mm256_storeu_ps(y + i + 8, b);
         _mm256_storeu_ps(y + i + 16, c);
         _mm256_storeu_ps(y + i + 24, d);
+        _mm256_storeu_ps(y + i + 32, e);
+        _mm256_storeu_ps(y + i + 40, f);
+        _mm256_storeu_ps(y + i + 48, g);
+        _mm256_storeu_ps(y + i + 56, h3);
     }
 #else
     for (int i = 0; i < block; ++i)
