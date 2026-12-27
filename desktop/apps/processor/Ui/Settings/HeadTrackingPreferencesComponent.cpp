@@ -364,16 +364,16 @@ HeadTrackingPreferencesComponent::~HeadTrackingPreferencesComponent()
 int HeadTrackingPreferencesComponent::getPreferredHeight (int width) const noexcept
 {
     const auto compact = width < compactCardWidth;
-    const auto controlRowHeight = compact ? 22 + 4 + 34 : 34;
-    const auto headerHeight = 36 + 26 + 8 + 32 + 6;
-    const auto footerHeight = controlRowHeight + 8 + 36 + 6
+    const auto controlRowHeight = compact ? 22 + 4 + 40 : 40;
+    const auto headerHeight = 36 + 26 + 8 + 40 + 6;
+    const auto footerHeight = controlRowHeight + 8 + 40 + 6
                             + (compact ? compactStatusHeight : wideStatusHeight);
     if (! isWebcamSourceSelected())
         return headerHeight + controlRowHeight + 14 + footerHeight;
 
-    const auto cameraHeight = compact ? 22 + 4 + 34 + 8 + 34 + 10 : 22 + 4 + 34 + 10;
-    const auto qualityHeight = compact ? 22 + 4 + 34 + 8 + 22 + 4 + 34 + 10 : 34 + 10;
-    const auto runtimeHeight = (compact ? 54 : 34) + 8;
+    const auto cameraHeight = compact ? 22 + 4 + 40 + 8 + 40 + 10 : 22 + 4 + 40 + 10;
+    const auto qualityHeight = compact ? 22 + 4 + 40 + 8 + 22 + 4 + 40 + 10 : 40 + 10;
+    const auto runtimeHeight = (compact ? 54 : 40) + 8;
     return headerHeight + cameraHeight + qualityHeight + runtimeHeight + footerHeight;
 }
 
@@ -394,7 +394,7 @@ void HeadTrackingPreferencesComponent::resized()
     auto area = getLocalBounds().reduced (18);
     title.setBounds (area.removeFromTop (26));
     area.removeFromTop (8);
-    auto sourceRow=area.removeFromTop(32);
+    auto sourceRow=area.removeFromTop(40);
     enabledToggle.setBounds(sourceRow.removeFromLeft(92));
     sourceLabel.setBounds(sourceRow.removeFromLeft(52));
     sourceBox.setBounds(sourceRow);
@@ -405,13 +405,13 @@ void HeadTrackingPreferencesComponent::resized()
         area.removeFromTop (4);
         if (compact)
         {
-            cameraBox.setBounds (area.removeFromTop (34));
+            cameraBox.setBounds (area.removeFromTop (40));
             area.removeFromTop (8);
-            refreshCamerasButton.setBounds (area.removeFromTop (34));
+            refreshCamerasButton.setBounds (area.removeFromTop (40));
         }
         else
         {
-            auto cameraRow = area.removeFromTop (34);
+            auto cameraRow = area.removeFromTop (40);
             const auto refreshWidth = juce::jlimit (118, 170, cameraRow.getWidth() / 3);
             refreshCamerasButton.setBounds (cameraRow.removeFromRight (refreshWidth));
             cameraRow.removeFromRight (16);
@@ -423,15 +423,15 @@ void HeadTrackingPreferencesComponent::resized()
         {
             qualityLabel.setBounds (area.removeFromTop (22));
             area.removeFromTop (4);
-            qualityBox.setBounds (area.removeFromTop (34));
+            qualityBox.setBounds (area.removeFromTop (40));
             area.removeFromTop (8);
             targetFpsLabel.setBounds (area.removeFromTop (22));
             area.removeFromTop (4);
-            targetFpsEditor.setBounds (area.removeFromTop (34));
+            targetFpsEditor.setBounds (area.removeFromTop (40));
         }
         else
         {
-            auto qualityRow = area.removeFromTop (34);
+            auto qualityRow = area.removeFromTop (40);
             const auto labelWidth = juce::jlimit (94, 130, qualityRow.getWidth() / 5);
             const auto fpsLabelWidth = juce::jlimit (68, 90, qualityRow.getWidth() / 7);
             qualityLabel.setBounds (qualityRow.removeFromLeft (labelWidth));
@@ -444,7 +444,7 @@ void HeadTrackingPreferencesComponent::resized()
         }
         area.removeFromTop (10);
 
-        helperStatus.setBounds (area.removeFromTop (compact ? 54 : 34));
+        helperStatus.setBounds (area.removeFromTop (compact ? 54 : 40));
         area.removeFromTop (8);
     }
     else
@@ -453,11 +453,11 @@ void HeadTrackingPreferencesComponent::resized()
         {
             portLabel.setBounds (area.removeFromTop (22));
             area.removeFromTop (4);
-            portEditor.setBounds (area.removeFromTop (34));
+            portEditor.setBounds (area.removeFromTop (40));
         }
         else
         {
-            auto portRow = area.removeFromTop (34);
+            auto portRow = area.removeFromTop (40);
             portLabel.setBounds (portRow.removeFromLeft (180));
             portEditor.setBounds (portRow);
         }
@@ -468,17 +468,17 @@ void HeadTrackingPreferencesComponent::resized()
     {
         staleTimeoutLabel.setBounds (area.removeFromTop (22));
         area.removeFromTop (4);
-        staleTimeoutEditor.setBounds (area.removeFromTop (34));
+        staleTimeoutEditor.setBounds (area.removeFromTop (40));
     }
     else
     {
-        auto timeoutRow = area.removeFromTop (34);
+        auto timeoutRow = area.removeFromTop (40);
         staleTimeoutLabel.setBounds (timeoutRow.removeFromLeft (180));
         staleTimeoutEditor.setBounds (timeoutRow);
     }
     area.removeFromTop (8);
 
-    applyButton.setBounds (area.removeFromTop (36).removeFromLeft (
+    applyButton.setBounds (area.removeFromTop (40).removeFromLeft (
         juce::jmin (220, area.getWidth())));
     area.removeFromTop (6);
     status.setBounds (area);

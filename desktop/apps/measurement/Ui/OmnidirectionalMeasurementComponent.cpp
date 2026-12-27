@@ -1626,7 +1626,7 @@ void OmnidirectionalMeasurementComponent::updateMeasurementTargetButton()
     updateActionButtons();
 }
 
-void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu()
+void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu(juce::Component* anchor)
 {
     if (isMeasurementOutputSelectionLocked())
         return;
@@ -1643,7 +1643,7 @@ void OmnidirectionalMeasurementComponent::showMeasurementTargetMenu()
                   audioEngine.isProcessorIntegrated() && roomCorrectionWorkspace->appliedSnapshot().has_value()
                       && ! selectedMeasurementOutputs.empty());
     juce::Component::SafePointer<OmnidirectionalMeasurementComponent> safeThis (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&measurementTargetsButton),
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor ? anchor : &measurementTargetsButton),
         [safeThis] (int result)
         {
             if (safeThis == nullptr || result == 0 || safeThis->isMeasurementOutputSelectionLocked())

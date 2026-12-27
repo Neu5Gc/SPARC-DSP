@@ -43,7 +43,7 @@ GeneratorSettingsComponent::GeneratorSettingsComponent()
     kindSelector.setTextWhenNothingSelected (juce::String::fromUTF8 ("새 방식 선택"));
     kindSelector.addItem (juce::String::fromUTF8 ("정규화 역필터"), inverseId);
     kindSelector.addItem ("RACE", raceId);
-    kindSelector.addItem ("BeatBACCH-SPARC Master", masterId);
+    kindSelector.addItem ("SPARC XTC", masterId);
     raceSelector.addItem (juce::String::fromUTF8 ("기본 감쇠·지연"), basicId);
     raceSelector.addItem (juce::String::fromUTF8 ("수동 감쇠·지연"), manualId);
     strengthSelector.addItem (juce::String::fromUTF8 ("약함 (0.001)"), 1);
@@ -225,7 +225,7 @@ void GeneratorSettingsComponent::updateControls()
                 : race ? juce::String::fromUTF8 (" · 기본 RACE로 경로별 감쇠와 지연을 설정합니다.")
                        : juce::String::fromUTF8 (" · 정규화 강도를 높이면 역필터의 과도한 증폭을 줄일 수 있습니다.");
     }
-    if(masterSelected)status=juce::String::fromUTF8("48 kHz 개인 BRIR · 스테레오는 Master V2, 통합 공간 재생은 정면 FIR를 사용합니다.");
+    if(masterSelected)status=juce::String::fromUTF8("48 kHz 개인 BRIR · 스테레오는 SPARC XTC, 통합 공간 재생은 정면 FIR를 사용합니다.");
     if (statusLabel.getText() != status)
     {
         cachedStatusWidth = -1;

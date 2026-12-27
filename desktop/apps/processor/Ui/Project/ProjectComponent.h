@@ -60,7 +60,7 @@ public:
     std::function<void()> onShowProject;
     void resized() override;
     void paint(juce::Graphics&) override;
-    static constexpr int height=34;
+    static constexpr int height=46;
     void setDark(bool dark)
     {
         theme.dark=dark;

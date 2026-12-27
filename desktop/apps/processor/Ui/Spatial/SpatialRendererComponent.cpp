@@ -66,8 +66,8 @@ public:
         downmix.setSelectedId(state.stereo?1:2,juce::dontSendNotification);
         downmix.setEnabled(state.editable&&!state.bedDirect&&!state.spatialBypassed&&(state.headphones||state.xtc||state.stereoXtc));
         auto area=getLocalBounds().reduced(18,0);
-        processing.setBounds(area.withY(65).withHeight(38));downmix.setBounds(area.withY(126).withHeight(38));
-        restore.setBounds(0,preferredHeight-41,getWidth(),38);
+        processing.setBounds(area.withY(65).withHeight(40));downmix.setBounds(area.withY(126).withHeight(40));
+        restore.setBounds(0,preferredHeight-41,getWidth(),40);
     }
 };
 void SpatialRendererComponent::setupStudioControls()
@@ -300,7 +300,7 @@ public:
         ui::StudioTheme::card(g,getLocalBounds(),juce::String::fromUTF8("청취 공간"));
         g.setColour(ui::textColour());
         if(room.bounds.isEmpty())return;
-        g.setFont(14.f);
+        g.setFont(15.f);
         g.setColour(ui::mutedTextColour());
         const auto hint=activeAngle==1&&planEditor?"소스 드래그로 방위각 변경   ·   빈 곳 드래그로 회전":"드래그로 회전   ·   휠로 확대/축소   ·   더블클릭으로 초기화";
         g.drawFittedText(studio::tr(hint),getLocalBounds().removeFromBottom(40),juce::Justification::centred,1);
@@ -315,8 +315,15 @@ public:
             room.drawDrop(g,p.position,p.id==selectedId);
             if(p.id==selectedId)
             {
-                g.setColour(ui::signalColour());
-                g.drawLine({p.pixel,room.project({0,0,0})},1.5f);
+                const auto axis=room.project({0,0,0})-p.pixel;
+                const juce::Point<float> spread(-axis.y*.28f,axis.x*.28f);
+                const auto end=p.pixel+axis*.82f;
+                juce::Path cone;
+                cone.startNewSubPath(p.pixel);
+                cone.lineTo(end-spread);cone.quadraticTo(end+axis*.14f,end+spread);cone.closeSubPath();
+                g.setGradientFill(juce::ColourGradient(ui::signalColour().withAlpha(.46f),p.pixel,
+                                                       ui::signalColour().withAlpha(.06f),end,false));
+                g.fillPath(cone);
             }
         }
         bool listenerDrawn=false;
@@ -352,7 +359,7 @@ public:
                 const bool selected=p.id==selectedId;
                 g.setColour(selected?juce::Colour(0xff0e7490):ui::accentColour());
                 g.fillRoundedRectangle(p.label.toFloat(),9);
-                g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(14.f,juce::Font::bold));
+                g.setColour(juce::Colours::white);g.setFont(juce::FontOptions(15.f,juce::Font::bold));
                 g.drawText(p.id,p.label,juce::Justification::centred);
 
             }
@@ -394,7 +401,7 @@ private:
                     const auto base=room.project({x*room.extent,-room.halfRoomHeight*room.extent,z*room.extent});
                     if(juce::Rectangle<float>(top,base).expanded(2).intersects(label.toFloat()))crossesWall=true;
                 }
-                if(crossesWall)continue;
+                if(crossesWall || room.overlapsAngleGuide(label.toFloat()))continue;
                 const auto overlaps=[&](const Point& q)
                 {
                     if(!q.label.isEmpty()&&q.label.expanded(3).intersects(label))return true;
@@ -1610,7 +1617,7 @@ void SpatialRendererComponent::resized()
     auto area=getLocalBounds();
     const bool sourcePage=workbenchMode&&workspaceSurface==WorkspaceSurface::headphoneBrirPreparation;
     const bool hideHeader=sourcePage||(workbenchMode&&workspaceSurface==WorkspaceSurface::speakerPhysicalXtc&&showXtcExpert&&!showXtcExpert());
-    reportButton.setVisible(!hideHeader);status.setVisible(!hideHeader);
+    reportButton.setVisible(!workbenchMode&&!hideHeader);status.setVisible(!hideHeader);
     auto header=area.removeFromTop(hideHeader?0:workbenchMode?38:46).reduced(16,4);
     title.setVisible(!workbenchMode);
     if(workbenchMode)
@@ -1627,7 +1634,7 @@ void SpatialRendererComponent::resized()
     authoringSection.setVisible(!workbenchMode);
     if(!workbenchMode)authoringSection.setBounds(area.removeFromTop(44).reduced(16,2));
     auto progress=workbenchMode?juce::Rectangle<int>{}:area.removeFromTop(40).reduced(16,0);
-    applyButton.setVisible(!hideHeader&&displayedRetryAvailable);applyButton.setButtonText(juce::String::fromUTF8("다시 준비"));
+    applyButton.setVisible(!hideHeader&&displayedRetryAvailable);applyButton.setButtonText(juce::String::fromUTF8("설정 재적용"));
     if(!hideHeader&&displayedRetryAvailable)
     {
         if(workbenchMode){auto retry=area.removeFromTop(34).reduced(16,0);applyButton.setBounds(retry.removeFromLeft(165));}
@@ -1694,7 +1701,7 @@ void SpatialRendererComponent::resized()
     constexpr int dspHeight=StudioPlaybackPanel::preferredHeight;
     const int sceneHeight=juce::jlimit(242+dspHeight,620,viewport.getHeight()-presetHeight-listeningHeight-42);
     const bool stackRoom=inner<760;
-    const int inspectorHeight=editPlan?std::max(350,sceneHeight-dspHeight-12):230;
+    const int inspectorHeight=editPlan?std::max(338,sceneHeight-dspHeight-12):230;
     const int mainHeight=stackRoom?sceneHeight+12+std::max(inspectorHeight,dspHeight):
         std::max(sceneHeight,inspectorHeight+12+dspHeight);
     const int workbenchHeight=workbenchMode?presetHeight+mainHeight+listeningHeight+256:0;

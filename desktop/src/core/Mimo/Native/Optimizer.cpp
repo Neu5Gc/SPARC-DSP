@@ -511,6 +511,14 @@ namespace xtc::mimo::native
 {
 Mat optimize (const Dataset& d, Model& m, const Problem& problem, const Control& control)
 {
-    return solver::run (d, m, problem, control);
+    auto result = solver::run (d, m, problem, control);
+    // Whitening requires a positive stopband floor. A disabled support path
+    // must also be silent in the realized coefficients before evaluation.
+    if (!m.s.source())
+        for (int i = 0; i < d.helperGainDb.size(); ++i)
+            if (d.helperGainDb[i] < -36.)
+                for (int j = 0; j < d.K; ++j)
+                    if (d.primary[j] != i) result.row (i*d.K+j).setZero();
+    return result;
 }
 }

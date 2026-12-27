@@ -71,7 +71,7 @@ public:
         {
             auto& control=edits[i];addAndMakeVisible(control);
             control.setRange(sources[i]->getMinimum(),sources[i]->getMaximum(),sources[i]->getInterval());
-            control.setTextBoxStyle(juce::Slider::TextBoxRight,false,78,38);
+            control.setTextBoxStyle(juce::Slider::TextBoxRight,false,78,40);
             control.setTextValueSuffix(sources[i]->getTextValueSuffix());
             control.setScrollWheelEnabled(false);
             control.onValueChange=[this,i]{
@@ -91,11 +91,11 @@ public:
     }
     void paint(juce::Graphics& g) override
     {
-        text(g,tr(band?"시작 Hz":"스윕 길이"),{0,0,78,38});text(g,tr(band?"종료 Hz":"출력 레벨"),{0,44,78,38});
+        text(g,tr(band?"시작 Hz":"스윕 길이"),{0,0,78,40});text(g,tr(band?"종료 Hz":"출력 레벨"),{0,44,78,40});
     }
     void resized() override
     {
-        for(int i=0;i<2;++i)edits[i].setBounds(76,i*44,std::max(0,getWidth()-76),38);
+        for(int i=0;i<2;++i)edits[i].setBounds(76,i*44,std::max(0,getWidth()-76),40);
     }
 };
 class ChannelChoice final:public juce::ComboBox
@@ -134,11 +134,11 @@ public:
 struct SetupCards
 {
     SetupCards(int cardWidth, int microphoneHeight)
-        : height(microphoneHeight + (cardWidth < 400 ? 366 : 338)) {}
+        : height(microphoneHeight + (cardWidth < 400 ? 418 : 392)) {}
     const int height;
     int bottom() const { return 72 + height; }
     int actionY() const { return bottom() - 18 - ui::controlHeight; }
-    int settingsY() const { return actionY() - 16 - 82; }
+    int settingsY() const { return actionY() - 16 - 84; }
     Box statusBounds(int x, int width) const { return {x, 207, width, settingsY() - 207}; }
 };
 
@@ -170,7 +170,7 @@ public:
             if(peak[i]>-60){g.setColour(ui::signalColour());g.fillRect(24+int(width*juce::jlimit(0.f,1.f,1+peak[i]/60)),y,2,20);}
             text(g,db[i]<=-150?tr("대기"):juce::String(db[i],1)+" dBFS",{width+28,y,94,20},14,false,juce::Justification::centredRight);
         }
-        for(int n:{-60,-36,-18,-6,0})text(g,juce::String(n),{8+width*(60+n)/60,66,32,20},12,false,juce::Justification::centred);
+        for(int n:{-60,-36,-18,-6,0})text(g,juce::String(n),{8+width*(60+n)/60,66,32,20},13.5f,false,juce::Justification::centred);
     }
 };
 }

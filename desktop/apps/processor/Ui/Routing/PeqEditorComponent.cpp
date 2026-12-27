@@ -177,7 +177,7 @@ public:
         }
 
         g.setColour (ui::textColour().withAlpha (0.78f));
-        g.setFont (juce::FontOptions (14.0f));
+        g.setFont (juce::FontOptions (15.f));
         for (int row = -24; row <= 24; row += 6)
         {
             const auto y = (int) std::round (mapDbToY (plotBounds, row));
@@ -206,7 +206,7 @@ public:
         }
 
         g.setColour (ui::textColour().withAlpha (0.78f));
-        g.setFont (juce::FontOptions (14.0f));
+        g.setFont (juce::FontOptions (15.f));
         xtc::ui::drawText (g, juce::String::fromUTF8("게인 ") + juce::String (gainDb, 1) + " dB", plotBounds.getRight() - 160, plotBounds.getY() + 4, 150, 16, juce::Justification::right, false);
         xtc::ui::drawText (g, juce::String::fromUTF8("권장 ") + juce::String (recommendedGainDb, 1) + " dB", plotBounds.getRight() - 180, plotBounds.getY() + 22, 170, 16, juce::Justification::right, false);
         if(previewNotice.isNotEmpty())
@@ -394,7 +394,7 @@ PeqEditorComponent::PeqEditorComponent (ChannelDspConfig configToEdit,
     importStatusLabel.setVisible(false);
     const juce::String headings[]={juce::String::fromUTF8("주파수"),juce::String::fromUTF8("밴드 게인"),"Q"};
     for(size_t i=0;i<bandHeadings.size();++i)
-    {auto& label=bandHeadings[i];label.setText(headings[i],juce::dontSendNotification);label.setFont(juce::FontOptions(13.f,juce::Font::bold));label.setColour(juce::Label::textColourId,ui::textColour());label.setMinimumHorizontalScale(1.f);addAndMakeVisible(label);}
+    {auto& label=bandHeadings[i];label.setText(headings[i],juce::dontSendNotification);label.setFont(juce::FontOptions(15.f,juce::Font::bold));label.setColour(juce::Label::textColourId,ui::textColour());label.setMinimumHorizontalScale(1.f);addAndMakeVisible(label);}
 
     trSlopeTitleLabel.setText (juce::String::fromUTF8("TR 음색 기울기"), juce::dontSendNotification);
     trSlopeTitleLabel.setColour (juce::Label::textColourId, ui::textColour());

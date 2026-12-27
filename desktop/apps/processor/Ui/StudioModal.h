@@ -34,7 +34,7 @@ class StudioModal final : public juce::Component, private juce::ComponentListene
         {
             juce::AttributedString copy;
             copy.setWordWrap(juce::AttributedString::byWord);
-            copy.append(message,StudioTheme::font(14.f),textColour());
+            copy.append(message,StudioTheme::font(15.f),textColour());
             layout.createLayout(copy,float(width));
             setSize(width,juce::jmax(48,juce::roundToInt(std::ceil(layout.getHeight()))+10));
         }

@@ -602,7 +602,7 @@ private:
             const auto y = frame.y (guide.valueDb);
             graphics.setColour (guide.colour);
             graphics.drawLine ((float) plotArea.getX(), y, (float) plotArea.getRight(), y, guide.thickness);
-            graphics.setFont (juce::FontOptions (14.0f));
+            graphics.setFont (juce::FontOptions (15.f));
             xtc::ui::drawText (graphics, analysisDisplayText (guide.label),
                                juce::Rectangle<int> (plotArea.getRight() - 120, (int) y - 8, 116, 14),
                                juce::Justification::centredRight,

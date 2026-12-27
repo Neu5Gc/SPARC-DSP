@@ -554,7 +554,7 @@ void RoutingComponent::paint (juce::Graphics& g)
         ui::paintCard (g, card, (float) cardCorner);
 
     g.setColour (textColour);
-    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (26.f, juce::Font::bold));
     const auto frame = canonicalNavigation && workbenchInputMode
         ? ui::cardFrame (juce::jmax (1, getWidth())) : RoutingLayoutCalculator::contentFrame (getWidth());
     xtc::ui::drawText (g, workbenchInputMode ? juce::String::fromUTF8("입력 모니터") : juce::String::fromUTF8("재생"), frame.getX() + 4, frame.getY(),
@@ -1056,10 +1056,10 @@ void RoutingComponent::chooseHardwareOutputConvolution (int outputIndex)
         chooseConvolutionFile (ChannelLayer::hardwareOutput, outputIndex);
 }
 
-void RoutingComponent::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices)
+void RoutingComponent::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current, std::function<void()> installed)
 {
     if (interactionController != nullptr)
-        interactionController->chooseHardwareOutputMultichannelConvolution (std::move (outputIndices));
+        interactionController->chooseHardwareOutputMultichannelConvolution (std::move (outputIndices),std::move(current),std::move(installed));
 }
 
 void RoutingComponent::clearHardwareOutputConvolution (int outputIndex)

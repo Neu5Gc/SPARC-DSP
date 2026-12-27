@@ -146,7 +146,7 @@ private:
     bool prepareVerificationExcitation (juce::String& error);
     juce::String verificationExcitationDescription() const;
     bool installVerificationResult (CaptureAnalysisResult&);
-    void showMeasurementTargetMenu();
+    void showMeasurementTargetMenu(juce::Component* anchor = nullptr);
     void rebuildMeasurementOutputTiles();
     void selectMeasurementOutput (int output, bool selected);
     int measurementOutputTilesHeight (int width) const noexcept;

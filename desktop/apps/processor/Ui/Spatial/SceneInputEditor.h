@@ -200,7 +200,7 @@ public:
             auto pane=getLocalBounds().reduced(14,10);
             title.setBounds(pane.removeFromTop(25));
             hint.setBounds({});canvas.setBounds({});
-            auto buttons=pane.removeFromBottom(34);
+            auto buttons=pane.removeFromBottom(40);
             add.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2,0));
             remove.setBounds(buttons.reduced(2,0));
             status.setBounds(pane.removeFromBottom(34));
@@ -222,15 +222,15 @@ public:
         {
             inspector.setSize(std::max(1,inspectorView.getWidth()),198);
             auto col=inspector.getLocalBounds().reduced(5,2);
-            auto head=col.removeFromTop(38);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
+            auto head=col.removeFromTop(40);sourceLabel.setBounds(head.removeFromLeft(84));source.setBounds(head);
             for(size_t i=0;i<2;++i)
             {
                 col.removeFromTop(6);
-                auto line=col.removeFromTop(38);
-                nudge[i*2+1].setBounds(line.removeFromRight(38));
+                auto line=col.removeFromTop(40);
+                nudge[i*2+1].setBounds(line.removeFromRight(40));
                 auto number=line.removeFromRight(80);
-                nudge[i*2].setBounds(line.removeFromRight(38));labels[i].setBounds(line);
-                auto slider=col.removeFromTop(34);
+                nudge[i*2].setBounds(line.removeFromRight(40));labels[i].setBounds(line);
+                auto slider=col.removeFromTop(30);
                 values[i].setBounds(slider);
                 numbers[i].setBounds(number);
                 numbers[i].setVisible(true);
@@ -238,21 +238,21 @@ public:
             return;
         }
         for(auto& n:numbers)n.setVisible(false);
-        const int contentHeight=inspectorSection==0?206:inspectorSection==1?284:306;
+        const int contentHeight=inspectorSection==0?220:inspectorSection==1?312:322;
         inspector.setSize(std::max(1,inspectorView.getMaximumVisibleWidth()),contentHeight);
         // A newly needed scrollbar can reduce the usable width after setSize.
         inspector.setSize(std::max(1,inspectorView.getMaximumVisibleWidth()),contentHeight);
-        auto r=inspector.getLocalBounds().reduced(4);auto selection=r.removeFromTop(34);
+        auto r=inspector.getLocalBounds().reduced(4);auto selection=r.removeFromTop(40);
         sourceLabel.setBounds(selection.removeFromLeft(82));
         source.setBounds(selection);r.removeFromTop(8);
-        auto row=r.removeFromTop(32);
+        auto row=r.removeFromTop(40);
         for(size_t i=0;i<sections.size();++i){const int w=row.getWidth()/(int)(sections.size()-i);sections[i].setBounds(row.removeFromLeft(w).reduced(1,0));}
         r.removeFromTop(4);identity.setBounds(r.removeFromTop(48));
         const auto placeValue=[&](size_t i){auto line=r.removeFromTop(36);labels[i].setBounds(line.removeFromLeft(i<2?74:112));values[i].setBounds(line);};
         if(inspectorSection==0){placeValue(0);placeValue(1);}
         else if(inspectorSection==1)
         {
-            row=r.removeFromTop(34);input.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));kind.setBounds(row.reduced(2));r.removeFromTop(8);
+            row=r.removeFromTop(44);input.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));kind.setBounds(row.reduced(2));r.removeFromTop(8);
             for(size_t i=2;i<values.size();++i)placeValue(i);
         }
         else
@@ -374,7 +374,7 @@ private:
         {
             g.setColour(ui::bodyColour());g.fillRoundedRectangle(getLocalBounds().toFloat(),10);g.setColour(ui::borderColour());
             g.drawEllipse(centre.x-radius,centre.y-radius,2*radius,2*radius,1);g.drawLine(centre.x-radius-15,centre.y,centre.x+radius+15,centre.y);g.drawLine(centre.x,centre.y-radius-15,centre.x,centre.y+radius+15);
-            g.setColour(ui::textColour());g.setFont(14);g.drawText(juce::String::fromUTF8("앞"),getWidth()/2-30,8,60,24,juce::Justification::centred);
+            g.setColour(ui::textColour());g.setFont(15.f);g.drawText(juce::String::fromUTF8("앞"),getWidth()/2-30,8,60,24,juce::Justification::centred);
             g.drawEllipse(centre.x-10,centre.y-13,20,26,2);g.drawLine(centre.x,centre.y-13,centre.x,centre.y-23,2);
             if(!owner.editable){g.drawFittedText(juce::String::fromUTF8("수신 장면 · 메타데이터 읽기 전용\n입력 신호는 모니터에서 확인하세요"),getLocalBounds().reduced(24),juce::Justification::centred,3);return;}
             for(size_t i=0;i<nodes.size();++i)
@@ -383,7 +383,7 @@ private:
                 g.fillEllipse(p.x-8,p.y-8,16,16);if(isSelected){g.setColour(ui::signalColour());g.drawEllipse(p.x-13,p.y-13,26,26,2);}
                 g.setColour(ui::textColour());const auto& s=owner.settings.sources[i];g.drawText(s.id+(s.kind==SceneSourceKind::lfe?" · LFE":s.kind==SceneSourceKind::object?" · Object":" · BED"),(int)p.x-52,(int)p.y+14,104,23,juce::Justification::centred);
             }
-            g.setColour(ui::textColour());g.setFont(13);g.drawText(juce::String::fromUTF8("PCM 초기 방향 · LFE는 비방향 · 실시간 객체 수 아님"),8,getHeight()-29,getWidth()-16,24,juce::Justification::centred);
+            g.setColour(ui::textColour());g.setFont(15.f);g.drawText(juce::String::fromUTF8("PCM 초기 방향 · LFE는 비방향 · 실시간 객체 수 아님"),8,getHeight()-29,getWidth()-16,24,juce::Justification::centred);
         }
         SceneInputEditor& owner;juce::Point<float> centre;float radius=1;std::vector<juce::Point<float>> nodes;
     };

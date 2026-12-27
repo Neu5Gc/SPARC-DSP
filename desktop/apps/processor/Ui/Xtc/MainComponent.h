@@ -390,6 +390,7 @@ private:
     juce::Slider bypassGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     GeneratorSettingsComponent generatorControls;
     juce::Label filterLengthLabel;
+    juce::ToggleButton autoWindow { juce::String::fromUTF8("자동") };
     juce::ComboBox filterLengthBox;
     juce::Label designDelayLabel;
     juce::Label automaticDelayValue;

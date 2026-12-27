@@ -707,6 +707,30 @@ void PlaybackOutputController::chooseCorrectionFile(bool importing)
 
 namespace xtc
 {
+void PlaybackOutputController::saveSupportDraft(const juce::var& recipe)
+{
+    if(editsLocked() || data.selected!=PlaybackOutputType::speakers || !mimo::validRecipe(recipe))return;
+    data.active().mimoRecipe=mimo::copy(recipe);
+    changed(false);
+}
+
+void PlaybackOutputController::chooseExternalConvolution()
+{
+    if(editsLocked() || data.selected!=PlaybackOutputType::speakers)return;
+    std::vector<int> outputs;
+    for(int i=0;i<routing.getHardwareOutputCount();++i)
+        if(routing.getHardwareOutputRole(i)!=OutputRole::none)outputs.push_back(i);
+    const juce::WeakReference<PlaybackOutputController> weak(this);
+    const auto revision=editRevision;
+    routing.chooseHardwareOutputMultichannelConvolution(std::move(outputs),
+        [weak,revision]{return weak && !weak->editsLocked() && weak->editRevision==revision;},
+        [weak]{
+            if(!weak)return;
+            if(weak->data.active().mimoEnabled)weak->enableMatrixCorrection(false);
+            weak->setMessage(juce::String::fromUTF8("외부 컨볼루션 · 모든 출력의 룸 보정 필터 대체"));
+        });
+}
+
 void PlaybackOutputController::showMimoDesigner()
 {
     if(editsLocked()||data.selected!=PlaybackOutputType::speakers){setMessage(juce::String::fromUTF8("MIMO 설계는 스피커 보정 설정을 사용합니다. 먼저 스피커를 선택하세요."));return;}

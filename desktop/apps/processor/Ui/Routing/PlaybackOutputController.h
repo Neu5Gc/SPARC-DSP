@@ -44,6 +44,8 @@ public:
     void chooseMatrixFile();
     void importMatrixFile(const juce::File&,bool reviewed=false,std::function<void(bool,juce::String)> completion={},juce::String expectedHash={},std::function<bool()> stillCurrent={});
     void showMimoDesigner();
+    void saveSupportDraft(const juce::var&);
+    void chooseExternalConvolution();
     void enableMatrixCorrection(bool);
     void removeMatrixCorrection(); // unassigns only; source file remains on disk
     PlaybackOutputState capture();

@@ -68,7 +68,7 @@ public:
             {
                 const auto x=labelWidth+col*columnWidth+2;
                 const bool plugin=!inputStage&&usesUpmixPlugin (owner.configuration);
-                g.setFont(juce::FontOptions(14.0f));
+                g.setFont(juce::FontOptions(15.f));
                 xtc::ui::drawText (g, plugin?"Host out":juce::String::fromUTF8("소스"),x,3,columnWidth-4,20,juce::Justification::centred);
                 g.setFont(juce::FontOptions(20.0f,juce::Font::bold));
                 xtc::ui::drawText (g, juce::String(col+1),x,23,columnWidth-4,26,juce::Justification::centred);

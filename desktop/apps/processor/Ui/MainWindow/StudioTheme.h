@@ -122,7 +122,7 @@ struct StudioTheme final : public SparcLookAndFeel
     void drawButtonText(juce::Graphics& g,juce::TextButton& b,bool,bool) override
     {
         const bool tab=b.getComponentID().startsWith("workbench.");
-        g.setFont(font(tab?14.f:bodyFontSize,active(b)?"SemiBold":"Medium"));
+        g.setFont(font(bodyFontSize,active(b)?"SemiBold":"Medium"));
         const auto textInk=buttonRole(b)==ButtonRole::primary?juce::Colours::white:b.getToggleState()?(studioDark?ink():accentColour()):buttonRole(b)==ButtonRole::danger?dangerColour():ink();
         g.setColour(!b.isEnabled()&&buttonRole(b)==ButtonRole::primary?metaColour():textInk.withAlpha(b.isEnabled()?1.f:.6f));
         auto bounds=b.getLocalBounds().reduced(3,0);

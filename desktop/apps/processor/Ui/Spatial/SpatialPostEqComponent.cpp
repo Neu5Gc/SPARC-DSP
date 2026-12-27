@@ -56,7 +56,7 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     title.setText (headphones?juce::String::fromUTF8("헤드폰 EQ"):juce::String::fromUTF8("공간 처리 후단 EQ"),juce::dontSendNotification);
     title.setComponentID("postEq.title");
     if(headphones)enabled.setButtonText(juce::String::fromUTF8("헤드폰 EQ 사용"));
-    title.setFont (juce::FontOptions (28.0f));
+    title.setFont (juce::FontOptions (26.f));
     explanation.setText (juce::String::fromUTF8("공간 처리 뒤에 적용됩니다. LFE / TR은 유지됩니다. EQ 변경은 자동으로 적용됩니다."),juce::dontSendNotification);
     if(explicitApply)explanation.setText(juce::String::fromUTF8("새 측정: 응답과 기준 방식을 선택한 뒤 적용하세요. 적용 전까지 재생은 유지됩니다."),juce::dontSendNotification);
     addAndMakeVisible(title);addAndMakeVisible(explanation);addAndMakeVisible(viewport);addAndMakeVisible(apply);addAndMakeVisible(close);

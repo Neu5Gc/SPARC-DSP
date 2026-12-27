@@ -26,14 +26,14 @@ inline juce::Colour subtleColour() { return studioColour(0xffeceff3,0xff111419);
 inline juce::Colour accentColour() { return studioColour(0xff0b1e38,0xff3b82a6); }
 inline juce::Colour hoverColour() { return studioColour(0xff163257,0xff346f91); }
 inline juce::Colour signalColour() { return studioColour(0xff0e7490,0xff72c3dc); }
-inline juce::Colour textColour() { return studioColour(0xff0f172a,0xffeef3fa); }
+inline juce::Colour textColour() { return studioColour(0xff111827,0xfff3f4f6); }
 inline juce::Colour controlBackgroundColour() { return cardColour(); }
 inline juce::Colour selectionColour() { return studioColour(0xffe8eef6,0xff1e2c3a); }
 inline juce::Colour primaryControlColour() { return accentColour(); }
 inline juce::Colour disabledControlColour() { return subtleColour(); }
 inline juce::Colour sliderControlColour() { return accentColour(); }
 inline juce::Colour okColour() { return studioColour(0xff15803d,0xff70d4ac); }
-inline juce::Colour metaColour() { return studioColour(0xff475569,0xff99a8ba); }
+inline juce::Colour metaColour() { return studioColour(0xff374151,0xffd1d5db); }
 inline juce::Colour strongBorderColour() { return studioColour(0xffc4cdd9,0xff3a495b); }
 inline juce::Colour readableControlFill (juce::Colour fill)
 {
@@ -42,17 +42,17 @@ inline juce::Colour readableControlFill (juce::Colour fill)
     return fill.getPerceivedBrightness() < 0.70f
         ? fill.interpolatedWith (juce::Colours::white.withAlpha (fill.getFloatAlpha()), 0.80f) : fill;
 }
-inline juce::Colour mutedTextColour() { return studioColour(0xff475569,0xffb5c2d3); }
+inline juce::Colour mutedTextColour() { return studioColour(0xff374151,0xffd1d5db); }
 inline juce::Colour borderColour() { return studioColour(0xffdce1e8,0xff2a303c); }
 inline juce::Colour dangerColour() { return studioColour(0xffb42335,0xffff929d); }
 inline juce::Colour warningColour() { return studioColour(0xffb45309,0xffffc47c); }
 inline juce::Colour focusColour() { return accentColour(); }
-inline constexpr int controlHeight = 38, controlGap = 8, sectionGap = 16;
+inline constexpr int controlHeight = 40, controlGap = 8, sectionGap = 16;
 inline constexpr int primaryTabHeight = 44, secondaryTabHeight = 40;
 // Logical JUCE pixel heights, before Windows display scaling. Keep secondary
 // copy readable; only compact plot annotations use the smaller caption size.
 inline constexpr float controlRadius = 7.0f, bodyFontSize = 15.5f;
-inline constexpr float secondaryFontSize = 14.5f, captionFontSize = 13.5f;
+inline constexpr float secondaryFontSize = 15.f, captionFontSize = 13.5f;
 enum class ButtonRole { secondary, primary, danger };
 inline ButtonRole buttonRole (const juce::Button& button)
 { return (ButtonRole) (int) button.getProperties().getWithDefault ("sparc.buttonRole", (int) ButtonRole::secondary); }

@@ -110,7 +110,8 @@ double cap (const Dataset& d, const Settings& s, int i, int j, double f)
     const double profile = ramp ((s.support_high_hz-f) / (0.25*s.support_high_hz))
                          * ramp ((f-lo) / std::max (5.0, lo*0.2))
                          * ramp ((hi-f) / std::max (5.0, hi*0.15));
-    return std::max (floorGain, amp (s.max_helper_gain_db)*profile);
+    const auto gainLimit = i < d.helperGainDb.size() ? d.helperGainDb[i] : 6.0;
+    return std::max (floorGain, amp (std::min (s.max_helper_gain_db, gainLimit))*profile);
 }
 
 std::vector<CMat> targetResponse (const Dataset& d, const Model& m, const Vec& f)

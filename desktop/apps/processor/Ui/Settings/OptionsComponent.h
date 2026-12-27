@@ -33,7 +33,8 @@ public:
     void activatePage();
     void focusInputSettings();
     HeadTrackingPreferencesComponent& trackerPreferences(){return headTrackingPreferences;}
-    void showTrackerPreferences();
+    std::function<void()> openTracking;
+    juce::TextButton trackerLink { juce::String::fromUTF8("머리 추적: 상태 · 설정 열기 →") };
     bool focusHeadphoneConnections();
     void setTerminalCommandHandler (std::function<juce::String (const juce::String&)> handler);
     void setAudioDeviceResetHandler (std::function<juce::String()> handler);

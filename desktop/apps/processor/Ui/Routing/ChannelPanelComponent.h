@@ -39,9 +39,6 @@ private:
     juce::Slider delaySlider;
     juce::Label gainLabel;
     juce::Label delayLabel;
-    juce::Label convolutionStatusLabel;
-    juce::TextButton loadConvolutionButton;
-    juce::TextButton clearConvolutionButton;
     juce::Label outputTargetLabel;
     juce::Label outputPositionLabel;
     juce::Label outputProcessingLabel;

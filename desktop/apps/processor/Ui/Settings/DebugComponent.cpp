@@ -62,7 +62,7 @@ void DebugComponent::paint (juce::Graphics& g)
     ui::paintCard (g, card);
 
     g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (26.f, juce::Font::bold));
     xtc::ui::drawText (g, "Debug", 28, 18, getWidth() - 56, 46, juce::Justification::left, false);
     g.setColour (ui::textColour().withAlpha (0.72f));
     g.setFont (juce::FontOptions (22.0f));

@@ -62,7 +62,7 @@ void RoutingInteractionController::chooseConvolutionFile (ChannelLayer layer, in
                                      });
 }
 
-void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices)
+void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current, std::function<void()> installed)
 {
     if (outputIndices.empty())
     {
@@ -93,7 +93,7 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
     const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     pendingFileChooser->launchAsync (
         chooserFlags,
-        [this, safe=juce::Component::SafePointer<RoutingComponent>(&owner), outputIndices = std::move (outputIndices)] (const juce::FileChooser& chooser)
+        [this, safe=juce::Component::SafePointer<RoutingComponent>(&owner), current, installed, outputIndices = std::move (outputIndices)] (const juce::FileChooser& chooser)
         {
             if(!safe||pendingFileChooser.get()!=&chooser)return;
             const auto selectedFile = chooser.getResult();
@@ -101,6 +101,7 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
             if (! selectedFile.existsAsFile())
                 return;
 
+            if(current && !current())return;
             auto candidate = owner.routingState;
             juce::String error;
             if (! assignMultichannelConvolutionFileToOutputs (candidate,
@@ -116,9 +117,14 @@ void RoutingInteractionController::chooseHardwareOutputMultichannelConvolution (
                 return;
             }
 
+            auto previous = owner.routingState;
             owner.routingState = std::move (candidate);
             if (! owner.syncEngineToState (&error))
+            {
+                owner.routingState=std::move(previous);
                 showFirLoadFailure(owner,error);
+            }
+            else if(installed)installed();
             owner.refreshLinkState();
         });
 }

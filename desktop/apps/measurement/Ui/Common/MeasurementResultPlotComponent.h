@@ -143,6 +143,10 @@ public:
     void setMagnitudeHandleCommitOnRelease (bool enabled) noexcept { magnitudeHandleCommitOnRelease = enabled; }
     /** Optional auto-fit limits; manual axis navigation remains unrestricted. */
     void setMagnitudeAutomaticRangeLimits (juce::Range<double> range);
+    void setSupportBoundary(double hz)
+    {
+        if(supportBoundary!=hz){supportBoundary=hz;repaint();}
+    }
     void setMagnitudeCorrectionRange (juce::Range<double> range)
     {
         if (magnitudeCorrectionRange != range) { magnitudeCorrectionRange = range; repaint(); }
@@ -200,6 +204,7 @@ private:
     MeasurementResultPlotPresentation presentationOptions;
     juce::Range<double> xRange { 10.0, 20000.0 };
     juce::Range<double> yRange { -60.0, 12.0 };
+    double supportBoundary=0.;
     juce::Range<double> magnitudeCorrectionRange;
     juce::Range<double> magnitudeAutomaticRangeLimits;
     bool yRangeManual = false;

@@ -1755,7 +1755,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     constexpr int minCardWidth = 572;
     const bool twoColumns = contentWidth >= 2 * minCardWidth + 16;
     const int cardWidth = twoColumns ? (contentWidth - 16) / 2 : contentWidth;
-    int mappingHeight = 254;
+    int mappingHeight = 300;
     for (const auto& label : directionLabels) mappingHeight += mappingRowHeight (*label, cardWidth - 40, 40)+36;
     const bool external=receiverTools.getToggleState();
     const bool hasGuide = bool(poseProvider) && mode.getSelectedId()==1;
@@ -1767,7 +1767,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     const bool compact=fixedMicrophoneFamily&&engine.isProcessorIntegrated();
     const studio::SetupCards setupCards((width-16)/2,studioMic.contentHeight());
     page->setupHeight=setupCards.height;
-    const int top = compact?setupCards.bottom()+(viewport.getHeight()>760?70:50):56+workflowHeight+12;
+    const int top = compact?setupCards.bottom()+(viewport.getHeight()>760?56:68):56+workflowHeight+12;
     page->cards[0] = { x, top, cardWidth, mappingHeight };
     page->cards[1] = { twoColumns ? x + cardWidth + 16 : x, twoColumns ? top : top + mappingHeight + 16, cardWidth, captureHeight };
     page->cards[2] = { x, juce::jmax(page->cards[0].getBottom(),page->cards[1].getBottom()) + 16, contentWidth, resultHeight };
@@ -1779,11 +1779,12 @@ void LayoutSweepMeasurementComponent::layoutContent()
     title.setBounds (x + 4, 16, contentWidth, 32);
     workflowHeader.setBounds (x, 56, contentWidth, workflowHeight);
     auto a = page->cards[0].reduced (20);
-    mappingTitle.setBounds (a.removeFromTop (32)); a.removeFromTop (12);
+    mappingTitle.setBounds (a.removeFromTop (32)); a.removeFromTop (30);
     layoutLabel.setBounds (a.removeFromTop (24));
-    auto row = a.removeFromTop (36); useCurrent.setBounds (row.removeFromRight (224)); row.removeFromRight (10); preset.setBounds (row);
-    row=a.removeFromTop(38);subwooferLabel.setBounds(row.removeFromLeft(260));subwoofers.setBounds(row.removeFromLeft(120).reduced(2));
+    auto row = a.removeFromTop (40); useCurrent.setBounds (row.removeFromRight (224)); row.removeFromRight (10); preset.setBounds (row);
+    row=a.removeFromTop(44);subwooferLabel.setBounds(row.removeFromLeft(260));subwoofers.setBounds(row.removeFromLeft(120).reduced(2));
     a.removeFromTop (12);layoutMappingHeadings (a.removeFromTop (40), mappingHeader, page->outputHeading, page->trimHeading);
+    a.removeFromTop(16);
     for (size_t i = 0; i < directionLabels.size(); ++i)
     {
         layoutMappingRow (a.removeFromTop (mappingRowHeight (*directionLabels[i], a.getWidth(), 40)),
@@ -1803,8 +1804,8 @@ void LayoutSweepMeasurementComponent::layoutContent()
     {
         const int half=(width-16)/2;
         studioMic.setBounds(16,124,half-32,studioMic.contentHeight());
-        swapInputs.setBounds(20,inputTop+77,half-40,38);
-        reviewMapping.setBounds(20,inputTop+(usesBinauralMicrophones()?125:77),half-40,38);
+        swapInputs.setBounds(20,inputTop+77,half-40,40);
+        reviewMapping.setBounds(20,inputTop+(usesBinauralMicrophones()?125:77),half-40,40);
         studioMeters.mono=!usesBinauralMicrophones();
         studioMeters.setBounds(half+36,118,half-40,90);
         studioSettings.setBounds(half+36,setupCards.settingsY(),half-40,82);

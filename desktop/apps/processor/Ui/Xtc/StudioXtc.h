@@ -31,7 +31,7 @@ class StudioXtc final:public juce::Component,private juce::Timer
             g.drawEllipse(16.f,15.f,14.f,14.f,1.5f);
             if(selected)g.fillEllipse(19.f,18.f,8.f,8.f);
             g.setColour(ui::textColour());
-            g.setFont(juce::FontOptions(16.f,juce::Font::bold));
+            g.setFont(juce::FontOptions(17.f,juce::Font::bold));
             g.drawText(getButtonText(),40,6,getWidth()-52,32,juce::Justification::centredLeft);
             g.setColour(ui::mutedTextColour());
             g.setFont(juce::FontOptions(15.f));
@@ -54,19 +54,19 @@ class StudioXtc final:public juce::Component,private juce::Timer
     {
         for(int i=0;i<2;++i)seats[i].setToggleState(master&&i==int(mode),juce::dontSendNotification);
         const bool fixed=installed && master && expert.activeStaticFilters
-            && expert.activeStaticFilters->summary=="BeatBACCH-SPARC Master";
+            && expert.activeStaticFilters->summary=="SPARC XTC";
         const auto bank=fixed?makeBank(*installed,mode==Mode::livingRoom):Beat::Bank{};
         modeReady=engine.selectListeningMode(mode,bank,tracking.getToggleState())&&(!fixed||bool(bank));
         repaint();
     }
     studio::Button reset{"피크 초기화"},clear{"기록 초기화"};
-    studio::Fold diagnosis{"상세 진단"},advanced{"전문 XTC 설정"};
+    studio::Fold advanced{"전문 XTC 설정"};
     studio::Meters meters;
     juce::Slider gain;
     juce::Label message;
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<BrirData> draft,shown;
-    juce::String name,counts;
+    juce::String name,counts=studio::tr("클리핑 –    보호 –    오류 –");
     bool active=false;
     void layoutChanged(){renderer.resized();resized();repaint();}
     void sync()
@@ -100,10 +100,8 @@ class StudioXtc final:public juce::Component,private juce::Timer
     void timerCallback() override
     {
         sync();
-        if(!isShowing())return;
-        meters.update(juce::Decibels::gainToDecibels(engine.takeStudioPeak(0),-160.f),
+        if(isShowing())meters.update(juce::Decibels::gainToDecibels(engine.takeStudioPeak(0),-160.f),
                       juce::Decibels::gainToDecibels(engine.takeStudioPeak(1),-160.f));
-        if(diagnosis.getToggleState())
         {
             const auto p=engine.getRuntimeOutputPeak();
             const auto summary=studio::tr("클리핑 ")+juce::String((juce::int64)p.clippedSamples)
@@ -156,9 +154,9 @@ public:
     StudioXtc(MainComponent& component,spatial::SpatialRendererComponent& space)
         :expert(component),engine(component.audioEngine),renderer(space)
     {
-        for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&remove,&apply,&gain,&meters,&reset,&clear,&diagnosis,&advanced,&message})
+        for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&remove,&apply,&gain,&meters,&reset,&clear,&advanced,&message})
             addAndMakeVisible(c);
-        const char* titles[]={"정면 초정밀","잔향 거실 보호"};
+        const char* titles[]={"정면 집중 (분리 우선)","거실 균형 (음색 우선)"};
         const char* descriptions[]={"정면에 앉아 들을 때 좌우 소리를 가장 또렷하게 분리",
                                     "거실 울림이 있어도 원래 음색을 자연스럽게 유지"};
         for(int i=0;i<2;++i)
@@ -169,7 +167,7 @@ public:
             button.setButtonText(studio::tr(titles[i]));
             button.description=studio::tr(descriptions[i]);
             button.setDescription(button.description);
-            button.setTooltip(studio::tr("선택하면 BeatBACCH-SPARC Master로 설계합니다. 머리 추적 설정은 유지됩니다."));
+            button.setTooltip(studio::tr("선택하면 SPARC XTC로 설계합니다. 머리 추적 설정은 유지됩니다."));
             button.setToggleState(false,juce::dontSendNotification);
             button.onClick=[this,i]{
                 const bool changed=mode!=Mode(i);
@@ -189,7 +187,7 @@ public:
         generator.setComponentID("studio.xtc.generator");
         generator.addItem(studio::tr("정규화 역필터"),1+int(generation::GeneratorKind::regularized));
         generator.addItem("RACE",1+int(generation::GeneratorKind::race));
-        generator.addItem("BeatBACCH-SPARC Master",GeneratorSettingsComponent::masterId);
+        generator.addItem("SPARC XTC",GeneratorSettingsComponent::masterId);
         generator.setScrollWheelEnabled(false);
         generator.onChange=[this]{expert.generatorControls.chooseGenerator(generator.getSelectedId());sync();};
         addAndMakeVisible(tracking);
@@ -197,7 +195,7 @@ public:
         tracking.onClick=[this]{engine.setSeatTracking(tracking.getToggleState());};
         tracking.setTooltip(studio::tr("두 음향 모드에서 독립적으로 켜고 끌 수 있습니다. 추적 입력은 장치 설정에서 연결하세요."));
         addChildComponent(expert);
-        advanced.setComponentID("studio.xtc.expert");diagnosis.setComponentID("studio.xtc.diagnostics");
+        advanced.setComponentID("studio.xtc.expert");
         load.setComponentID("studio.xtc.import");result.setComponentID("studio.xtc.result");
         gain.setRange(-18.,0.,.1);gain.setTextValueSuffix(" dB");gain.setSliderStyle(juce::Slider::LinearHorizontal);
         gain.setTextBoxStyle(juce::Slider::TextBoxRight,false,86,30);
@@ -231,8 +229,8 @@ public:
         apply.onClick=[this]{switchPlayback(!active);};
         reset.onClick=[this]{meters.reset();};
         clear.onClick=[this]{engine.resetRuntimeOutputPeak();meters.reset();};
-        advanced.onClick=diagnosis.onClick=[this]{layoutChanged();};
-        sync();resized();
+        advanced.onClick=[this]{layoutChanged();};
+        timerCallback();resized();
     }
     void stage(std::shared_ptr<BrirData> source,const juce::String& label)
     {
@@ -248,11 +246,11 @@ public:
     bool expanded() const {return advanced.getToggleState();}
     int preferredHeight(int width) const
     {
-        return 666+(diagnosis.getToggleState()?52:0)+(expanded()?expert.getPreferredContentHeight(width)+12:0);
+        return 612+(expanded()?expert.getPreferredContentHeight(width)+12:0);
     }
     void resized() override
     {
-        const int w=getWidth(),centre=w/2,extra=diagnosis.getToggleState()?52:0;
+        const int w=getWidth(),centre=w/2;
         const bool ready=bool(shown);
         load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
@@ -264,14 +262,14 @@ public:
             const int x=22+i*stride;
             seats[i].setBounds(x,276,i==1?w-22-x:stride-12,90);
         }
-        load.setBounds(centre-200,158,190,38);result.setBounds(centre+4,158,196,38);
+        load.setBounds(centre-200,158,190,40);result.setBounds(centre+4,158,196,40);
         message.setBounds(20,194,w-40,22);
-        remove.setBounds(w-140,104,120,38);gain.setBounds(116,158,w-336,38);apply.setBounds(w-200,158,178,38);
-        reset.setBounds(w-152,416,130,38);meters.setBounds(22,460,w-44,88);
-        diagnosis.setBounds(0,554,w,44);clear.setVisible(extra>0);clear.setBounds(w-152,604,130,38);
-        advanced.setBounds(0,612+extra,w,48);
+        remove.setBounds(w-140,104,120,40);gain.setBounds(116,158,w-336,40);apply.setBounds(w-200,158,178,40);
+        reset.setBounds(w-152,416,130,40);meters.setBounds(22,460,w-44,88);
+        clear.setBounds(w-330,560,130,40);
+        advanced.setBounds(w-190,560,190,40);
         expert.setVisible(expanded());
-        if(expanded())expert.setBounds(0,678+extra,w,expert.getPreferredContentHeight(w));
+        if(expanded())expert.setBounds(0,612,w,expert.getPreferredContentHeight(w));
     }
     void paint(juce::Graphics& g) override
     {
@@ -292,9 +290,11 @@ public:
         if(!modeReady&&shown)
             text(g,tr("응답의 형식과 좌우 도착 순서를 확인하세요."),{22,196,w-44,22},15,false,juce::Justification::centred);
         text(g,tr("필터 생성기"),{22,218,102,40},15,true);
-        text(g,tr(master?"두 모드에서 독립 설정":"아래 모드 선택 시 Master 사용"),{w/2+144,218,w/2-164,40},14);
+        text(g,tr(master?"두 모드에서 독립 설정":"아래 모드 선택 시 SPARC XTC 사용"),{w/2+144,218,w/2-164,40},14);
         card(g,{0,406,w,146},tr("실시간 출력 피크"));
-        if(diagnosis.getToggleState())text(g,counts,{22,602,w-190,40});
+        g.setColour(ui::cardColour());
+        g.fillRoundedRectangle(0.f,560.f,float(w-342),40.f,8.f);
+        text(g,counts,{18,560,w-364,40});
     }
 };
 }

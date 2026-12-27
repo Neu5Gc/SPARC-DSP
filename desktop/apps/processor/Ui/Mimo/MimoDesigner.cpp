@@ -193,7 +193,7 @@ public:
         fullRange.setButtonText(juce::String::fromUTF8("전체 대역 보기"));fullRange.setComponentID("mimo.review.fullRange");
         fullRange.setColour(juce::ToggleButton::textColourId,ui::textColour());addAndMakeVisible(fullRange);
         summary.setComponentID("mimo.review.band");summary.setColour(juce::Label::textColourId,ui::textColour());
-        summary.setFont(juce::FontOptions(13.f));
+        summary.setFont(juce::FontOptions(15.f));
         summary.setMinimumHorizontalScale(1.f);summary.setJustificationType(juce::Justification::topLeft);addAndMakeVisible(summary);
         fullRange.setTooltip(juce::String::fromUTF8("기본은 실제 보정 평가 대역입니다. 전체 보기의 음영은 같은 평가 대역을 표시합니다. 점은 저장된 표시용 주파수 표본이며, 합격 판정은 작업자의 전체 평가 그리드를 사용합니다."));
         fullRange.onClick=[this]{rebuild();repaint();};
@@ -210,7 +210,7 @@ public:
     {
         g.fillAll(ui::cardColour());auto all=getLocalBounds().toFloat().reduced(12);all.removeFromTop(78);g.setColour(ui::textColour());
         if(!ready){g.drawFittedText(emptyMessage,all.toNearestInt(),juce::Justification::centred,3);return;}
-        g.setFont(juce::FontOptions(14.f));
+        g.setFont(juce::FontOptions(15.f));
         const juce::Colour colours[]{juce::Colour(0xff788a99),juce::Colour(0xff258d80),juce::Colour(0xffd98532)};
         auto legend=legendBounds;
         const juce::String names[]{juce::String::fromUTF8("보정 전"),juce::String::fromUTF8("보정 후"),juce::String::fromUTF8("목표")};

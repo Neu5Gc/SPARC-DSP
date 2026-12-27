@@ -54,8 +54,8 @@ namespace xtc::master_xtc
         result.generatorRegularizationPerBin.clear();
         result.outputTrimLinear=1.;
         result.hasRecommendedXtcInputGain=false;
-        result.generatorDiagnosticsJson=R"({"generator":"BeatBACCH-SPARC Master","rate":48000,"taps":192})";
-        result.summary="BeatBACCH-SPARC Master";
+        result.generatorDiagnosticsJson=R"({"generator":"SPARC XTC","rate":48000,"taps":192})";
+        result.summary="SPARC XTC";
         return result.isValid();
     }
 }

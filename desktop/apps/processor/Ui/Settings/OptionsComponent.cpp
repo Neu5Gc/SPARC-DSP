@@ -24,7 +24,8 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
     setDark(false);
     addAndMakeVisible (audioDevicePanel);
     addAndMakeVisible (bootModePanel);
-    addAndMakeVisible (headTrackingPreferences);
+    addAndMakeVisible(trackerLink);
+    trackerLink.onClick=[this]{if(openTracking)openTracking();};
     addAndMakeVisible (microphoneCalibrationPreferences);
     const auto refreshContentSize = [this]
     {
@@ -43,7 +44,6 @@ OptionsComponent::OptionsComponent (AppStateStore& stateStore, AudioEngine& engi
         refreshContentSize();audioDevicePanel.resized();
     };
     audioDevicePanel.setPreferredHeightChangedCallback (refreshContentSize);
-    headTrackingPreferences.setPreferredHeightChangedCallback (refreshContentSize);
 }
 
 OptionsComponent::~OptionsComponent() { cancelPendingUpdate(); }
@@ -62,11 +62,11 @@ int OptionsComponent::getPreferredContentHeight (int width) const
     const auto cardWidth = preferences_layout::calculateOptionsColumns (
                                { 0, 0, contentWidth, 1 })
                                .output.getWidth();
-    const auto leftHeight=headTrackingPreferences.getPreferredHeight(cardWidth)+16+microphoneCalibrationPreferences.getPreferredHeight(cardWidth);
+    const auto leftHeight=microphoneCalibrationPreferences.getPreferredHeight(cardWidth);
     const auto lowerHeight=preferences_layout::usesSideBySideColumns(contentWidth)?juce::jmax(leftHeight,(BootModePanel::preferredHeight(cardWidth)+92)):leftHeight+16+(BootModePanel::preferredHeight(cardWidth)+92);
-    if(advanced.getToggleState()&&!ioDetails.getToggleState())return pageMargin*2+60+lowerHeight;
+    if(advanced.getToggleState()&&!ioDetails.getToggleState())return pageMargin*2+110+lowerHeight;
     return pageMargin * 2 + (showsHeadphoneConnections()?PlaybackOutputPreferences::preferredHeight(contentWidth)+16:0)
-        + audioDevicePanel.getPreferredHeight(contentWidth) + 142;
+        + audioDevicePanel.getPreferredHeight(contentWidth) + 192;
 }
 
 void OptionsComponent::setPreferredContentSizeChangedCallback (
@@ -101,12 +101,13 @@ void OptionsComponent::resized()
     ioDetails.setVisible(open);
     audioDevicePanel.setVisible(!calibration);
     darkTheme.setVisible(!calibration);lightTheme.setVisible(!calibration);
-    bootModePanel.setVisible(calibration);headTrackingPreferences.setVisible(calibration);
+    trackerLink.setBounds(area.removeFromTop(42));area.removeFromTop(8);
+    bootModePanel.setVisible(calibration);
     microphoneCalibrationPreferences.setVisible(calibration);
     if(open)
     {
         auto header=area.removeFromTop(44);
-        ioDetails.setButtonText(studio::tr(calibration?"음향 장치 · 입출력 상세 설정":"마이크 보정 · 트래킹 · 가상 리시버"));
+        ioDetails.setButtonText(studio::tr(calibration?"음향 장치 · 입출력 상세 설정":"마이크 보정 · 가상 리시버"));
         ioDetails.setBounds(header.removeFromRight(std::min(330,header.getWidth()/2)));
         advanced.setBounds(header.withTrimmedRight(16));
         area.removeFromTop(16);
@@ -120,7 +121,6 @@ void OptionsComponent::resized()
         auto left=columns.output;
         microphoneCalibrationPreferences.setBounds(left.removeFromTop(microphoneCalibrationPreferences.getPreferredHeight(left.getWidth())));
         left.removeFromTop(16);
-        headTrackingPreferences.setBounds(left.removeFromTop(headTrackingPreferences.getPreferredHeight(left.getWidth())));
         auto right=preferences_layout::usesSideBySideColumns(area.getWidth())?columns.source:left.withTrimmedTop(16);
         deviceSummary=right.removeFromTop(76);
         right.removeFromTop(16);
@@ -138,7 +138,7 @@ void OptionsComponent::resized()
         else playbackOutputPreferences->setBounds({});
     }
     displayCard=area.removeFromTop(66);
-    auto row=displayCard.reduced(18,14);
+    auto row=displayCard.reduced(18,13);
     lightTheme.setBounds(row.removeFromRight(94));row.removeFromRight(4);darkTheme.setBounds(row.removeFromRight(94));
     area.removeFromTop(16);
     if(!open)advanced.setBounds(area.removeFromTop(44));
@@ -148,7 +148,6 @@ void OptionsComponent::activatePage()
 {
     refreshPlaybackOutputVisibility();
     if(showsHeadphoneConnections())playbackOutputPreferences->activatePage();
-    headTrackingPreferences.activatePage();
 }
 void OptionsComponent::refreshPlaybackOutputVisibility()
 {
@@ -179,13 +178,6 @@ void revealPreferenceControl (juce::Component& control)
 }
 }
 
-void OptionsComponent::showTrackerPreferences()
-{
-    advanced.setToggleState(true,juce::sendNotificationSync);
-    ioDetails.setToggleState(false,juce::sendNotificationSync);
-    headTrackingPreferences.activatePage();
-    revealPreferenceControl(headTrackingPreferences);
-}
 void OptionsComponent::focusInputSettings()
 {
     if(advanced.getToggleState())ioDetails.setToggleState(true,juce::sendNotificationSync);

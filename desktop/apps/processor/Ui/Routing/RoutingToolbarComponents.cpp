@@ -527,7 +527,7 @@ InputSourceVolumeComponent::InputSourceVolumeComponent (RoutingComponent& compon
     {
         auto& label=stagePeaks[i];
         label.setComponentID("mix.inputSourceVolume.stage."+juce::String((int)i));
-        label.setFont(juce::FontOptions(14.f));
+        label.setFont(juce::FontOptions(15.f));
         label.setColour(juce::Label::textColourId,ui::textColour());
         label.setText((i==0?juce::String(juce::String::fromUTF8("입력 레벨 / 음원 EQ")):juce::String(ChainHeadroomMonitor::name((int)i)))+": --",juce::dontSendNotification);
         label.setTooltip(i+1==stagePeaks.size()?juce::String::fromUTF8("RMS 보상 후, 기존 출력 보호 전의 최종 샘플 피크입니다.")

@@ -133,6 +133,11 @@ StagedRoomCorrectionComponent::StagedRoomCorrectionComponent (
     : session (std::move (sessionToUse)), stage (stageToUse), hardware (session->routing, session->engine)
 {
     addAndMakeVisible (hardware); addAndMakeVisible (plot);
+    if(stage==RoomCorrectionStage::correction)
+    {
+        support.onBoundary=[this](double hz){plot.setSupportBoundary(hz);};
+        addAndMakeVisible(support);
+    }
     hardware.setComponentID ("stageHardwareOutputs"); plot.setComponentID ("stageResponsePlot");
     hardware.onPreferredHeightChanged = [this] { resized(); if (sizeChanged) sizeChanged(); };
     hardware.onOutputSelected = [this] (int output)
@@ -242,15 +247,17 @@ void StagedRoomCorrectionComponent::handleAsyncUpdate() { if (isShowing()) refre
 
 int StagedRoomCorrectionComponent::getPreferredContentHeight (int width) const noexcept
 {
-    const int graph=width<900?482:width<1200?486:594;
-    const int console=hardware.getPreferredContentHeight(width<900?width-8:width>=1200?500:320);
-    return 76 + (width<900?graph+18+console:std::max(graph,console)) + 24
-        + (stage==RoomCorrectionStage::crossover?820:660);
+    const bool wide=width>=740;
+    const int graph=width<1030?344:width<1200?400:500;
+    const int console=hardware.getPreferredContentHeight(wide?218:width-8);
+    const int response=graph+(stage==RoomCorrectionStage::correction?110:0);
+    return 76+(wide?std::max(response,console):response+18+console)+32
+          +(stage==RoomCorrectionStage::crossover?860:700);
 }
 void StagedRoomCorrectionComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::bodyColour()); g.setColour (ui::textColour());
-    g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
     xtc::ui::drawText (g, pageTitle (stage), 4, 4, getWidth() - 8, 26, juce::Justification::left, false);
     g.setFont (juce::FontOptions (ui::bodyFontSize));
     const auto description = stage == RoomCorrectionStage::subIntegration
@@ -268,22 +275,36 @@ void StagedRoomCorrectionComponent::resized()
     const auto destination=stage!=RoomCorrectionStage::crossover?juce::String::fromUTF8("크로스오버"):needsSubs?juce::String::fromUTF8("저역 보정"):juce::String::fromUTF8("타깃 응답");
     statusLabel.setText(base+(canonical?juce::String::fromUTF8("\n다음 작업은 상단 탭의 ")+destination+juce::String::fromUTF8("에서 계속하세요."):juce::String{}),juce::dontSendNotification);
     const auto width = std::max (0, getWidth() - 8);
-    const bool wide=getWidth()>=900;
-    const int graphHeight=wide?(getWidth()<1200?486:594):482;
-    const int consoleWidth=wide?(getWidth()>=1200?500:320):width;
+    const bool wide=getWidth()>=740;
+    const int graphHeight=getWidth()<1030?344:getWidth()<1200?400:500;
+    const int consoleWidth=wide?218:width;
     const int consoleHeight=hardware.getPreferredContentHeight(consoleWidth);
-    plot.setBounds(4,76,wide?width-consoleWidth-18:width,graphHeight);
-    hardware.setBounds(wide?getWidth()-consoleWidth-4:4,wide?76:plot.getBottom()+18,consoleWidth,consoleHeight);
-    const int editorHeight=stage==RoomCorrectionStage::crossover?820:660;
-    const bool beside=wide && consoleHeight<=100;
-    juce::Rectangle<int> controls(hardware.getX(),hardware.getBottom()+18,consoleWidth,editorHeight);
-    if(wide&&!beside)controls.setY(std::max(plot.getBottom(),hardware.getBottom())+32);
+    plot.setBounds(4,76,wide?width-consoleWidth-14:width,graphHeight);
+    int bottom=plot.getBottom();
+    if(stage==RoomCorrectionStage::correction)
+    {
+        support.setBounds(4,bottom+12,plot.getWidth(),98);
+        bottom=support.getBottom();
+        juce::StringArray names;
+        for(int i=0;i<session->routing.getHardwareOutputCount();++i)
+        {
+            const auto role=session->routing.getHardwareOutputRole(i);
+            const auto name=session->routing.activeSpeakerPosition(i);
+            if((role==OutputRole::speaker || role==OutputRole::lfe) && name.isNotEmpty())
+                names.addIfNotAlreadyThere(name);
+        }
+        support.update(names);
+    }
+    hardware.setBounds(wide?getWidth()-consoleWidth-4:4,wide?76:bottom+18,consoleWidth,consoleHeight);
+    const int editorHeight=stage==RoomCorrectionStage::crossover?860:700;
+    const int controlWidth=wide?324:width;
+    juce::Rectangle<int> controls(getWidth()-controlWidth-4,std::max(bottom,hardware.getBottom())+32,controlWidth,editorHeight);
     const auto row = [&controls] (juce::Label& label, juce::Component& control)
     {
-        label.setBounds (controls.removeFromTop (24)); control.setBounds (controls.removeFromTop (38)); controls.removeFromTop (8);
+        label.setBounds (controls.removeFromTop (24)); control.setBounds (controls.removeFromTop (40)); controls.removeFromTop (8);
     };
     lowLabel.setBounds (controls.removeFromTop (24));
-    low.setBounds (controls.removeFromTop (38)); high.setBounds (controls.removeFromTop (38)); controls.removeFromTop (8);
+    low.setBounds (controls.removeFromTop (40)); high.setBounds (controls.removeFromTop (40)); controls.removeFromTop (8);
     if (stage != RoomCorrectionStage::subIntegration) row (boostLabel, boost);
     if (stage != RoomCorrectionStage::correction)
     {
@@ -291,16 +312,14 @@ void StagedRoomCorrectionComponent::resized()
         if(stage==RoomCorrectionStage::crossover){row (crossoverLabel, frequency); row (orderLabel, order);}
     }
     if(stage!=RoomCorrectionStage::subIntegration)row (targetLabel, target);
-    if(beside && controls.getY()+170>plot.getBottom())
-        controls.setY(std::max(controls.getY(),plot.getBottom()+32));
     for (auto* button : { &generate, &useDelay, &apply, &exportPrediction, &next, &cancel })
-        if (button->isVisible()) { button->setBounds (controls.removeFromTop (38)); controls.removeFromTop (6); }
+        if (button->isVisible()) { button->setBounds (controls.removeFromTop (40)); controls.removeFromTop (6); }
     // Use the space below the graph so the guidance stays above the fold.
     if (stage == RoomCorrectionStage::correction && getWidth() >= 900)
     {
-        const int height = ui::calculateEditorHeight (statusLabel.getText(), plot.getWidth(),
+        const int height = ui::calculateEditorHeight (statusLabel.getText(), controls.getX()-20,
                                                       statusLabel.getFont(), 64, 12, editorHeight - 36);
-        statusLabel.setBounds (plot.getX(), plot.getBottom() + 32, plot.getWidth(), height);
+        statusLabel.setBounds (plot.getX(), bottom+32, controls.getX()-20, height);
     }
     else
         statusLabel.setBounds (controls);
@@ -384,7 +403,7 @@ void StagedRoomCorrectionComponent::refresh()
             : juce::String::fromUTF8("공통 설정을 조정한 다음 필터를 생성해 모든 예측 응답을 비교하세요."),
                          juce::dontSendNotification);
     statusLabel.getProperties().set("sparc.stageStatus",statusLabel.getText());
-    hardware.refreshFromRouting(); refreshPlot();
+    hardware.refreshFromRouting(); refreshPlot();resized();
     shownRevision = session->displayRevision; resized();
 }
 

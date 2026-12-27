@@ -54,6 +54,20 @@ bool validRecipe(const juce::var& r)
     if(m["positions"].getArray()->size()>32||m["speakers"].getArray()->size()>24||m["inputs"].getArray()->size()>24||m["measurements"].getArray()->size()>768)return false;
     const auto numericOrDraft=[](const juce::var& v){return v.isString()?v.toString().length()<=256:(v.isInt()||v.isInt64()||v.isDouble())&&std::isfinite((double)v);};
     const auto id=[](const juce::var& v){return v.isString()&&v.toString().isNotEmpty()&&v.toString().length()<=80;};
+    if(m.hasProperty("support_groups"))
+    {
+        const auto* groups=m["support_groups"].getArray();
+        if(!groups || groups->size()>24)return false;
+        std::set<juce::String> keys;
+        for(const auto& group:*groups)
+        {
+            if(!id(group["id"])||!keys.insert(group["id"].toString()).second||!group["enabled"].isBool())return false;
+            for(auto key:{"low","high","gain"})
+                if(!numericOrDraft(group[key])||group[key].isString())return false;
+            if(double(group["low"])<0 || double(group["high"])>300 || double(group["high"])<double(group["low"])+1
+                || double(group["gain"]) < -36 || double(group["gain"]) > 6)return false;
+        }
+    }
     const auto hash=[](const juce::var& v){return v.isString()&&v.toString().length()==64&&v.toString().containsOnly("0123456789abcdef");};
     for(const auto& setting:m["settings"].getDynamicObject()->getProperties())if(!setting.value.isBool()&&!numericOrDraft(setting.value))return false;
     std::set<juce::String> positions,speakers;

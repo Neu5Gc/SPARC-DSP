@@ -133,7 +133,7 @@ public:
         ui::StudioTheme::card(g,assignmentBounds,juce::String::fromUTF8("장치 출력 배정"));
         if(modeLabel.isNotEmpty())
         {
-            g.setColour(ui::okColour());g.setFont(14.f);
+            g.setColour(ui::okColour());g.setFont(15.f);
             g.drawText(modeLabel,configurationBounds.reduced(18,10).removeFromTop(26),juce::Justification::centredRight);
         }
         if(audioDevices.isVisible())

@@ -40,7 +40,7 @@ public:
         status.setMinimumHorizontalScale (1.0f);
         status.setJustificationType (juce::Justification::topLeft);
         status.setColour (juce::Label::textColourId, ui::textColour().withAlpha (0.72f));
-        status.setFont (juce::FontOptions (14.0f));
+        status.setFont (juce::FontOptions (15.f));
         addAndMakeVisible (title);
         addAndMakeVisible (deviceCombo);
         addAndMakeVisible (status);
@@ -325,8 +325,8 @@ public:
             for(auto* combo:{&typeCombo,&outputCombo})
                 combo->setTextWhenNothingSelected(juce::String::fromUTF8("장치를 선택하세요"));
             selectedDeviceLabel.setBounds({});
-            typeLabel.setBounds(area.removeFromTop(22));typeCombo.setBounds(area.removeFromTop(38));area.removeFromTop(8);
-            outputLabel.setBounds(area.removeFromTop(22));outputCombo.setBounds(area.removeFromTop(38));
+            typeLabel.setBounds(area.removeFromTop(22));typeCombo.setBounds(area.removeFromTop(40));area.removeFromTop(8);
+            outputLabel.setBounds(area.removeFromTop(22));outputCombo.setBounds(area.removeFromTop(40));
             channelLabel.setBounds({});channelViewport.setBounds({});statusLabel.setBounds({});
             return;
         }
@@ -764,7 +764,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     loopbackStatusLabel.setMultiLine (true);
     loopbackStatusLabel.setReadOnly (true);
     loopbackStatusLabel.setScrollbarsShown (true);
-    loopbackStatusLabel.setFont (juce::FontOptions (14.0f));
+    loopbackStatusLabel.setFont (juce::FontOptions (15.f));
     loopbackStatusLabel.setIndents (2, 2);
     loopbackStatusLabel.setColour (juce::TextEditor::textColourId, ui::textColour().withAlpha (0.85f));
     loopbackStatusLabel.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
@@ -1002,7 +1002,7 @@ void AudioDevicePanelComponent::resized()
         addOutputCard = paired ? rightSettingsCard.withY(outputSettingsCard.getY()).withHeight(outputSettingsCard.getHeight())
                                : outputColumn.removeFromTop (62);
         addOutputDeviceButton.setVisible (true);
-        addOutputDeviceButton.setBounds(paired ? addOutputCard.reduced(20,0).withTrimmedTop(70).removeFromTop(38)
+        addOutputDeviceButton.setBounds(paired ? addOutputCard.reduced(20,0).withTrimmedTop(70).removeFromTop(40)
             : addOutputCard.reduced(16,12).removeFromRight(juce::jmin(198,addOutputCard.getWidth()/2)));
 
         outputColumn.removeFromTop (14);
@@ -1019,14 +1019,14 @@ void AudioDevicePanelComponent::resized()
         inputArea.removeFromTop (8);
         const auto stackedInput = inputSettingsCard.getWidth() < 460;
         if (stackedInput) inputSourceLabel.setBounds (inputArea.removeFromTop (22));
-        auto row = inputArea.removeFromTop (38);
+        auto row = inputArea.removeFromTop (40);
         if (! stackedInput) inputSourceLabel.setBounds (row.removeFromLeft (118));
         inputSourceCombo.setBounds (row);
         inputArea.removeFromTop (8);
         if (loopbackDeviceCombo.isVisible())
         {
             if (stackedInput) loopbackDeviceLabel.setBounds (inputArea.removeFromTop (22));
-            row = inputArea.removeFromTop (38);
+            row = inputArea.removeFromTop (40);
             if (! stackedInput) loopbackDeviceLabel.setBounds (row.removeFromLeft (118));
             refreshLoopbackDevicesButton.setBounds (row.removeFromRight (86));
             row.removeFromRight (8);
@@ -1035,7 +1035,7 @@ void AudioDevicePanelComponent::resized()
         }
         else if (refreshLoopbackDevicesButton.isVisible())
         {
-            refreshLoopbackDevicesButton.setBounds (inputArea.removeFromTop (38).removeFromLeft (240));
+            refreshLoopbackDevicesButton.setBounds (inputArea.removeFromTop (40).removeFromLeft (240));
             inputArea.removeFromTop (8);
         }
         if(studioCompact)
@@ -1070,11 +1070,11 @@ void AudioDevicePanelComponent::resized()
         rightColumn.removeFromTop (6);
         commonOutputTimingStatusLabel.setBounds (rightColumn.removeFromTop (42));
         rightColumn.removeFromTop (8);
-        reconnectDevicesButton.setBounds (rightColumn.removeFromTop (38));
+        reconnectDevicesButton.setBounds (rightColumn.removeFromTop (40));
         rightColumn.removeFromTop (8);
         deviceRecoveryStatusLabel.setBounds (rightColumn.removeFromTop (60));
         rightColumn.removeFromTop (12);
-        resetAudioDevicesButton.setBounds (rightColumn.removeFromTop (38));
+        resetAudioDevicesButton.setBounds (rightColumn.removeFromTop (40));
         rightColumn.removeFromTop (8);
         audioResetStatusLabel.setBounds (rightColumn.removeFromTop (72));
         terminalPanel.setBounds ({});

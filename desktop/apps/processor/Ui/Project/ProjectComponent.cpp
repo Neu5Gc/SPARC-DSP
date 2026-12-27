@@ -181,7 +181,7 @@ void ProjectToolbarComponent::resized()
 {
     auto area=getLocalBounds().reduced(6,3).withTrimmedLeft(136);
     if(cancel.isVisible())cancel.setBounds(area.removeFromRight(76));
-    const auto font=ui::StudioTheme::font(14.f,"SemiBold");
+    const auto font=ui::StudioTheme::font(15.f,"SemiBold");
     summary.setFont(font);
     const int nameWidth=juce::roundToInt(juce::GlyphArrangement::getStringWidth(font,summary.getText()))+20;
     summary.setBounds(area.removeFromLeft(std::min(std::max(48,area.getWidth()-172),std::min(350,nameWidth))));

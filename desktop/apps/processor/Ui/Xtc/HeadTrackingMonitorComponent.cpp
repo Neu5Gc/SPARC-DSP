@@ -483,8 +483,8 @@ public:
         auto area = getLocalBounds().reduced (16);
         area.removeFromTop (28);
         reading.setBounds (area.removeFromTop (24));
-        detail.setBounds (area.removeFromBottom (82));
-        scaleLabel.setBounds (area.removeFromBottom (32));
+        detail.setBounds (area.removeFromBottom (42));
+        scaleLabel.setBounds (area.removeFromBottom (24));
         canvas = area.withTrimmedBottom (6);
         rebuildGrid(); rebuildHeads();
     }
@@ -498,7 +498,7 @@ public:
         g.reduceClipRegion (canvas.reduced (2));
         g.setColour (ui::textColour().withAlpha (0.12f)); g.strokePath (grid, juce::PathStrokeType (1.0f));
         g.setColour (ui::textColour().withAlpha (0.45f)); g.strokePath (axes, juce::PathStrokeType (1.0f));
-        g.setColour (ui::textColour().withAlpha (0.8f)); g.setFont (juce::FontOptions (14.0f));
+        g.setColour (ui::textColour().withAlpha (0.8f)); g.setFont (juce::FontOptions (15.f));
         for (const auto& tick : tickLabels) xtc::ui::drawText (g, tick.text, tick.bounds, juce::Justification::centred);
         g.setFont (juce::FontOptions (16.0f));
         xtc::ui::drawText (g, mirror ? juce::String::fromUTF8("정면 XY · 거울") : juce::String::fromUTF8("정면 XY | 카메라"), frontPanel.withHeight (20), juce::Justification::centred);
@@ -521,7 +521,7 @@ private:
     void rebuildGrid()
     {
         grid.clear(); axes.clear(); tickLabels.clear();
-        auto area = canvas.reduced (8);
+        auto area = canvas.reduced (6);
         frontPanel = area.removeFromLeft ((area.getWidth() - 12) / 2);
         area.removeFromLeft (12);
         sidePanel = area;
@@ -644,7 +644,7 @@ public:
             g.setColour (active ? juce::Colours::white : ui::textColour().withAlpha (enabled ? 1.0f : 0.4f));
             g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
             xtc::ui::drawText (g, names[(size_t) i], cell.removeFromTop (cell.getHeight() * 0.5f), juce::Justification::centred);
-            g.setFont (juce::FontOptions (14.0f));
+            g.setFont (juce::FontOptions (15.f));
             xtc::ui::drawText (g, active ? juce::String::fromUTF8("적용됨") : waiting ? juce::String::fromUTF8("대기 중") : "", cell, juce::Justification::centred);
         }
     }
@@ -818,11 +818,33 @@ HeadTrackingMonitorComponent::~HeadTrackingMonitorComponent()
     controlPool.removeAllJobs (true, -1);
 }
 
+void HeadTrackingMonitorComponent::attachPreferences(HeadTrackingPreferencesComponent& panel)
+{
+    preferences=&panel;
+    addChildComponent(panel);
+    addAndMakeVisible(settingsButton);
+    settingsButton.setClickingTogglesState(true);
+    settingsButton.onClick=[this]{
+        if(settingsButton.getToggleState())openPreferences();
+        else refreshLayout();
+    };
+    panel.setPreferredHeightChangedCallback([safe=juce::Component::SafePointer<HeadTrackingMonitorComponent>(this)]{
+        if(safe)safe->refreshLayout();
+    });
+    refreshLayout();
+}
+void HeadTrackingMonitorComponent::openPreferences()
+{
+    settingsButton.setToggleState(true,juce::dontSendNotification);
+    if(preferences)preferences->activatePage();
+    refreshLayout();
+}
 int HeadTrackingMonitorComponent::getPreferredHeight (int width) const noexcept
 {
     const bool wide=width>=680;
-    const int monitors=(wide?434:1080)+(sourceChoice.getSelectedId()==2?(wide?434:540):0);
-    return 140+monitors+228+54+(diagnostics.getToggleState()?476:0);
+    const int monitors=(wide?310:1080)+(sourceChoice.getSelectedId()==2?(wide?434:540):0);
+    const int settings=preferences&&settingsButton.getToggleState()?preferences->getPreferredHeight(width-8)+14:0;
+    return 140+monitors+228+54+settings+(diagnostics.getToggleState()?476:0);
 }
 
 void HeadTrackingMonitorComponent::paint (juce::Graphics& g)
@@ -836,15 +858,26 @@ void HeadTrackingMonitorComponent::resized()
 {
     auto area=getLocalBounds().reduced(4,6);
     title.setFont(juce::FontOptions(26.f,juce::Font::bold));
-    title.setBounds(area.removeFromTop(42).translated(-5,0));
+    auto heading=area.removeFromTop(42);
+    settingsButton.setBounds(heading.removeFromRight(188).withHeight(40));
+    title.setBounds(heading);
     inputCard=area.removeFromTop(70);
-    auto row=inputCard.reduced(16);
+    auto row=inputCard.reduced(16,15);
     inputState.setBounds(row.removeFromLeft(std::min(108,row.getWidth()/4)).reduced(0,2));
     row.removeFromLeft(12);
     recenterButton.setBounds(row.removeFromRight(114));row.removeFromRight(8);
     connectButton.setBounds(row.removeFromRight(132));row.removeFromRight(12);
     sourceChoice.setBounds(row.removeFromLeft(std::min(240,row.getWidth())));
     area.removeFromTop(14);
+    if(preferences)
+    {
+        preferences->setVisible(settingsButton.getToggleState());
+        if(preferences->isVisible())
+        {
+            preferences->setBounds(area.removeFromTop(preferences->getPreferredHeight(area.getWidth())));
+            area.removeFromTop(14);
+        }
+    }
     const bool webcam=sourceChoice.getSelectedId()==2;
     const bool wide=getWidth()>=680;
     landmarks->setVisible(webcam);landmarks->setProjectionWidth(area.getWidth());
@@ -852,7 +885,7 @@ void HeadTrackingMonitorComponent::resized()
     {
         landmarks->setBounds(area.removeFromTop(wide?420:526));area.removeFromTop(14);
     }
-    auto pair=area.removeFromTop(wide?420:526);
+    auto pair=area.removeFromTop(wide?296:526);
     if(wide)
     {
         orientation->setBounds(pair.removeFromLeft((pair.getWidth()-14)/2));pair.removeFromLeft(14);
@@ -868,12 +901,12 @@ void HeadTrackingMonitorComponent::resized()
     alignmentTitle.setBounds(alignment.removeFromTop(24));
     alignmentInstructions.setBounds(alignment.removeFromTop(32));
     referenceLabel.setBounds(alignment.removeFromTop(38));
-    row=alignment.removeFromTop(38);
+    row=alignment.removeFromTop(40);
     restoreButton.setBounds(row.removeFromLeft(144));row.removeFromLeft(8);
     clearButton.setBounds(row.removeFromLeft(114));row.removeFromLeft(8);
     geometryButton.setBounds(row.removeFromLeft(std::min(206,row.getWidth())));
     alignment.removeFromTop(4);actionMessage.setBounds(alignment);
-    diagnostics.setBounds(area.removeFromTop(38));
+    diagnostics.setBounds(area.removeFromTop(40));
     const bool expanded=diagnostics.getToggleState();
     for(auto* label:{&sourceLabel,&lifecycleLabel,&rateLabel,&qualityLabel,&inputMessage,&processingTitle,&modeLabel,&filterLabel,&processingDetail,&headroomDetail,&coordinateLabel})
         label->setVisible(expanded);

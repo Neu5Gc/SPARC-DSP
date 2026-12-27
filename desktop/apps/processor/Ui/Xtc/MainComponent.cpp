@@ -232,7 +232,7 @@ public:
             if(renderedFilters==nullptr) renderedFilters=std::make_shared<DesignedFilterSet>();
             if(master && error.isEmpty() && (!measurement || !master_xtc::renderCentre(
                     master_xtc::makeBank(*measurement,protectRoom),*renderedFilters)))
-                error=juce::String::fromUTF8("Master 설계에는 직접음과 반대쪽 귀의 도착 순서가 유효한 48 kHz 개인 BRIR가 필요합니다.");
+                error=juce::String::fromUTF8("SPARC XTC 설계에는 직접음과 반대쪽 귀의 도착 순서가 유효한 48 kHz 개인 BRIR가 필요합니다.");
             if (renderedFilters->isValid() && error.isEmpty())
                 preparedStaticInstall =
                     audioEngine->prepareStaticFilterInstall (*renderedFilters);
@@ -747,7 +747,7 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     bypassGainSlider.setTooltip ("Level offset when Speaker XTC is bypassed. The active XTC signal keeps its Preamp setting.");
     setupSlider (designDelaySlider, 0.0, 4095.0, 1.0, " samples", 2048.0);
     setupSlider (designFdwCyclesSlider, 1.0, 12.0, 0.1, " cycles", 6.0);
-    setupSlider (designTimeWindowSlider, 1.0, 250.0, 0.5, " ms", 10.0);
+    setupSlider (designTimeWindowSlider, 3.0, 30.0, 0.5, " ms", 10.0);
     setupSlider (publicStaticMaximumColorationSlider, 0.0, 12.0, 0.1, " dB", 5.0);
     setupSlider (publicStaticMinimumRegularizationSlider,
                  adaptive::publicStaticMinimumRegularizationOffDb,
@@ -773,7 +773,14 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     designConditioningModeBox.addItem (juce::String::fromUTF8("원본"), conditioningModeComboId (BrirConditioningMode::original));
     designConditioningModeBox.addItem ("FDW", conditioningModeComboId (BrirConditioningMode::fdw));
     designConditioningModeBox.addItem (juce::String::fromUTF8("시간 창"), conditioningModeComboId (BrirConditioningMode::timeWindow));
-    addAndMakeVisible (filterLengthBox);
+    addChildComponent (filterLengthBox);
+    filterLengthLabel.setVisible(false);
+    addAndMakeVisible(autoWindow);
+    autoWindow.setToggleState(true,juce::dontSendNotification);
+    autoWindow.onClick=[this]{
+        designTimeWindowSlider.setEnabled(!autoWindow.getToggleState() && !generation::isResearchXtc(generatorControls.getSettings().kind));
+        if(designTimeWindowSlider.onValueChange)designTimeWindowSlider.onValueChange();
+    };
     addAndMakeVisible (designConditioningModeBox);
     addAndMakeVisible (generatorControls);
     generatorControls.onChange=[this]
@@ -1374,7 +1381,7 @@ void MainComponent::resized()
     };
     const auto row = [] (juce::Rectangle<int>& area, juce::Label& label, juce::Component& control)
     {
-        auto bounds = area.removeFromTop (36);
+        auto bounds = area.removeFromTop (40);
         label.setBounds (bounds.removeFromLeft (juce::jmin(190,bounds.getWidth()/3)));
         bounds.removeFromLeft (8); control.setBounds (bounds);
     };
@@ -1431,6 +1438,8 @@ void MainComponent::resized()
     measurementSummaryEditor.setBounds ({});
 
     auto correction = body (correctionCard);
+    auto automatic = correction.removeFromRight(92);
+    autoWindow.setBounds(automatic.removeFromTop(40));
     row (correction, designTimeWindowLabel, designTimeWindowSlider);
     headModelItdToggle.setBounds ({}); headModelItdSetupButton.setBounds ({});
     headModelItdReportEditor.setBounds ({}); itdDetailsButton.setBounds ({}); itdSummaryLabel.setBounds ({});
@@ -1452,7 +1461,6 @@ void MainComponent::resized()
     statusEditor.setBounds ({});
 
     auto latency = body (latencyCard);
-    row (latency, filterLengthLabel, filterLengthBox);
     row (latency, designDelayLabel, automaticDelayValue);
 
     auto actions = body (actionsCard);
@@ -3844,7 +3852,7 @@ void MainComponent::updateMeasurementReport()
         summary << "\nDesign copy conditioning: "
                 << describeConditioningMode (makeConditioningOptions (BrirConditioningMode::timeWindow,
                                                                       designFdwCyclesSlider.getValue(),
-                                                                      designTimeWindowSlider.getValue()));
+                                                                      (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue())));
         summary << "\n" << shared_dummy_head::describeSharedDummyHeadSettings (sharedDummyHeadSettings);
         summary << "\nTransfer mapping: FLL/FRR use the chosen symmetrized direct HRTF, FLR/FRL use the chosen symmetrized cross HRTF.";
         summary << "\nThis is an intentional synthetic 4-channel transfer assembly, not a measured speaker BRIR reconstruction.";
@@ -3930,7 +3938,7 @@ void MainComponent::updateMeasurementReport()
     summary << "\nDesign copy conditioning: "
             << describeConditioningMode (makeConditioningOptions (research ? BrirConditioningMode::original : BrirConditioningMode::timeWindow,
                                                                   designFdwCyclesSlider.getValue(),
-                                                                  designTimeWindowSlider.getValue()));
+                                                                  (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue())));
     ui::setStyledEditorText (measurementSummaryEditor, summary, juce::FontOptions (16.0f));
 }
 
@@ -3947,7 +3955,7 @@ void MainComponent::refreshDisplayedStatusText()
     if (activeStaticFilters != nullptr && activeStaticFilters->isValid())
     {
         const auto& filter = *activeStaticFilters;
-        statusText << "Installed: " << (filter.summary=="BeatBACCH-SPARC Master"?filter.summary:generation::name(filter.effectiveGenerator))
+        statusText << "Installed: " << (filter.summary=="SPARC XTC"?filter.summary:generation::name(filter.effectiveGenerator))
                    << " | " << filter.filterLength << " taps | Delay "
                    << juce::String(1000.0 * filter.designDelaySamples / filter.sampleRate, 2) << " ms.";
         if (filter.generatorSettings.kind != filter.effectiveGenerator)
@@ -4196,6 +4204,7 @@ void MainComponent::restoreStateFromStore()
     designDelaySlider.setValue (state.designDelaySamples, juce::dontSendNotification);
     designConditioningModeBox.setSelectedId (state.designMeasurementConditioningModeIndex, juce::dontSendNotification);
     designFdwCyclesSlider.setValue (state.designFdwCycles, juce::dontSendNotification);
+    autoWindow.setToggleState(state.designTimeWindowMs==10.,juce::dontSendNotification);
     designTimeWindowSlider.setValue (state.designTimeWindowMs, juce::dontSendNotification);
     headModelItdToggle.setToggleState (state.headModelItdCorrection, juce::dontSendNotification);
     persistedSpeakerResponseCeilingDb = state.speakerResponseCeilingDb;
@@ -4465,7 +4474,7 @@ void MainComponent::flushStateToStore (bool forceSave)
         : conditioningModeComboId (BrirConditioningMode::original);
     state.designFdwEnabled = conditioningModeFromComboId (state.designMeasurementConditioningModeIndex) == BrirConditioningMode::fdw;
     state.designFdwCycles = designFdwCyclesSlider.getValue();
-    state.designTimeWindowMs = designTimeWindowSlider.getValue();
+    state.designTimeWindowMs = (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue());
     state.averageLeftRightItdForDesign = false;
     state.headModelItdCorrection = headModelItdToggle.getToggleState();
     state.speakerResponseCeilingDb = persistedSpeakerResponseCeilingDb;
@@ -4502,7 +4511,7 @@ adaptive::Settings MainComponent::buildCurrentSettings() const
     settings.designConditioningMode = BrirConditioningMode::timeWindow;
     settings.designFdwEnabled = settings.designConditioningMode == BrirConditioningMode::fdw;
     settings.designFdwCycles = designFdwCyclesSlider.getValue();
-    settings.designTimeWindowMs = designTimeWindowSlider.getValue();
+    settings.designTimeWindowMs = (autoWindow.getToggleState()?10.0:designTimeWindowSlider.getValue());
     settings.headModelItdCorrection = headModelItdToggle.getToggleState();
     if (generation::isResearchXtc(settings.generator.kind))
     {
@@ -4573,6 +4582,7 @@ void MainComponent::restorePresetSettings (const XtcPreset& preset)
         filterLengthBox.setSelectedId (preset.filterLength, juce::dontSendNotification);
         designConditioningModeBox.setSelectedId (preset.designMeasurementConditioningModeIndex, juce::dontSendNotification);
         designFdwCyclesSlider.setValue (preset.designFdwCycles, juce::dontSendNotification);
+        autoWindow.setToggleState(preset.designTimeWindowMs==10.,juce::dontSendNotification);
         designTimeWindowSlider.setValue (preset.designTimeWindowMs, juce::dontSendNotification);
         headModelItdToggle.setToggleState (preset.headModelItdCorrection, juce::dontSendNotification);
         persistedSpeakerResponseCeilingDb = preset.speakerResponseCeilingDb;
@@ -4725,7 +4735,7 @@ void MainComponent::refreshModeUi()
     designFdwCyclesSlider.setVisible (false);
     designTimeWindowLabel.setVisible (true);
     designTimeWindowSlider.setVisible (true);
-    designTimeWindowSlider.setEnabled(!researchGenerator);
+    designTimeWindowSlider.setEnabled(!researchGenerator && !autoWindow.getToggleState());
     designTimeWindowSlider.setTooltip(researchGenerator
         ? juce::String::fromUTF8("연구 XTC는 전체 BRIR에서 자체 시간 창을 계산합니다. 이 시간 창 값은 다른 생성기를 위해 유지됩니다.") : juce::String());
     publicStaticMaximumColorationLabel.setVisible (false);

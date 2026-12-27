@@ -40,8 +40,8 @@ public:
         setColour (juce::AlertWindow::outlineColourId, borderColour());
     }
 
-    juce::Font getTextButtonFont (juce::TextButton&, int height) override
-    { return juce::FontOptions (juce::jlimit (secondaryFontSize, 15.f, height * 0.65f)); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override
+    { return juce::FontOptions (bodyFontSize); }
     juce::Font getComboBoxFont (juce::ComboBox&) override
     { return juce::FontOptions (15.f); }
     juce::Font getLabelFont (juce::Label& label) override

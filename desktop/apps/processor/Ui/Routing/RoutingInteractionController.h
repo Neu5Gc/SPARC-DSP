@@ -17,7 +17,7 @@ public:
     explicit RoutingInteractionController (RoutingComponent& ownerToUse);
 
     void chooseConvolutionFile (ChannelLayer layer, int channelIndex);
-    void chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices);
+    void chooseHardwareOutputMultichannelConvolution (std::vector<int> outputIndices, std::function<bool()> current = {}, std::function<void()> installed = {});
     void openPeqEditor (ChannelLayer layer, int channelIndex);
 
 private:

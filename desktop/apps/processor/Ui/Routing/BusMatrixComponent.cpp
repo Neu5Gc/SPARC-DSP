@@ -96,7 +96,7 @@ public:
         const auto destinations = visibleCount (view.destinationLabels.size());
         g.fillAll (ui::controlBackgroundColour());
         g.setColour (ui::textColour());
-        g.setFont (juce::FontOptions (14.0f));
+        g.setFont (juce::FontOptions (15.f));
         if (sources == 0 || destinations == 0)
         {
             xtc::ui::drawText (g, juce::String::fromUTF8("이 행렬에 채널이 없습니다"), getLocalBounds().reduced (12),
@@ -140,7 +140,7 @@ public:
                                                   : juce::Colours::black.withAlpha (0.05f));
             g.fillRect (0, y, getWidth(), rowHeight);
             g.setColour (ui::textColour());
-            g.setFont (juce::FontOptions (14.0f));
+            g.setFont (juce::FontOptions (15.f));
             xtc::ui::drawText (g, view.destinationLabels[(size_t) destination],
                         4, y, matrixLabelWidth - 8, rowHeight,
                         juce::Justification::centredLeft, true);

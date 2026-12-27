@@ -286,7 +286,7 @@ Dataset loadDataset (const Var& payload, const juce::File& directory, const Cont
     const auto& inputs = *config["inputs"].getArray();
     d.P = positions.size(); d.N = speakers.size(); d.K = inputs.size();
     require (d.P >= 1 && d.N >= 1 && d.K >= 1 && d.K <= d.N, "Enable at least one position, speaker and input.");
-    d.weights.resize (d.P); d.low.resize (d.N); d.high.resize (d.N);
+    d.weights.resize (d.P); d.low.resize (d.N); d.high.resize (d.N); d.helperGainDb = Vec::Constant (d.N, 6.0);
     juce::Array<Var> warnings, sources;
     if (!d.timingQualified) warnings.add ("Unqualified timing. Installation blocked.");
     if (digital || paired) warnings.add ("Source alignment does not qualify physical timing.");
@@ -306,6 +306,19 @@ Dataset loadDataset (const Var& payload, const juce::File& directory, const Cont
         d.speakers.push_back (speakers[i]["id"].toString());
         d.low[i] = number (speakers[i]["low_hz"], 0, 20000, "speaker lower limit");
         d.high[i] = number (speakers[i]["high_hz"], d.low[i]+1, 24000, "speaker upper limit");
+        if (!source)
+            if (const auto* groups = config["support_groups"].getArray())
+                for (const auto& group : *groups)
+                {
+                    if (group["id"] != speakers[i]["id"]) continue;
+                    const auto lo = number (group["low"], 0, 299, "support lower limit");
+                    const auto hi = number (group["high"], lo + 1, 300, "support upper limit");
+                    d.low[i] = std::max (lo, d.low[i]);
+                    d.high[i] = std::min (hi, d.high[i]);
+                    d.helperGainDb[i] = (bool)group["enabled"]
+                        ? number (group["gain"], -36, 6, "support gain") : -120.0;
+                    break;
+                }
     }
     for (const auto& input : inputs)
     {

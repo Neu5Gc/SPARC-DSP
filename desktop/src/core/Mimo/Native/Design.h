@@ -93,6 +93,7 @@ struct Dataset
     std::vector<Vec> impulses; // cell p*N+i, unpadded
     Mat arrivals;
     Eigen::MatrixXi directEnds, lengths;
+    Vec helperGainDb; // Optional per-output support cap, independent of the primary path.
     Vec weights, low, high; // raw P weights, N speaker limits
     std::vector<String> positions, speakers, inputs, splits;
     Var sources, warnings;

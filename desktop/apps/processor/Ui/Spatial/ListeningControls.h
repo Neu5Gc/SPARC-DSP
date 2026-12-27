@@ -103,7 +103,7 @@ public:
         const bool measured=s.measuredYawCount>0;
         const bool layoutChanged=format.isVisible()!=s.virtualAvrInput||tracking.isVisible()!=showTracking
             ||trackingDistance.isVisible()!=(showTracking&&!measured)||xtc.isVisible();
-        for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound})c->setVisible(s.virtualAvrInput);
+        for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound,&level,&levelLabel})c->setVisible(s.virtualAvrInput);
         presentation.setTextWhenNothingSelected(juce::String::fromUTF8("재생 방식을 선택하세요"));
         presentation.setSelectedId(s.headphones&&s.bedDirect&&!s.spatialBypassed?0:!s.headphones&&(s.bedDirect||s.spatialBypassed)?1:s.xtc||s.stereoXtc?3:2,juce::dontSendNotification);
         presentation.setEnabled(s.editable);

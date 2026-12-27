@@ -46,6 +46,10 @@ private:
     void handleAsyncUpdate() override;
     [[nodiscard]] bool rebuildRowsIfNeeded();
     void refreshHighlights();
+    void selectRow(int);
+    int selectedRow=0;
+    juce::ComboBox selector;
+    juce::TextButton previous {juce::String::fromUTF8("↑")}, following {juce::String::fromUTF8("↓")};
 
     juce::TextButton deviceSettings { juce::String::fromUTF8 ("장치 설정") };
     RoutingComponent& routing;

@@ -23,6 +23,7 @@ class SceneInputEditor;
 class SpatialRendererComponent final : public juce::Component, public ui::InlineFeaturePresenter, private juce::Timer
 {
 public:
+    void openProcessingReport(){if(reportButton.onClick)reportButton.onClick();}
     void setupStudioControls();
     bool reviewRoomAngle(int view);
     // The offscreen route tests exercise the selection without installing a graph.
