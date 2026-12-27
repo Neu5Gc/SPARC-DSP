@@ -9,6 +9,10 @@
 #include <vector>
 #if defined (_M_X64) || defined (__SSE2__)
 #include <emmintrin.h>
+#if defined (_MSC_VER) && defined (_M_X64)
+#include <immintrin.h>
+#include <intrin.h>
+#endif
 #endif
 
 namespace xtc::room
@@ -521,6 +525,47 @@ void AutoCalibrationProcessor::reset () noexcept
     for (auto& channel : history) for (auto& x : channel) x = 0;
 }
 
+#if defined (_MSC_VER) && defined (_M_X64)
+namespace
+{
+const bool hasAvx = [] {
+    int cpu[4];
+    __cpuid (cpu, 1);
+    constexpr int mask = (1 << 27) | (1 << 28);
+    return (cpu[2] & mask) == mask && (_xgetbv (0) & 6) == 6;
+}();
+
+// Three independent vectors keep the twelve speaker values live across
+// sections. Keep multiply/subtract separate to match the SSE2 recurrence.
+template<class Stages>
+__declspec(noinline) void filterTwelve (Stages& stages, double* values) noexcept
+{
+    auto x = _mm256_loadu_pd (values);
+    auto y = _mm256_loadu_pd (values + 4);
+    auto z = _mm256_loadu_pd (values + 8);
+    for (auto& s : stages)
+    {
+        const auto section = [&s] (__m256d v, int i) noexcept {
+            const auto out = _mm256_add_pd (_mm256_mul_pd (_mm256_loadu_pd (s.b0+i), v),
+                                            _mm256_loadu_pd (s.z1+i));
+            const auto t = _mm256_sub_pd (_mm256_mul_pd (_mm256_loadu_pd (s.b1+i), v),
+                                          _mm256_mul_pd (_mm256_loadu_pd (s.a1+i), out));
+            _mm256_storeu_pd (s.z1+i, _mm256_add_pd (t, _mm256_loadu_pd (s.z2+i)));
+            _mm256_storeu_pd (s.z2+i, _mm256_sub_pd (_mm256_mul_pd (_mm256_loadu_pd (s.b2+i), v),
+                                                      _mm256_mul_pd (_mm256_loadu_pd (s.a2+i), out)));
+            return out;
+        };
+        x = section (x, 0);
+        y = section (y, 4);
+        z = section (z, 8);
+    }
+    _mm256_storeu_pd (values, x);
+    _mm256_storeu_pd (values + 4, y);
+    _mm256_storeu_pd (values + 8, z);
+}
+}
+#endif
+
 bool AutoCalibrationProcessor::process (const float* input, float* output, int frames) noexcept
 {
     if (!configured || !input || !output || frames < 0) return false;
@@ -529,6 +574,11 @@ bool AutoCalibrationProcessor::process (const float* input, float* output, int f
     {
         for (int i = 0; i < count; ++i) values[i] = finiteSample(input[i]);
         if (redirect) values[count-1] = std::accumulate (values, values+count, 0.0);
+#if defined (_MSC_VER) && defined (_M_X64)
+        if (count == 12 && hasAvx)
+            filterTwelve (stages, values);
+        else
+#endif
         // Parallelize across independent speakers, preserving sample order.
         for (auto& s : stages)
         {

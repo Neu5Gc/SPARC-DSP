@@ -71,6 +71,64 @@ bool supportsFma() noexcept
     constexpr int required = (1 << 12) | (1 << 27) | (1 << 28);
     return (cpu[2] & required) == required && (_xgetbv(0) & 6) == 6;
 }
+// Check OS preservation of opmask and ZMM state before entering this kernel.
+const bool hasAvx512 = [] {
+    int cpu[4];
+    __cpuid(cpu, 0);
+    if (cpu[0] < 7 || !supportsFma() || (_xgetbv(0) & 0xe6) != 0xe6) return false;
+    __cpuidex(cpu, 7, 0);
+    return (cpu[1] & (1 << 16)) != 0;
+}();
+
+// Share each coefficient across a full block without reordering taps.
+__declspec(noinline)
+void convolve128(const float h[][2][Renderer::taps - Renderer::delay], int length,
+                 const float* const x[2], float* left, float* right) noexcept
+{
+    static_assert(Renderer::block == 128);
+    __m512 l0 = _mm512_setzero_ps(), l1 = l0, l2 = l0, l3 = l0, l4 = l0, l5 = l0, l6 = l0, l7 = l0;
+    __m512 r0 = _mm512_setzero_ps(), r1 = r0, r2 = r0, r3 = r0, r4 = r0, r5 = r0, r6 = r0, r7 = r0;
+    for (int i = 0; i < 2; ++i)
+        for (int k = 0; k < length; ++k)
+        {
+            const auto u = _mm512_set1_ps(h[0][i][k]);
+            const auto v = _mm512_set1_ps(h[1][i][k]);
+            const float* p = x[i] - k;
+            const auto a0 = _mm512_loadu_ps(p + 0);
+            l0 = _mm512_fmadd_ps(a0, u, l0);
+            r0 = _mm512_fmadd_ps(a0, v, r0);
+            const auto a1 = _mm512_loadu_ps(p + 16);
+            l1 = _mm512_fmadd_ps(a1, u, l1);
+            r1 = _mm512_fmadd_ps(a1, v, r1);
+            const auto a2 = _mm512_loadu_ps(p + 32);
+            l2 = _mm512_fmadd_ps(a2, u, l2);
+            r2 = _mm512_fmadd_ps(a2, v, r2);
+            const auto a3 = _mm512_loadu_ps(p + 48);
+            l3 = _mm512_fmadd_ps(a3, u, l3);
+            r3 = _mm512_fmadd_ps(a3, v, r3);
+            const auto a4 = _mm512_loadu_ps(p + 64);
+            l4 = _mm512_fmadd_ps(a4, u, l4);
+            r4 = _mm512_fmadd_ps(a4, v, r4);
+            const auto a5 = _mm512_loadu_ps(p + 80);
+            l5 = _mm512_fmadd_ps(a5, u, l5);
+            r5 = _mm512_fmadd_ps(a5, v, r5);
+            const auto a6 = _mm512_loadu_ps(p + 96);
+            l6 = _mm512_fmadd_ps(a6, u, l6);
+            r6 = _mm512_fmadd_ps(a6, v, r6);
+            const auto a7 = _mm512_loadu_ps(p + 112);
+            l7 = _mm512_fmadd_ps(a7, u, l7);
+            r7 = _mm512_fmadd_ps(a7, v, r7);
+        }
+    _mm512_storeu_ps(left + 0, l0); _mm512_storeu_ps(right + 0, r0);
+    _mm512_storeu_ps(left + 16, l1); _mm512_storeu_ps(right + 16, r1);
+    _mm512_storeu_ps(left + 32, l2); _mm512_storeu_ps(right + 32, r2);
+    _mm512_storeu_ps(left + 48, l3); _mm512_storeu_ps(right + 48, r3);
+    _mm512_storeu_ps(left + 64, l4); _mm512_storeu_ps(right + 64, r4);
+    _mm512_storeu_ps(left + 80, l5); _mm512_storeu_ps(right + 80, r5);
+    _mm512_storeu_ps(left + 96, l6); _mm512_storeu_ps(right + 96, r6);
+    _mm512_storeu_ps(left + 112, l7); _mm512_storeu_ps(right + 112, r7);
+}
+
 __declspec(noinline)
 #elif defined(__AVX2__) && defined(__FMA__)
 constexpr bool supportsFma() noexcept { return true; }
@@ -221,6 +279,13 @@ void Renderer::convolve(const Bank& bank, float* left, float* right, int frames)
 {
     const float* x[2] {history[0] + taps - delay, history[1] + taps - delay};
 #if (defined(_MSC_VER) && defined(_M_X64)) || (defined(__AVX2__) && defined(__FMA__))
+#if defined(_MSC_VER) && defined(_M_X64)
+    if (frames == block && hasAvx512)
+    {
+        convolve128(bank.h, bank.length, x, left, right);
+        return;
+    }
+#endif
     if (vectorized)
     {
         const int full = frames / 32 * 32;
