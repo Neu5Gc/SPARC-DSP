@@ -65,7 +65,14 @@ public:
         for(const auto& f:frames)if(!validMatFrame(f)||bool(f.mat.version)!=mat)return false;
         if(!hasSpace(frames.size())){++overruns; return false;}
         const auto w=write.load(std::memory_order_relaxed);
-        for(size_t i=0;i<frames.size();++i)storage[(w+i)%capacity]=frames[i];
+        // A single invalid PCM sample would contaminate all 128 sinc taps.
+        // Sanitize once on enqueue, before publishing the frame to the reader.
+        for(size_t i=0;i<frames.size();++i)
+        {
+            auto& frame=storage[(w+i)%capacity];
+            frame=frames[i];
+            for(auto& sample:frame.pcm)if(!std::isfinite(sample))sample=0.f;
+        }
         sourceMat=mat;haveSourceLayout=true;
         write.store(w+frames.size(),std::memory_order_release); return true;
     }

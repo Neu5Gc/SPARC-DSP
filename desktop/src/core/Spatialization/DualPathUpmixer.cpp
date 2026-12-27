@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "DualPathUpmixer.h"
 
 #include <algorithm>
@@ -275,7 +276,7 @@ bool DualPathUpmixer::process (const float* left, const float* right, float* out
     float me = 0, se = 0, nextEnergy = 0;
     for (int i = 0; i < H; i++)
     {
-        float a = left[i], b = right[i];
+        float a = finiteSample(left[i]), b = finiteSample(right[i]);
         m[i] = mid[i];
         s[i] = side[i];
         me += m[i] * m[i];

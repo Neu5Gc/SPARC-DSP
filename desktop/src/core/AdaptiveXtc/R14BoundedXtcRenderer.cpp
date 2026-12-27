@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "R14BoundedXtcRenderer.h"
 #include <complex>
 #include <vector>
@@ -257,7 +258,7 @@ bool Renderer::process(const float *const *input, float *const *output, int fram
     for (int ch = 0; ch < 2; ++ch)
     {
         std::memmove(history[ch], history[ch] + block, taps * sizeof(float));
-        std::memcpy(history[ch] + taps, input[ch], block * sizeof(float));
+        copyFiniteSamples(history[ch] + taps, input[ch], block);
     }
     for (int s = 0; s < bank.speakers; ++s)
     {

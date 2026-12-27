@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "DynamicVirtualRoomProcessor.h"
 #include <algorithm>
 #include <cmath>
@@ -963,7 +964,7 @@ bool Room::process(const float* const* inputs, float* stereo) noexcept
     for (int j = 0; j < sources; ++j)
     {
         if (inputs[j])
-            std::memcpy(bus[j], inputs[j], sizeof bus[j]);
+            copyFiniteSamples(bus[j], inputs[j], B);
         else
             std::fill_n(bus[j], B, 0.f);
     }

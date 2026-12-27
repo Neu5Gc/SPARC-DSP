@@ -13,7 +13,7 @@ class VocalLockUpmixer final
     };
     void setConfig(Config c) noexcept
     {
-        amount = std::clamp(c.ambience, 0., 1.);
+        if (std::isfinite(c.ambience)) amount = std::clamp(c.ambience, 0., 1.);
     }
     void prepare(Config c) noexcept
     {

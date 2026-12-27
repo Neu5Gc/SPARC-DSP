@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "MasterFlagshipV2Renderer.h"
 #include <algorithm>
 #include <cmath>
@@ -160,8 +161,8 @@ bool MasterFlagshipV2Renderer::process(const float *l, const float *r, float *lo
     if (frames<1 || frames>B || !length || !l || !r || !lo || !ro || lo == ro)
         return false;
     select(mm, valid);
-    std::memcpy(x[0] + T, l, frames * sizeof(float));
-    std::memcpy(x[1] + T, r, frames * sizeof(float));
+    copyFiniteSamples(x[0] + T, l, frames);
+    copyFiniteSamples(x[1] + T, r, frames);
     float next[2][B];
     const int padded=(frames+31)&~31;
     convolve(old[0], old[1], padded, fir[1 - active]);

@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "NearfieldDistanceProcessor.h"
 
 #include <algorithm>
@@ -128,7 +129,7 @@ void NearfieldDistanceProcessor::accumulate (Voice& voice, const float* input, B
         const auto blend = [t] (float a, float b) { return a + t * (b - a); };
         for (int ear = 0; ear < 2; ++ear)
         {
-            const float x = input ? input[2 * n + ear] : 0.0f;
+            const float x = input ? finiteSample(input[2 * n + ear]) : 0.0f;
             auto& history = voice.history[ear];
             history[pos & 511] = x;
             const auto read = [&] (unsigned lag) { return history[(pos - lag) & 511]; };

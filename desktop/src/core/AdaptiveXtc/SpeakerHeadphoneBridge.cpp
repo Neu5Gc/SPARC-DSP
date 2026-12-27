@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "SpeakerHeadphoneBridge.h"
 #include <algorithm>
 #include <cmath>
@@ -50,7 +51,7 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
         double h[2], energy[2]{};
         for (int j = 0; j < 2; j++)
         {
-            double u = x[i][2 + j];
+            double u = finiteSample(x[i][2 + j]);
             for (int t = 0; t < 3; t++)
             {
                 auto c = eq[j][t];
@@ -59,7 +60,7 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
                 u = y;
             }
             h[j] = u;
-            energy[0] += k[0][j].energy(x[i][j]);
+            energy[0] += k[0][j].energy(finiteSample(x[i][j]));
             energy[1] += k[1][j].energy(u);
         }
         for (int j = 0; j < 2; j++)
@@ -77,7 +78,7 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
         gain += (target - gain) / 2400;
         phase = hp ? std::min(384, phase + 1) : std::max(0, phase - 1);
         for (int j = 0; j < 2; j++)
-            out[i][j] = float((1 - fade[phase]) * x[i][j] + fade[phase] * gain * h[j]);
+            out[i][j] = float((1 - fade[phase]) * finiteSample(x[i][j]) + fade[phase] * gain * h[j]);
     }
 }
 

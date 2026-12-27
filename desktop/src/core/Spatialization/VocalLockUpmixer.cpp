@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "VocalLockUpmixer.h"
 #include <algorithm>
 #include <cmath>
@@ -45,10 +46,11 @@ void VocalLockUpmixer::process(const float *in, float *out, int n) noexcept
     const auto smooth = [](double &s, double x, double k) { return s += k * (x - s); };
     for (int i = 0; i < n; ++i, in += 2, out += 12)
     {
+        const float sample[]{finiteSample(in[0]), finiteSample(in[1])};
         double h[2], power = 0, total = 0, dot = 0;
         for (int c = 0; c < 2; ++c)
         {
-            double v = in[c];
+            double v = sample[c];
             total += v * v;
             smooth(low[c], v, .036);
             for (int t = 0; t < 9; ++t)
@@ -79,7 +81,7 @@ void VocalLockUpmixer::process(const float *in, float *out, int n) noexcept
         }
         double base = g * smooth(ramp, std::min(1., 4 * a), .004);
         double side = .025 * (low[0] - low[1]) * base;
-        double fill = .49 * sideBand(.5 * (double(in[0]) - in[1])) * g;
+        double fill = .49 * sideBand(.5 * (double(sample[0]) - sample[1])) * g;
         double center = .15 * (low[0] + low[1]) * g;
         out[2] = float(center);
         out[3] = 0;
@@ -99,7 +101,7 @@ void VocalLockUpmixer::process(const float *in, float *out, int n) noexcept
             double bias = amount * (c ? -side : side);
             for (int b = 0; b < 4; ++b)
                 out[4 + c + 2 * b] = float(amount * (v[b] - mean) * 1.1547005383792515 + bias);
-            out[c] = float(in[c] - center * .7071067811865475 - 2 * bias);
+            out[c] = float(sample[c] - center * .7071067811865475 - 2 * bias);
         }
         if (++d == 576)
             d = 0;

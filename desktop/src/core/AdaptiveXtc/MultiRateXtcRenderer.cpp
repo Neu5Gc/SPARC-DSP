@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "MultiRateXtcRenderer.h"
 #include <algorithm>
 #include <cmath>
@@ -32,7 +33,7 @@ bool MultiRateXtcRenderer::process(const float *in, float *out) noexcept
         return false;
     for (int i = 0; i < B; i++)
         for (int c = 0; c < 2; c++)
-            x[c][n + i] = in[2 * i + c];
+            x[c][n + i] = finiteSample(in[2 * i + c]);
     float y[2][B];
 #ifdef SPARC_VECTOR_FIR
     for (int j = 0; j < B; j += 16)

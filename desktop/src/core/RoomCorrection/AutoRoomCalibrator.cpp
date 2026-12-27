@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "AutoRoomCalibrator.h"
 
 #include <algorithm>
@@ -526,7 +527,7 @@ bool AutoCalibrationProcessor::process (const float* input, float* output, int f
     alignas (16) double values[capacity]{};
     for (int frame = 0; frame < frames; ++frame)
     {
-        for (int i = 0; i < count; ++i) values[i] = input[i];
+        for (int i = 0; i < count; ++i) values[i] = finiteSample(input[i]);
         if (redirect) values[count-1] = std::accumulate (values, values+count, 0.0);
         // Parallelize across independent speakers, preserving sample order.
         for (auto& s : stages)

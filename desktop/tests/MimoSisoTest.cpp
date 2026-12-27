@@ -2,6 +2,8 @@
 #include "Audio/Engine/PlaybackOutputLevels.h"
 #include "CallbackAllocationProbe.h"
 #include "MimoTestWav.h"
+#include "Spatialization/SpatialPostEq.h"
+#include <limits>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -50,6 +52,60 @@ std::shared_ptr<Artifact> fixture(bool direct)
     a->direct.resize(2);
     if (direct) for (auto& row : a->direct) row.push_back(bell(2500, 1, -3));
     return a;
+}
+
+// Exercise the live DSP objects directly so an outer limiter cannot mask a fault.
+void boundaryChecks()
+{
+    spatial::SpatialEqCascade eq;
+    juce::String error;
+    require(eq.prepare({{.9, 0, 0, -.1, 0}}, error), "post EQ fixture");
+    LowbandMimoCorrection matrix[2];
+    auto iir = fixture(true);
+    auto fir = std::make_shared<Artifact>(*iir);
+    fir->backend = Artifact::Backend::fir;
+    fir->feed.clear();
+    fir->parallel.clear();
+    fir->parallelSections = 0;
+    fir->direct.clear();
+    fir->firLength = 512;
+    fir->declaredNewBufferSamples = 256;
+    fir->fir.resize(4 * fir->firLength);
+    fir->fir[0] = fir->fir[3 * fir->firLength] = 1;
+    LowbandMimoCorrection::Binding binding;
+    binding.inputIds = iir->inputIds;
+    binding.outputIds = iir->outputIds;
+    std::string reason;
+    require(matrix[0].prepare(iir, 48000, 4096, binding, reason), "IIR fixture");
+    require(matrix[1].prepare(fir, 48000, 4096, binding, reason), "FIR fixture");
+    float left[4096], right[4096]{}, a[4096], b[4096];
+    const float* in[]{left, right};
+    float* out[]{a, b};
+    int frames = 0;
+    for (int n : {0, 1, 16, 32, 64, 128, 512, 4096})
+    for (float value : {NAN, INFINITY, -INFINITY, std::numeric_limits<float>::denorm_min(), .1f})
+    {
+        std::fill_n(left, n, .01f);
+        left[0] = value;
+        const bool valid = !n || std::isfinite(value);
+        counting = true;
+        for (auto& m : matrix)
+        {
+            m.reset();
+            std::fill_n(a, n, NAN);
+            std::fill_n(b, n, NAN);
+            require(m.process(in, 2, out, 2, n) == valid, "matrix boundary status");
+            for (int i = 0; i < n; ++i)
+                require(valid ? std::isfinite(a[i]) && std::isfinite(b[i]) : a[i] == 0 && b[i] == 0,
+                        "matrix finite or fail-silent");
+        }
+        require(eq.process(left, n) == valid, "post EQ boundary status");
+        for (int i = 0; i < n; ++i)
+            require(valid ? std::isfinite(left[i]) : left[i] == 0, "post EQ finite or fail-silent");
+        counting = false;
+        frames += n;
+    }
+    std::printf("IIR/FIR/EQ framesEach=%d bad=0 new=%u\n", frames, allocations);
 }
 
 struct Rig
@@ -265,6 +321,7 @@ void transitions(Rig& rig)
 
 int main(int argc,char** argv) try
 {
+    boundaryChecks();
     Rig rig;
     for (int mode=0;mode<3;++mode) compare(rig,mode);
     transitions(rig);

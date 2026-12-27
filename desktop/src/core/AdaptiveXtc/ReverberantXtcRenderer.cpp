@@ -1,3 +1,4 @@
+#include "../FiniteAudio.h"
 #include "ReverberantXtcRenderer.h"
 
 #include <algorithm>
@@ -186,8 +187,8 @@ bool Renderer::process(const float* left, const float* right, float* outLeft, fl
         if (!phase) receive(false);
         if (!pages[current]) return false;
         const int n = (std::min)({block, frames - pos, interval - phase});
-        std::memcpy(history[0] + taps, left + pos, n * sizeof(float));
-        std::memcpy(history[1] + taps, right + pos, n * sizeof(float));
+        copyFiniteSamples(history[0] + taps, left + pos, n);
+        copyFiniteSamples(history[1] + taps, right + pos, n);
         float* l = outLeft + pos;
         float* r = outRight + pos;
         convolve(pages[current], l, r, n);

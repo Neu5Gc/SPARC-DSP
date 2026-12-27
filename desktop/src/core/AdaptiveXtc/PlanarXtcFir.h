@@ -1,4 +1,5 @@
 #pragma once
+#include "../FiniteAudio.h"
 #include <cmath>
 #include <cstring>
 #if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
@@ -37,8 +38,8 @@ bool process(const float *l, const float *r, float *const *out, int frames, floa
             if (out[s] == out[prev])
                 return false;
     }
-    std::memcpy(history[0] + taps, l, frames * sizeof(float));
-    std::memcpy(history[1] + taps, r, frames * sizeof(float));
+    copyFiniteSamples(history[0] + taps, l, frames);
+    copyFiniteSamples(history[1] + taps, r, frames);
     for (int s = 0; s < outputs; ++s)
     {
 #if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
