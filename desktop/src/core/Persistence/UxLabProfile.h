@@ -14,6 +14,10 @@ inline juce::File profileRoot()
     // folders from previous builds do not count as an installed profile.
     static const auto root = []
     {
+#if defined(SPARC_GUARD_REVIEW_APP)
+        return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+            .getParentDirectory().getChildFile ("TestProfile");
+#else
         const auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                               .getChildFile ("SPARC DSP");
         const auto current = base.getChildFile ("Desktop");
@@ -26,6 +30,7 @@ inline juce::File profileRoot()
             return false;
         };
         return ! hasData (current) && hasData (legacy) ? legacy : current;
+#endif
     }();
     return root;
 }

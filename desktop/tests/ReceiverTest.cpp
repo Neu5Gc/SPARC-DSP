@@ -50,6 +50,7 @@ void checkInputMonitor (const char* directory);
 void exerciseInputMonitor (int seconds);
 void checkRender(const std::vector<avr::Frame>&);
 
+void checkLoaderBoundaries();
 void checkNativeMimo (const char*);
 void checkPublicXtc();
 void checkBinauralBrir();
@@ -102,6 +103,7 @@ int main(int argc, char** argv) try
         checkNativeMimo (argc == 3 ? argv[2] : nullptr);
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--loader-boundaries") == 0) { checkLoaderBoundaries(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;

@@ -53,6 +53,32 @@ void checkCertification()
     CHECK(!Bank::certify(h.data(), h.size()));
 }
 
+void checkInputBoundaries()
+{
+    DSP dsp;
+    for (double rate : {0., 1., 8000., 768000., 1.e7, std::numeric_limits<double>::infinity(),
+                        std::numeric_limits<double>::quiet_NaN()})
+        CHECK(!dsp.prepare(rate, 4096));
+    const auto one = diagonal(1), half = diagonal(.5f);
+    int invalid = 0;
+    watching = true;
+    CHECK(dsp.prepare(48000, 4096));
+    for (int n : {1, 16, 32, 64, 128, 512, 4096})
+        for (int pass = 0; pass < 16; ++pass)
+        {
+            float l[4096] {}, r[4096] {};
+            l[0] = pass % 2 ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::denorm_min();
+            r[n-1] = pass % 2 ? -std::numeric_limits<float>::infinity() : .125f;
+            CHECK(dsp.setConfig(pass % 2 ? one : half));
+            CHECK(dsp.process(l, r, l, r, n));
+            for (int i = 0; i < n; ++i)
+                invalid += !std::isfinite(l[i]) || !std::isfinite(r[i]);
+        }
+    watching = false;
+    std::printf("boundary nonfinite frames=%d new=%u\n", invalid, allocations.load());
+    CHECK(!invalid && !allocations.load());
+}
+
 void checkSwitch()
 {
     const auto one = diagonal(1), half = diagonal(.5f), quarter = diagonal(.25f);
@@ -322,6 +348,7 @@ int main(int argc, char** argv)
     CHECK(!Bank::certifyR3(compact, std::size(compact)));
     compact[4] = std::numeric_limits<float>::quiet_NaN();
     CHECK(!Bank::certifyR3(compact, std::size(compact)));
+    checkInputBoundaries();
     checkSwitch();
     checkIdentityTail();
     checkConcurrent();

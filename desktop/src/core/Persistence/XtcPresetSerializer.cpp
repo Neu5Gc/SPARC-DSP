@@ -1,3 +1,4 @@
+#include "PresetNumbers.h"
 #include "XtcPresetSerializer.h"
 #include "SharedTrackingSettingsSerializer.h"
 #include "GeneratorSettingsSerializer.h"
@@ -7,6 +8,32 @@ namespace xtc::persistence
 {
 namespace
 {
+bool validXtcNumbers (const juce::DynamicObject& object)
+{
+    return detail::validPresetNumbers (object,
+        { "outputGainDb", "bypassGainOffsetDb", "trGainOffsetDb", "designFdwCycles", "designTimeWindowMs",
+          "speakerResponseCeilingDb", "publicStaticMaximumColorationDb",
+          "publicStaticMinimumRegularizationDb", "publicStaticZeroTargetTransitionHz",
+          "publicStaticZeroTargetHighCutoffHz", "publicStaticConditionLimitTopPercent",
+          "staticPhaseFreedomLowCutoffHz", "staticPhaseFreedomHighCutoffHz",
+          "staticDirectPhaseFreedomDegrees", "staticCrossPhaseFreedomDegrees",
+          "adaptiveWindowMs", "adaptiveHopMs", "searchAWeight", "searchCWeight",
+          "searchDWeight", "searchContinuityWeight", "searchRGridFloorDb",
+          "searchRGridStepDb", "searchBetaGridFloorDb", "searchBetaGridCeilingDb",
+          "searchBetaGridStepDb", "searchMaxColorationDb", "searchMaxDirectDeviationDb",
+          "searchCoarseMagnitudeJumpDb", "searchCoarsePhaseJumpDegrees",
+          "searchFineMagnitudeJumpDb", "searchFinePhaseJumpDegrees",
+          "searchRiskSegmentFractionPercent", "searchBaseCorridorRDb",
+          "searchBaseCorridorBetaDb", "searchRiskCorridorRDb", "searchRiskCorridorBetaDb" },
+        { "version", "xtcModeIndex", "filterLength", "designMeasurementConditioningModeIndex",
+          "sharedDummySymmetrizeReferenceIndex", "sharedDummyElevationAngleDeg",
+          "sharedDummyIpsilateralAngleDeg", "sharedDummyContralateralAngleDeg",
+          "sharedDummyCrossEarItdOffsetUs", "publicStaticSolverRegularizationIndex",
+          "designDelaySamples", "searchRCouplingModeIndex", "searchBetaCandidateModeIndex",
+          "searchBeamWidth", "searchTopK", "searchPreferredPathIndex" },
+        "residualCrossTargetBandsDb");
+}
+
 constexpr int publicStaticResidualSolveModeOptimalIdentityId = 4;
 }
 
@@ -16,7 +43,7 @@ juce::String serialiseXtcPresets (const std::vector<XtcPreset>& presets)
 
     for (const auto& preset : presets)
     {
-        if (!generation::valid (preset.generator)) continue;
+        if (preset.filterLength <= 0 || !generation::valid (preset.generator)) continue;
         auto object = std::make_unique<juce::DynamicObject>();
         object->setProperty ("generator", serialiseGeneratorSettings (preset.generator));
         object->setProperty ("version", preset.version);
@@ -84,7 +111,8 @@ juce::String serialiseXtcPresets (const std::vector<XtcPreset>& presets)
         object->setProperty ("searchBaseCorridorBetaDb", preset.searchBaseCorridorBetaDb);
         object->setProperty ("searchRiskCorridorRDb", preset.searchRiskCorridorRDb);
         object->setProperty ("searchRiskCorridorBetaDb", preset.searchRiskCorridorBetaDb);
-        presetArray.add (juce::var (object.release()));
+        if (validXtcNumbers (*object))
+            presetArray.add (juce::var (object.release()));
     }
 
     return juce::JSON::toString (juce::var (presetArray));
@@ -106,6 +134,7 @@ std::vector<XtcPreset> deserialiseXtcPresets (const juce::String& json)
         if (object == nullptr)
             continue;
 
+        if (!validXtcNumbers (*object)) continue;
         XtcPreset preset;
         preset.generator = legacyGeneratorSettings();
         if (object->hasProperty ("generator")
@@ -119,6 +148,7 @@ std::vector<XtcPreset> deserialiseXtcPresets (const juce::String& json)
         preset.bypassGainOffsetDb = object->hasProperty ("bypassGainOffsetDb") ? (double) object->getProperty ("bypassGainOffsetDb") : preset.bypassGainOffsetDb;
         preset.trGainOffsetDb = object->hasProperty ("trGainOffsetDb") ? (double) object->getProperty ("trGainOffsetDb") : 0.0;
         preset.filterLength = object->hasProperty ("filterLength") ? (int) object->getProperty ("filterLength") : preset.filterLength;
+        if (preset.filterLength <= 0) continue;
         preset.designMeasurementConditioningModeIndex = object->hasProperty ("designMeasurementConditioningModeIndex")
             ? (int) object->getProperty ("designMeasurementConditioningModeIndex")
             : ((object->hasProperty ("designFdwEnabled") ? (bool) object->getProperty ("designFdwEnabled") : preset.designFdwEnabled)

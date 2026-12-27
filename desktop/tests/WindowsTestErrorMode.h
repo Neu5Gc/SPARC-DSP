@@ -25,7 +25,9 @@ struct WindowsTestErrorMode
 {
     WindowsTestErrorMode() noexcept
     {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        constexpr DWORD flags = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX;
+        SetErrorMode(flags);
+        SetThreadErrorMode(flags, nullptr);
         _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
         SetUnhandledExceptionFilter(exitFailedTest);
     }

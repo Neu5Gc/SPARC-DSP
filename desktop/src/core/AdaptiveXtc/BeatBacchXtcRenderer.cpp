@@ -274,7 +274,13 @@ bool Renderer::process(const float* left, const float* right, float* outLeft, fl
         if (!pages[current]) return false;
         const int n = (std::min)({block, frames - pos, interval - phase});
         for (int i = 0; i < 2; ++i)
-            std::memcpy(history[i] + historySize, (i ? right : left) + pos, n * sizeof(float));
+        {
+            // Keep non-finite input out of both banks and future blocks.
+            const auto* src = (i ? right : left) + pos;
+            auto* dst = history[i] + historySize;
+            for (int k = 0; k < n; ++k)
+                dst[k] = std::isfinite(src[k]) ? src[k] : 0.f;
+        }
         auto render = [&](const Bank& bank, float* l, float* r) noexcept
         {
             if (bank.identity)

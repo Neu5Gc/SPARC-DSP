@@ -1,9 +1,19 @@
+#include "PresetNumbers.h"
 #include "FormulaPresetSerializer.h"
 
 namespace xtc::persistence
 {
 namespace
 {
+bool validFormulaNumbers (const juce::DynamicObject& object)
+{
+    return detail::validPresetNumbers (object,
+        { "baseBetaDb", "amplitudeFreedom", "designFdwCycles", "xtcLowCutoffHz", "xtcHighCutoffHz",
+          "relativePeakCeilingDb" },
+        { "xtcLowSlopeDbPerOct", "xtcHighSlopeDbPerOct" },
+        "bandOffsetsDb");
+}
+
 juce::String serialiseBandOffsets (const std::vector<double>& offsets)
 {
     juce::Array<juce::var> bandArray;
@@ -55,7 +65,8 @@ juce::String serialiseFormulaPresets (const std::vector<FormulaPreset>& presets)
         object->setProperty ("xtcHighSlopeDbPerOct", preset.xtcHighSlopeDbPerOct);
         object->setProperty ("relativePeakCeilingEnabled", preset.relativePeakCeilingEnabled);
         object->setProperty ("relativePeakCeilingDb", preset.relativePeakCeilingDb);
-        presetArray.add (juce::var (object.release()));
+        if (validFormulaNumbers (*object))
+            presetArray.add (juce::var (object.release()));
     }
 
     return juce::JSON::toString (juce::var (presetArray));
@@ -78,6 +89,7 @@ std::vector<FormulaPreset> deserialiseFormulaPresets (const juce::String& json)
         {
             if (auto* object = entry.getDynamicObject())
             {
+                if (!validFormulaNumbers (*object)) continue;
                 FormulaPreset preset;
                 preset.name = object->getProperty ("name").toString().trim();
                 preset.expression = object->getProperty ("expression").toString();
