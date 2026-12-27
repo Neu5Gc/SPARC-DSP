@@ -5,7 +5,10 @@
   </picture>
 </h1>
 
-> **Status: Source Preview / Alpha** — 이 저장소는 현재 소스 코드 기반의 사전 공개(Alpha) 단계입니다. 사전 빌드된 Windows 설치기·ZIP 릴리스는 아직 배포하지 않으며, 아래 절차에 따라 Windows x64(CMake + MSVC)에서 직접 빌드해 사용할 수 있습니다.
+**[v0.8.0 Windows x64 포터블 ZIP 바로 받기](https://github.com/Neu5Gc/SPARC-DSP/releases/download/v0.8.0/SPARC-DSP-0.8.0-win64-portable.zip)** · [릴리스 노트 및 SHA-256](https://github.com/Neu5Gc/SPARC-DSP/releases/tag/v0.8.0)
+
+> **Alpha** · 서명되지 않은 사전 공개판이며 실기기 검증 중입니다. ZIP을 모두 풀고 `SPARC DSP.exe`를 실행하세요.
+> 공용 더미 헤드를 사용하려면 [AizuEleWOF@48000.sofa](https://raw.githubusercontent.com/Neu5Gc/SPARC-DSP/2fc9c213bd7f3b52c244c8e6825d554917c82499/desktop/AizuEleWOF%4048000.sofa)를 받아 실행 파일과 같은 폴더에 두세요.
 
 **SPARC DSP**는 헤드폰 가상 공간(BRIR), 물리 스피커 크로스톡 캔슬레이션(XTC), 룸 보정 및 음향 측정을 통합한 C++20 기반 Windows 공간 음향 애플리케이션 및 오픈소스 DSP 라이브러리입니다.
 
@@ -24,7 +27,7 @@
   - **실시간 안전성 및 입력 경계 강화**: NaN/Inf 비유한 입력의 재귀 DSP 상태 오염 차단, `seq_cst` 전송 진단 스냅샷 일관성, 콜백 락 외부 버퍼 준비, 코어 중복 소스 단일화, 비정상 JSON/WAV 가져오기 거부.
 - **자동화 회귀 검증 결과 (`main` 기준)**:
   - Windows x64 공개 Release 빌드 (`SPARC_PUBLIC_RELEASE=ON`, `SPARC_ENABLE_ASIO=OFF`): **오류 0건**
-  - 데스크톱 CTest 전수 실행: **32/32 PASS**
+  - 데스크톱 CTest 전수 실행: **33/33 PASS** (`desktop_listening_room` 포함)
   - 실시간 통합 회귀 (`AudioEngineRdIntegrationTest`): **콜백 동적 할당 `new = 0`**
   - 오디오 회귀 가드레일(기준 출력 대조) 및 비정상 입력 경계 회귀 통과
 - **현재 범위 및 제한 사항**:
@@ -32,7 +35,7 @@
   - 실험적 MAT 2.1 기능은 별도 호환 Virtual AVR 환경이 필요하며, [macOS 이식](https://github.com/Neu5Gc/SPARC-DSP/pull/18)은 진행 중입니다.
   - 자동화 회귀 통과 외의 실제 오디오 장치 장시간 구동 및 청감 평가는 사용자 환경별 확인이 필요합니다.
 
-![재생의 공간 구성 화면. 위에서 본 가상 스피커를 드래그하고 방위각과 고도를 조절합니다.](docs/images/spatial.png)
+![3D 청취실에서 청취자의 정면 방향과 가상 스피커의 위치, 방위각, 고도를 확인하는 화면](docs/images/spatial.png)
 
 *오디오 장치를 연결하기 전의 화면입니다. 위쪽 미터는 입력을 기다리고 있습니다.*
 
@@ -132,13 +135,16 @@ int main()
 
 ## English Quick Start
 
-> **Status: Source Preview / Alpha** — Prebuilt Windows installers/ZIP binaries are not yet published. Build directly from source on Windows x64 (CMake + MSVC).
+**[Download v0.8.0 for Windows x64 (portable ZIP)](https://github.com/Neu5Gc/SPARC-DSP/releases/download/v0.8.0/SPARC-DSP-0.8.0-win64-portable.zip)** · [Release notes and SHA-256](https://github.com/Neu5Gc/SPARC-DSP/releases/tag/v0.8.0)
+
+> **Alpha** · This pre-release is unsigned. Hardware testing is ongoing. Extract the entire ZIP and run `SPARC DSP.exe`.
+> For Shared Dummy Head, download [AizuEleWOF@48000.sofa](https://raw.githubusercontent.com/Neu5Gc/SPARC-DSP/2fc9c213bd7f3b52c244c8e6825d554917c82499/desktop/AizuEleWOF%4048000.sofa) and place it beside the executable.
 
 SPARC DSP is an open-source C++20 spatial audio desktop application and DSP library for Windows, combining headphone virtual room rendering (BRIR), stereo/multi-channel speaker crosstalk cancellation (XTC), room correction, and acoustic measurement.
 
 ### Verified on `main`
 - **Desktop UI (Phase 6C-1)** and real-time `AudioEngine` / `xtc_core` (XTC `BeatBacch R3` & `R14Bounded`, headphone BRIR room simulation, `EtcEnvelope`, `ImpulseTailConditioning`, `BrirVoicing`, speaker/headphone protection).
-- **Hardening & regression gates**: NaN/Inf state protection, `seq_cst` diagnostic snapshots, off-lock transport buffer preparation, deduplicated core sources, malformed JSON/WAV rejection, Release build 0 errors (`ASIO OFF`), desktop CTest **32/32 PASS**, `AudioEngineRdIntegrationTest` `new = 0`.
+- **Hardening & regression gates**: NaN/Inf state protection, `seq_cst` diagnostic snapshots, off-lock transport buffer preparation, deduplicated core sources, malformed JSON/WAV rejection, Release build 0 errors (`ASIO OFF`), desktop CTest **33/33 PASS**, `AudioEngineRdIntegrationTest` `new = 0`.
 - **Scope**: Windows WASAPI shared-mode PCM path (no ASIO/FDRP; protected audio and bitstream passthrough excluded; live hardware/listening verification depends on user setup).
 
 ### Build on Windows x64 (PowerShell)
