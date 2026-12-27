@@ -1,3 +1,6 @@
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+#include <emmintrin.h>
+#endif
 #include "../FiniteAudio.h"
 #include "NearfieldDistanceProcessor.h"
 
@@ -122,6 +125,71 @@ void NearfieldDistanceProcessor::accumulate (Voice& voice, const float* input, B
 {
     const auto& to = voice.target;
     const auto& from = voice.started ? voice.previous : to;
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    // SSE2 is part of the x64 baseline. Linearize the ring before writing
+    // this block: a long echo can still read the overwritten segment.
+    for (int ear = 0; ear < 2; ++ear)
+    {
+        alignas(16) float window[512 + blockSize];
+        auto& history = voice.history[ear];
+        const unsigned index = position & 511;
+        std::memcpy (window, history + index, (512 - index) * sizeof (float));
+        std::memcpy (window + 512 - index, history, index * sizeof (float));
+        auto* current = window + 512;
+        for (int n = 0; n < blockSize; ++n)
+        {
+            const float x = input ? finiteSample (input[2 * n + ear]) : 0.0f;
+            current[n] = x;
+            bus.send[n][ear] += x;
+        }
+        // position only advances by complete 128-frame blocks.
+        std::memcpy (history + index, current, blockSize * sizeof (float));
+        for (int n = 0; n < blockSize; n += 4)
+        {
+            const auto t = _mm_mul_ps (_mm_add_ps (_mm_set1_ps (float (n)), _mm_setr_ps (1, 2, 3, 4)),
+                                       _mm_set1_ps (1.0f / blockSize));
+            const auto blend = [t] (__m128 a, __m128 b)
+            {
+                return _mm_add_ps (a, _mm_mul_ps (t, _mm_sub_ps (b, a)));
+            };
+            const auto read = [p = current + n] (unsigned lag) { return _mm_loadu_ps (p - lag); };
+            const auto echo = [&] (const Echo& q)
+            {
+                return _mm_add_ps (_mm_mul_ps (_mm_set1_ps (q.first), read (q.delay)),
+                                   _mm_mul_ps (_mm_set1_ps (q.second), read (q.delay + echoStep)));
+            };
+            auto early = _mm_setzero_ps();
+            for (int j = 0; j < 2; ++j)
+                early = _mm_add_ps (early, blend (echo (from.echo[j]), echo (to.echo[j])));
+            auto aligned = _mm_setzero_ps();
+            for (int j = 0; j < 7; ++j)
+                aligned = _mm_add_ps (aligned, _mm_mul_ps (read (j + 1),
+                    blend (_mm_set1_ps (from.tap[ear][j]), _mm_set1_ps (to.tap[ear][j]))));
+            alignas(16) float reflections[4], samples[4];
+            _mm_store_ps (reflections, early);
+            _mm_store_ps (samples, aligned);
+            for (int k = 0; k < 4; ++k)
+            {
+                const int frame = n + k;
+                bus.early[frame][ear] += reflections[k];
+                const float fraction = (frame + 1) * (1.0f / blockSize);
+                const auto interpolate = [fraction] (float a, float b) { return a + fraction * (b - a); };
+                const float sample = samples[k];
+                float dry = sample * interpolate (from.weight[ear][0], to.weight[ear][0]);
+                for (int j = 0; j < 4; ++j)
+                {
+                    auto& state = voice.low[ear][j];
+                    state = sample + (state - sample) * poles[j];
+                    dry += state * interpolate (from.weight[ear][j + 1], to.weight[ear][j + 1]);
+                }
+                auto& y = voice.airHistory[ear];
+                bus.direct[frame][ear] += y[0] + interpolate (from.air, to.air) * (0.5f * (dry + y[1]) - y[0]);
+                y[1] = y[0];
+                y[0] = dry;
+            }
+        }
+    }
+#else
     for (int n = 0; n < blockSize; ++n)
     {
         const unsigned pos = position + n;
@@ -161,6 +229,7 @@ void NearfieldDistanceProcessor::accumulate (Voice& voice, const float* input, B
             y[0] = dry;
         }
     }
+#endif
     voice.previous = to;
     voice.started = true;
 }
