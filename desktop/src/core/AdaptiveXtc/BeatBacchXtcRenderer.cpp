@@ -21,6 +21,14 @@ using Renderer = BeatBacchXtcRenderer;
 using Complex = std::complex<double>;
 constexpr double pi = 3.141592653589793;
 
+// Only a bit-exact unit matrix can bypass the FIR. In particular, never
+// classify tiny nonzero taps as zero under a flush-to-zero FP mode.
+bool isIdentity(const float* matrix) noexcept
+{
+    static constexpr float unit[4 * Renderer::activeTaps] {1, 0, 0, 1};
+    return std::memcmp(matrix, unit, sizeof unit) == 0;
+}
+
 // A common delay and independent output delays are unitary at every
 // frequency. Evaluate the compact matrix before applying either delay.
 double driveUpperBound(const float* h, int grid = 4096) noexcept
@@ -84,7 +92,24 @@ constexpr bool supportsFma() noexcept { return false; }
 // Preserve the R2 tap-major, input-minor accumulation order.
 void convolve32(const float h[][2], const float* const x[2], float* y, int frames) noexcept
 {
-    for (int j = 0; j < frames; j += 32)
+    // Eight independent FMA chains share one coefficient broadcast.
+    // Keep the 32-frame path for the padded tail and short fragments.
+    int j = 0;
+    for (; j + 64 <= frames; j += 64)
+    {
+        __m256 acc[8] {};
+        for (int k = 0; k < Renderer::activeTaps; ++k)
+            for (int i = 0; i < 2; ++i)
+            {
+                const __m256 v = _mm256_set1_ps(h[k][i]);
+                const float* p = x[i] + j - k;
+                for (int t = 0; t < 8; ++t)
+                    acc[t] = _mm256_fmadd_ps(_mm256_loadu_ps(p + t * 8), v, acc[t]);
+            }
+        for (int t = 0; t < 8; ++t)
+            _mm256_storeu_ps(y + j + 8 * t, acc[t]);
+    }
+    for (; j < frames; j += 32)
     {
         __m256 a = _mm256_setzero_ps(), b = a, c = a, d = a;
         for (int k = 0; k < Renderer::activeTaps; ++k)
@@ -162,6 +187,7 @@ Renderer::Bank Renderer::Bank::certify(const float* matrix, std::size_t count,
         for (int k = 0; k < activeTaps; ++k)
             for (int i = 0; i < 2; ++i)
                 bank.h[s][k][i] = matrix[4 * (delay + k) + 2 * s + i];
+    bank.identity = isIdentity(matrix + 4 * delay);
     return bank;
 }
 
@@ -188,6 +214,7 @@ Renderer::Bank Renderer::Bank::certifyR3(const float* matrix, std::size_t count)
             for (int i = 0; i < 2; ++i)
                 result.h[s][k][i] = matrix[4 * k + 2 * s + i];
     }
+    result.identity = isIdentity(matrix);
     return result;
 }
 
@@ -250,6 +277,12 @@ bool Renderer::process(const float* left, const float* right, float* outLeft, fl
             std::memcpy(history[i] + historySize, (i ? right : left) + pos, n * sizeof(float));
         auto render = [&](const Bank& bank, float* l, float* r) noexcept
         {
+            if (bank.identity)
+            {
+                std::memcpy(l, history[0] + historySize - bank.onset[0], n * sizeof(float));
+                std::memcpy(r, history[1] + historySize - bank.onset[1], n * sizeof(float));
+                return;
+            }
 #if (defined(_MSC_VER) && defined(_M_X64)) || (defined(__AVX2__) && defined(__FMA__))
             if (vectorized && !bank.onset[0] && !bank.onset[1])
             {

@@ -290,7 +290,8 @@ void configure (Column& column, const Dataset& d, const Model& m, const Problem&
         }
         const Mat early = prefix * map;
         const int offset = column.offsets[i];
-        h.block (offset, offset, map.cols(), map.cols()).noalias() += early.transpose() * early;
+        const double weight = m.s.direct_enabled && m.s.direct_low_hz < 500 ? 1.5 : 1.0;
+        h.block (offset, offset, map.cols(), map.cols()).noalias() += weight * early.transpose() * early;
     }
     Spectrum eig (h);
     column.vectors = std::move (eig.vectors);

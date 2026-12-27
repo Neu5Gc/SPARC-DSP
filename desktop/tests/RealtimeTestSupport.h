@@ -1,5 +1,6 @@
 #pragma once
 // Include in exactly one translation unit per standalone test executable.
+#include "WindowsTestErrorMode.h"
 #include <algorithm>
 #include <array>
 #include <atomic>

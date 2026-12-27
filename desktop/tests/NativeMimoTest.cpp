@@ -5,6 +5,7 @@
 #include "Spatialization/SourceOrirMimo.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <chrono>
+#include <complex>
 #include <thread>
 
 namespace
@@ -33,9 +34,21 @@ mimo::DesignJob::Status run (const var& recipe, const File& root, bool cancel = 
     return status;
 }
 
+// Train on a 300 Hz mode and shift it to 330 Hz only at the held-out seat.
+double roomSample (int offset, int seat, int speaker, bool mid)
+{
+    if (offset == 0) return 1 + .05*speaker + .02*seat;
+    if (offset < 16) return 0;
+    const double t = double (offset-16) / 48000;
+    const double angle = 2*juce::MathConstants<double>::pi*t;
+    const double bass = (speaker ? -.0025 : .003)*(1+.07*seat)*std::exp (-t/.07)
+                      * std::sin (2*juce::MathConstants<double>::pi*65*t);
+    return mid ? bass + .004*std::exp (-t/.009)*std::cos (angle*(seat == 3 ? 330 : 300)) : bass;
+}
+
 // Equivalent to the synthetic reference in test_generator.py. No recording,
 // embedded runtime or external executable is required by this test.
-var fixture (const File& root, bool source, bool fir, bool capture = false)
+var fixture (const File& root, bool source, bool fir, bool capture = false, bool mid = false)
 {
     auto recipe = mimo::emptyRecipe (source);
     set (recipe, "reference_confirmed", true);
@@ -81,13 +94,11 @@ var fixture (const File& root, bool source, bool fir, bool capture = false)
             {
                 // Allow the source importer to estimate noise before the direct arrival.
                 const int at = (capture ? 1200 : 96)+p*8+i*24;
-                const double t = double (n-at-16) / 48000;
                 // A single Dirac spike is not a sustained binaural onset.
                 constexpr double direct[] { .04, .12, .5, 1, .45, -.08, -.34, -.3, -.16, -.09, .02, .06 };
                 const int offset = n-at+3;
                 const double sample = capture && offset >= 0 && offset < 12 ? .7*direct[offset] :
-                                      n == at ? 1+.05*i+.02*p : t < 0 ? 0 :
-                    (i ? -.0025 : .003)*(1+.07*p)*std::exp (-t/.07)*std::sin (2*juce::MathConstants<double>::pi*65*t);
+                                      roomSample (n-at, p, i, mid);
                 if (capture) wav.writeFloat (float (sample));
                 else wav.writeDouble (sample);
             }
@@ -118,7 +129,7 @@ var fixture (const File& root, bool source, bool fir, bool capture = false)
     return recipe;
 }
 
-void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
+void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir, bool mid = false)
 {
     const auto& review = status.review;
     expect (status.complete && bool (review["coefficients_reloaded"]), status.detail);
@@ -144,7 +155,7 @@ void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
     {
         std::printf ("worst magnitude=%g dB phase=%g deg row=%g dB\n",
                      double(review["magnitude_rms_db"]), double(review["phase_rms_deg"]), double(review["maximum_row_gain_db"]));
-        if (fir && juce::SystemStats::getEnvironmentVariable ("SPARC_MIMO_RENDER", {}) == "1")
+        if (!mid && fir && juce::SystemStats::getEnvironmentVariable ("SPARC_MIMO_RENDER", {}) == "1")
         {
             processor.reset();
             juce::Random random (2312);
@@ -169,6 +180,7 @@ void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
             float l[128] {}, r[128] {}, ol[128] {}, oright[128] {};
             const float* ins[] {l,r}; float* outs[] {ol,oright};
             (input ? r : l)[0]=1;
+            std::array<std::array<float,8192>,2> impulse {};
             double power=0, beforePeak=0, peak=0;
             for (int block=0; block<64; ++block)
             {
@@ -176,6 +188,7 @@ void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
                 l[0]=r[0]=0;
                 for (int n=0; n<128; ++n)
                 {
+                    for (int ch=0; ch<2; ++ch) impulse[ch][128*block+n]=outs[ch][n];
                     const double v=outs[a->primaryOutputs[input]][n];
                     if (std::abs(v)>peak)
                     {
@@ -189,6 +202,33 @@ void checkResult (const mimo::DesignJob::Status& status, bool source, bool fir)
             const double preDb=10*std::log10(std::max(1.e-30,beforePeak/(peak*peak)));
             std::printf ("physical %s primary %d pre-peak energy/peak^2 = %.3f dB\n",
                          fir ? "FIR" : "IIR", input, preDb);
+            if (mid)
+            {
+                using C = std::complex<double>;
+                double energy = 0, dip = 0;
+                for (int hz=120; hz<=700; hz+=5)
+                {
+                    const auto z = std::polar (1., -2*juce::MathConstants<double>::pi*hz/48000);
+                    C total {};
+                    for (int ch=0; ch<2; ++ch)
+                    {
+                        C filter {}, room {};
+                        for (int n=8191; n>=0; --n) filter = filter*z + double (impulse[ch][n]);
+                        for (int n=12287; n>=0; --n)
+                        {
+                            room = room*z + roomSample (n-120-ch*24, 3, ch, true);
+                        }
+                        total+=room*filter;
+                    }
+                    // Mean direct amplitude of the six training paths.
+                    const double db=20*std::log10(std::abs(total)/1.045);
+                    energy+=db*db;
+                    dip=std::min(dip,db);
+                }
+                std::printf ("mid rms=%g dip=%g\n",std::sqrt(energy/117),dip);
+                expect (std::sqrt (energy/117) < (input ? 1.35 : 1.27) && dip > -1.268,
+                        "Shifted midband resonance regression.");
+            }
             expect (preDb <= -40., "Excess primary pre-ringing.");
         }
     }
@@ -221,6 +261,8 @@ void checkNativeMimo (const char* comparisonFile)
     const auto root = File::getSpecialLocation (File::tempDirectory).getChildFile (juce::Uuid().toString());
     expect (!root.exists() && root.createDirectory().wasOk(), "Cannot create isolated test root.");
     struct Guard { File dir; ~Guard() { dir.deleteRecursively(); } } guard {root};
+    auto shifted = fixture (root, false, true, false, true);
+    checkResult (run (shifted, root), false, true, true);
     for (bool source : {false, true})
         for (bool fir : {true, false})
         {

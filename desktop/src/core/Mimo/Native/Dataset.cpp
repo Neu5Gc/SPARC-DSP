@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Design.h"
+#include "../DesignDefaults.h"
 #include "Spatialization/SourceVirtualReference.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <bit>
@@ -212,6 +213,8 @@ Settings readSettings (const Var& input, bool source)
     put (s.json, "direct_max_boost_db", s.direct_max_boost_db);
     s.direct_max_cut_db = number (read ("direct_max_cut_db", s.direct_max_cut_db), 0, 30, "direct_max_cut_db");
     put (s.json, "direct_max_cut_db", s.direct_max_cut_db);
+    // Keep explicit recipes and the source/IIR defaults intact.
+    if (s.fir() && !source) s.direct_low_hz = physicalFirDirectLowHz;
     s.direct_low_hz = number (read ("direct_low_hz", s.direct_low_hz), 250, 4000, "direct_low_hz");
     put (s.json, "direct_low_hz", s.direct_low_hz);
     s.direct_high_hz = number (read ("direct_high_hz", s.direct_high_hz), 4000, 20000, "direct_high_hz");

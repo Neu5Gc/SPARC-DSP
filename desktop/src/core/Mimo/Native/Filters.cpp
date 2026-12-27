@@ -100,7 +100,10 @@ Vec trainingWeights (const Dataset& data)
 void prepareDirect (const Dataset& data, Model& model, const Control& control)
 {
     const Settings& s = model.s;
-    const auto bins = logBins (250, 20000, 500, model.nfft);
+    // Sample the lower octave of the physical FIR taper instead of
+    // cutting the correction off abruptly at the old 250 Hz grid edge.
+    const bool extend = s.fir() && !s.source() && s.direct_enabled && s.direct_low_hz < 500;
+    const auto bins = logBins (extend ? 120 : 250, 20000, 500, model.nfft);
     const Vec f = frequencies (bins, model.nfft);
     const Vec weights = trainingWeights (data);
     const auto refBegin = std::lower_bound (f.data(), f.data() + f.size(), 800.0);

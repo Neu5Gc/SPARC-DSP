@@ -1,3 +1,4 @@
+#include "Mimo/DesignDefaults.h"
 #include "MimoDesigner.h"
 #include "UiTheme.h"
 #include "ResponsePlotFrame.h"
@@ -384,7 +385,12 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     put(settings,"design_domain",source?"source":"physical");
     if(schema["fields"].isArray())for(const auto& spec:*schema["fields"].getArray())
     {
-        const auto key=spec["key"].toString();if(!settings.hasProperty(key))put(settings,key,spec["default"]);
+        const auto key=spec["key"].toString();
+        if (!settings.hasProperty(key))
+        {
+            const bool physicalFirEdge = key=="direct_low_hz" && !source && settings["backend"].toString()=="fir";
+            put(settings, key, physicalFirEdge ? juce::var(mimo::physicalFirDirectLowHz) : spec["default"]);
+        }
         if(key=="design_domain"||(source&&(key=="max_row_gain_db"||key=="max_path_gain_db"||key=="max_helper_gain_db")))continue;
         if(group!=spec["group"].toString()){group=spec["group"].toString();optionForm->title(groupDisplay(source&&group=="Drive limits"?juce::String("Helper isolation"):group));}
         juce::StringArray choices;if(spec["choices"].isArray())for(const auto& c:*spec["choices"].getArray())choices.add(c.toString());

@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <new>
 
+#include "WindowsTestErrorMode.h"
 #include "CallbackAllocationProbe.h"
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);std::exit(1);} } while(false)
 

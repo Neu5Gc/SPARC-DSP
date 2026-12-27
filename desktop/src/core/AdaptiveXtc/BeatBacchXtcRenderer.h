@@ -39,6 +39,7 @@ public:
         float h[2][activeTaps][2] {};
         int onset[2] {delay, delay};
         double upper = 0;
+        bool identity = false;
     };
 
     // Stop both threads for prepare/reset. Prepare detaches the old bank.

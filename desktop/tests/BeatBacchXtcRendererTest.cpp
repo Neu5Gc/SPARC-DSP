@@ -96,6 +96,40 @@ void checkSwitch()
     watching = false;
 }
 
+// Exercise both sides of the identity fast path with the last possible
+// cross tap. Neither a short prefix scan nor a tolerance is sufficient.
+void checkIdentityTail()
+{
+    for (bool causal : {false, true})
+    {
+        Matrix h {};
+        const int base = causal ? 0 : D;
+        h[4 * base] = h[4 * base + 3] = 1;
+        const auto certify = [&] {
+            return causal ? Bank::certifyR3(h.data(), 4 * DSP::activeTaps)
+                          : Bank::certify(h.data(), h.size());
+        };
+        const auto unit = certify();
+        constexpr float tiny = 0x1p-25f;
+        h[4 * (base + DSP::activeTaps - 1) + 1] = tiny;
+        const auto almost = certify();
+        DSP dsp;
+        constexpr int N = D + DSP::activeTaps;
+        CHECK(dsp.prepare(48000, N));
+        for (bool tail : {false, true})
+        {
+            float l[N] {}, r[N] {};
+            r[0] = 1;
+            watching = true;
+            CHECK(dsp.setConfig(tail ? almost : unit));
+            dsp.reset();
+            CHECK(dsp.process(l, r, l, r, N));
+            watching = false;
+            CHECK(r[base] == 1 && l[base + DSP::activeTaps - 1] == (tail ? tiny : 0));
+        }
+    }
+}
+
 void checkConcurrent()
 {
     const auto one = diagonal(1), half = diagonal(.5f);
@@ -289,6 +323,7 @@ int main(int argc, char** argv)
     compact[4] = std::numeric_limits<float>::quiet_NaN();
     CHECK(!Bank::certifyR3(compact, std::size(compact)));
     checkSwitch();
+    checkIdentityTail();
     checkConcurrent();
     if (argc == 1) generate();
     else
