@@ -1013,19 +1013,26 @@ void makeFilters(const Trains& trains, const std::vector<size_t>& active, Result
 
 void reconstruct(const Channels& channels, const std::vector<size_t>& active, Result& out,
                  double rate, const Settings& s, const Cancel& cancel) {
-    const size_t m = active.size();
+    // Only these inputs contribute to the FFT length. Use the same indices
+    // for the packed filter pairs so neither half reads an unused spectrum.
+    std::vector<size_t> drives;
+    for (auto j : active)
+        if (std::any_of(active.begin(), active.end(),
+                        [&](size_t p){ return !out.deltaFilters[j][p].empty(); }))
+            drives.push_back(j);
+    const size_t m = drives.size();
     std::vector<size_t> changed;
     size_t longest = 0;
     const auto length = [&](size_t p, int e) {
         size_t count = out.responses[p].ears[e].size();
-        for (auto j : active) {
+        for (auto j : drives) {
             const auto& f = out.deltaFilters[j][p];
             if (!f.empty()) count = std::max(count, channels[j].ears[e].size()+f.size()-1);
         }
         return count;
     };
     for (auto p : active) {
-        if (std::none_of(active.begin(), active.end(),
+        if (std::none_of(drives.begin(), drives.end(),
                          [&](size_t j){ return !out.deltaFilters[j][p].empty(); })) continue;
         changed.push_back(p);
         longest = std::max({longest, length(p, 0), length(p, 1)});
@@ -1038,7 +1045,7 @@ void reconstruct(const Channels& channels, const std::vector<size_t>& active, Re
     std::vector<Spectrum> input(m);
     parallelFor(m, cancel, [&](size_t j) {
         poll(cancel);
-        const auto& ears = channels[active[j]].ears;
+        const auto& ears = channels[drives[j]].ears;
         auto& z = input[j];
         z.resize(n);
         for (size_t k = 0; k < ears[0].size(); ++k) z[k].real(ears[0][k]);
@@ -1051,8 +1058,8 @@ void reconstruct(const Channels& channels, const std::vector<size_t>& active, Re
         const Vec none;
         for (size_t j = 0; j < m; j += 2) {
             poll(cancel);
-            const auto& a = out.deltaFilters[active[j]][p];
-            const auto& b = j+1 < m ? out.deltaFilters[active[j+1]][p] : none;
+            const auto& a = out.deltaFilters[drives[j]][p];
+            const auto& b = j+1 < m ? out.deltaFilters[drives[j+1]][p] : none;
             if (a.empty() && b.empty()) continue;
             const auto& x = input[j];
             const auto& y = input[std::min(j+1, m-1)];

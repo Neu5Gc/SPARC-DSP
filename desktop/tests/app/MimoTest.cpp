@@ -4,7 +4,15 @@
 #include "Persistence/LowbandMimoSerializer.h"
 #include <chrono>
 #include <complex>
+#include <functional>
 #include <thread>
+
+namespace xtc::mimo::native::evaluation
+{
+int positionWorkerLimit (int speakers, int inputs, int nfft, int repeatSize, size_t samples, int sections);
+void evaluateIdentityForTest (int samples, int designSize, const std::function<bool()>&,
+                              const std::function<void (juce::String)>&);
+}
 
 namespace
 {
@@ -167,6 +175,64 @@ void holdout()
                .0001, "Corrected holdout plot");
 }
 
+void positionMemory()
+{
+    using mimo::native::evaluation::positionWorkerLimit;
+    const int workers = positionWorkerLimit (8, 8, 524288, 262144, 8 * 300000, 0);
+    check (workers >= 1 && workers <= 3, "8x8 long holdout permits " + std::to_string (workers) + " workers");
+    // At the design boundary the same evaluation grid can fit three copies.
+    // One more sample per speaker requires both H/Y grids at once.
+    check (positionWorkerLimit (8, 8, 524288, 0, 8 * 262144, 0) == 3 &&
+           positionWorkerLimit (8, 8, 524288, 262144, 8 * 262145, 0) == 2,
+           "Missing simultaneous design and evaluation predictions");
+    // With no repeat, the copies alone take a 6x4 worker past 128 MiB.
+    check (positionWorkerLimit (6, 4, 524288, 0, 6 * 120000, 0) == 4 &&
+           positionWorkerLimit (6, 4, 524288, 0, 6 * 131072, 0) == 3,
+           "Unpadded measurements or Nyquist bins omitted");
+    check (positionWorkerLimit (8, 8, 1048576, 262144, 8 * 524288, 32) == 1,
+           "Large IIR evaluation must run serially");
+    check (positionWorkerLimit (2, 2, 65536, 0, 2 * 2048, 0) >= 8, "Small positions unnecessarily limited");
+    try { positionWorkerLimit (32, 32, 1048576, 0, 32 * 524288, 0); }
+    catch (const std::runtime_error& error)
+    {
+        check (juce::String (error.what()).contains ("512 MiB"), "Unexpected budget failure");
+        return;
+    }
+    check (false, "Oversized single position accepted");
+}
+
+void cancelReprediction()
+{
+    constexpr int design = 65536;
+    int checks = 0;
+    const auto run = [&] (int samples, int stop)
+    {
+        bool inPosition = false;
+        checks = 0;
+        mimo::native::evaluation::evaluateIdentityForTest (samples, design,
+            [&] { return inPosition && ++checks == stop; },
+            [&] (const juce::String& message) { inPosition = message.startsWith ("Validation: position"); });
+    };
+    // Pin the design size to simulate a holdout without scheduling a second
+    // position. The same one-channel FIR runs at and just beyond the boundary.
+    // Only the latter must check a second channel FFT and a second FIR path.
+    run (design, 0);
+    const int baseline = checks;
+    run (design + 1, 0);
+    check (checks == baseline + 2, "Design-grid prediction added " + std::to_string (checks - baseline) + " polls");
+    for (const int stop : { 3, 4 }) // after the two evaluation-grid checks
+    {
+        try { run (design + 1, stop); }
+        catch (const std::runtime_error& error)
+        {
+            check (checks == stop && juce::String (error.what()) == "MIMO design cancelled",
+                   "Unexpected re-prediction failure");
+            continue;
+        }
+        check (false, "Cancellation ignored during re-prediction");
+    }
+}
+
 void latency()
 {
     ScopedFolder dir;
@@ -188,6 +254,7 @@ void decay()
 }
 
 const Suite suite { "mimo", {
+    { "position-memory", positionMemory }, { "cancel-reprediction", cancelReprediction },
     { "registered-timing", registeredTiming }, { "aligned-aliases", alignedAliases },
     { "holdout", holdout }, { "latency", latency }, { "decay", decay }
 } };

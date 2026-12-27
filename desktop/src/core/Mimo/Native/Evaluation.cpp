@@ -94,6 +94,8 @@ CMat matrixResponse (const Dataset& d, const Model& m, int nfft, const Indices& 
 
 namespace evaluation
 {
+int positionWorkerLimit (int speakers, int inputs, int nfft, int repeatSize, size_t samples, int sections);
+
 namespace
 {
 // Run independent tasks on a few threads, including this one. The caller's own
@@ -145,13 +147,17 @@ void parallelFor (int count, int workers, const Control& control, const Task& ta
             std::rethrow_exception (error);
 }
 
-// Leave half of the processors to the application, which may be playing audio,
-// and keep the spectra of concurrent positions within 512 MB.
-int workerLimit (const Dataset& d, int nfft)
+constexpr size_t workerBudget = 512u * 1024 * 1024;
+
+size_t spectrumBytes (int nfft)
 {
-    const double bytes = 8. * nfft * (d.N + d.K + 16);
-    const int processors = std::clamp (int (std::thread::hardware_concurrency() / 2), 1, 8);
-    return std::clamp (int (536870912. / bytes), 1, processors);
+    return sizeof (C) * size_t (nfft / 2 + 1);
+}
+
+// Leave half of the processors to the application, which may be playing audio.
+int processorLimit()
+{
+    return std::clamp (int (std::thread::hardware_concurrency() / 2), 1, 8);
 }
 
 int evaluationSize (const Dataset& d, const Model& m)
@@ -231,7 +237,9 @@ DirectMetrics evaluateDirect (const Dataset& d, const Model& m, int nfft, const 
     std::vector<Vec> spectra (static_cast<size_t> (d.P * d.N));
     Mat levels (d.P, d.N);
     Vec trainLevels = Vec::Zero (d.N);
-    parallelFor (d.P * d.N, workerLimit (d, nfft), control, [&] (int cell, const Control&)
+    // One real window, a full complex FFT buffer and its half-spectrum.
+    const int workers = std::min (processorLimit(), int (workerBudget / (4 * spectrumBytes (nfft))));
+    parallelFor (d.P * d.N, workers, control, [&] (int cell, const Control&)
     {
         const int p = cell / d.N, i = cell % d.N;
         auto& spectrum = spectra[static_cast<size_t> (cell)];
@@ -538,17 +546,33 @@ Dataset singlePosition (const Dataset& d, int p)
     return one;
 }
 
-Diagnostics measurePositions (const Dataset& d, const Model& m, int nfft, const Control& control, const Visitor& visit)
+bool needsDesignPrediction (const Dataset& d, const Model& m, int p)
 {
-    const int workers = std::min (d.P, workerLimit (d, nfft));
+    return d.lengths.row (p).maxCoeff() > m.nfft || m.fir.cols() > m.nfft;
+}
+
+template <typename Visit>
+Diagnostics measurePositions (const Dataset& d, const Model& m, int nfft, const Control& control, const Visit& visit)
+{
+    int workers = std::min (d.P, processorLimit());
+    for (int p = 0; p < d.P; ++p)
+    {
+        const int repeatSize = needsDesignPrediction (d, m, p) ? m.nfft : 0;
+        workers = std::min (workers, positionWorkerLimit (d.N, d.K, nfft, repeatSize,
+            size_t (d.lengths.row (p).sum()), int (m.basis.denominators.size())));
+    }
     if (workers == 1)
-        return measure (d, m, nfft, control, visit);
+        return measure (d, m, nfft, control, [&] (int p, const Prediction& prediction)
+        {
+            visit (p, prediction, control);
+        });
     std::vector<Diagnostics> parts (static_cast<size_t> (d.P));
     parallelFor (d.P, workers, control, [&] (int p, const Control& local)
     {
         local.report ("Validation: position " + String (p + 1) + " / " + String (d.P));
-        parts[static_cast<size_t> (p)] = measure (singlePosition (d, p), m, nfft, Control { local.cancelled, {} },
-            [&visit, p] (int, const Prediction& prediction) { visit (p, prediction); });
+        const Control position { local.cancelled, {} };
+        parts[static_cast<size_t> (p)] = measure (singlePosition (d, p), m, nfft, position,
+            [&] (int, const Prediction& prediction) { visit (p, prediction, position); });
     });
 
     // The filters are the same everywhere; the drive scan of the first position
@@ -583,6 +607,61 @@ Diagnostics measurePositions (const Dataset& d, const Model& m, int nfft, const 
     return result;
 }
 } // namespace
+
+// Budget the concurrent numerical arrays separately from shared data and reports.
+// A complex half-spectrum including Nyquist also covers one full real signal.
+int positionWorkerLimit (int speakers, int inputs, int nfft, int repeatSize, size_t samples, int sections)
+{
+    const size_t channels = size_t (speakers + inputs);
+    const size_t spectrum = spectrumBytes (nfft);
+    // H, Y, nine band transfers, lowpass, delay and the real frequency grid.
+    const size_t retained = (channels + 9 + 2) * spectrum + size_t (nfft / 2 + 1) * sizeof (double);
+    // IIR matrixResponse works in 2048-bin blocks: paths, direct EQ, complex
+    // pole reciprocals and scalar scratch. FIR instead copies at most one row.
+    const size_t block = sections == 0 ? 0 : 2048 * sizeof (C)
+        * (size_t (speakers) * size_t (inputs) + size_t (speakers + sections + 16));
+    // bandReport: baseline, pre/post, two signals, two powers, full complex FFT.
+    // Prediction and band analysis run in separate phases.
+    size_t scratch = std::max (9 * spectrum, block + 3 * spectrum);
+    if (repeatSize > 0)
+    {
+        const size_t design = spectrumBytes (repeatSize);
+        // Retain both predictions. Temporal loss uses three spectra, three
+        // signals and an inverse FFT. A FIR row can exceed the design grid.
+        const size_t repeatScratch = std::max ({ 8 * design, block + 3 * design, spectrum + 4 * design });
+        scratch = std::max (scratch, channels * design + repeatScratch);
+    }
+    const size_t peak = retained + scratch;
+    require (peak <= workerBudget, "MIMO position exceeds the 512 MiB evaluation budget.");
+    // Parallel workers copy the unpadded measurements, arrival times, speaker
+    // limits, lengths, direct ends, weight, primary indices and band statistics.
+    const size_t copy = (samples + 3 * size_t (speakers) + 1 + 2 * 9 * size_t (inputs)) * sizeof (double)
+                      + (2 * size_t (speakers) + size_t (inputs)) * sizeof (int);
+    return std::max (1, int (workerBudget / (peak + copy)));
+}
+
+// App tests link the evaluator without the private Eigen include directory.
+void evaluateIdentityForTest (int, int, const std::function<bool()>&, const std::function<void (String)>&);
+void evaluateIdentityForTest (int samples, int designSize, const std::function<bool()>& cancelled,
+                              const std::function<void (String)>& progress)
+{
+    Dataset d;
+    d.P = d.N = d.K = 1;
+    d.primary = { 0 };
+    d.train = { 0 }; // Use the unit impulse as its own level reference.
+    d.positions = d.speakers = d.inputs = { "reference" };
+    d.splits = { "train" };
+    d.arrivals = Mat::Constant (1, 1, 128.);
+    d.lengths = Eigen::MatrixXi::Constant (1, 1, samples);
+    d.impulses.emplace_back (Vec::Unit (samples, 128));
+    Model m;
+    m.nfft = designSize;
+    m.s.direct_enabled = false;
+    m.direct.push_back ({ Vec::Ones (1), {} });
+    m.fir = Mat::Ones (1, 1);
+    put (m.stats, "converged", true);
+    evaluate (d, m, { cancelled, progress });
+}
 } // namespace evaluation
 
 Var evaluate (const Dataset& d, const Model& m, const Control& control)
@@ -598,18 +677,19 @@ Var evaluate (const Dataset& d, const Model& m, const Control& control)
     // Written by several threads, one element each, and added up in order.
     std::vector<AcousticMetrics::Seat> seats (static_cast<size_t> (d.P));
     std::vector<Objective::Seat> losses (static_cast<size_t> (d.P));
-    const auto measurements = measurePositions (d, m, nfft, control, [&] (int p, const Prediction& prediction)
+    const auto inspect = [&] (int p, const Prediction& prediction, const Control& local)
     {
         seats[static_cast<size_t> (p)] = acoustic.inspect (d, m, p, prediction);
         auto& loss = losses[static_cast<size_t> (p)];
         // The objective is defined on the design FFT grid. Every design bin
         // exists in a longer zero-padded transform, except when the holdout
         // itself would have been truncated by the original transform.
-        if (d.lengths.row (p).maxCoeff() > m.nfft || m.fir.cols() > m.nfft)
-            loss = objective.inspect (d, m, p, predict (d, m, p, m.nfft, Control {}), 1);
+        if (needsDesignPrediction (d, m, p))
+            loss = objective.inspect (d, m, p, predict (d, m, p, m.nfft, local), 1);
         else
             loss = objective.inspect (d, m, p, prediction, nfft / m.nfft);
-    });
+    };
+    const auto measurements = measurePositions (d, m, nfft, control, inspect);
     for (const auto& seat : seats)
         acoustic.add (seat);
     for (const auto& seat : losses)

@@ -913,6 +913,38 @@ void lateEnergyGuard() {
     }
 }
 
+void unusedLongInput() {
+    constexpr double fs = 8000;
+    Settings s;
+    s.filterLengthMs = 30;
+    const auto shortOnly = room(1, fs, 67);
+    const auto reference = run(shortOnly, s, fs);
+    expect(!reference.deltaFilters[0][0].empty(), "missing reference correction");
+    const auto n = std::bit_ceil(reference.responses[0].ears[0].size());
+
+    // A direct impulse after the short fit window has zero design columns
+    // and no decay of its own. Exercise both halves of the packed pair.
+    BinauralMimoChannel late;
+    late.id = "late";
+    for (int e = 0; e < 2; ++e) {
+        late.ears[e].resize(n+1+e);
+        late.directSamples[e] = n;
+        late.ears[e][n] = 1;
+    }
+    for (size_t j : {0u, 1u}) {
+        auto c = shortOnly;
+        c.insert(c.begin()+j, late);
+        const auto r = run(c, s, fs);
+        expect(r.fits[j].outcome == BinauralMimoOutcome::nothingToFit &&
+               r.deltaFilters[j][0].empty() && r.deltaFilters[j][1].empty() &&
+               r.deltaFilters[1-j][j].empty() && r.responses[j].ears == late.ears,
+               "unused active input changed");
+        expect(r.deltaFilters[1-j][1-j] == reference.deltaFilters[0][0] &&
+               r.responses[1-j].ears == reference.responses[0].ears,
+               "unused input changed single-channel reconstruction");
+    }
+}
+
 void mixedSupport() {
     auto c = room(2, rate, 67);
     for (int e = 0; e < 2; ++e) {
@@ -985,6 +1017,7 @@ void synthetic() {
 int main() {
     std::cout << std::setprecision(10) << std::unitbuf;
     try {
+        unusedLongInput();
         lateEnergyBoundary();
         auditMode();
         lateEnergyGuard();
