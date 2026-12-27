@@ -6,6 +6,10 @@
 #include <cmath>
 #include <numbers>
 #include <vector>
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+#include <intrin.h>
+#include <immintrin.h>
+#endif
 
 namespace xtc::avr
 {
@@ -136,6 +140,17 @@ public:
             const auto count=a.mat.version?sceneChannels:16u;
             std::array<double,sceneChannels> values{};
             const double part=fraction*phases-phase;
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+            if (hasWideSinc && i >= start + half - 1 && i + half < w)
+            {
+                const auto first = i - (half - 1);
+                if (count == 16)
+                    wideSinc<16>(first, phase, part, values.data());
+                else
+                    wideSinc<32>(first, phase, part, values.data());
+            }
+            else
+#endif
             for(unsigned j=0;j<taps;++j)
             {
                 const auto at=std::int64_t(i)+int(j)-int(half-1);
@@ -173,6 +188,51 @@ public:
     std::atomic<std::uint64_t> underruns{0},overruns{0};
     std::atomic<double> latestRatio{1};
 private:
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+    // Detect once outside pull. Keep the original loop for partial windows
+    // and machines without OS support for the full ZMM register state.
+    inline static const bool hasWideSinc = []() noexcept {
+        int regs[4]{};
+        __cpuid(regs, 0);
+        if (regs[0] < 7) return false;
+        __cpuidex(regs, 1, 0);
+        constexpr int avxOs = (1 << 27) | (1 << 28);
+        if ((regs[2] & avxOs) != avxOs || (_xgetbv(0) & 0xe6) != 0xe6) return false;
+        __cpuidex(regs, 7, 0);
+        return (regs[1] & (1 << 16)) != 0;
+    }();
+
+    // Vectorize channels only. Each lane sees the same double operations
+    // in tap order, including interpolation between adjacent phase rows.
+    template<unsigned Channels>
+    __declspec(noinline) void wideSinc(std::uint64_t first, unsigned phase,
+                                       double part, double* dst) const noexcept
+    {
+        static_assert(sceneChannels == 32 && (Channels == 16 || Channels == 32));
+        const auto& lo = filter[phase];
+        const auto& hi = filter[phase + 1];
+        auto a = _mm512_setzero_pd(), b = a, c = a, d = a;
+        for (unsigned j = 0; j < taps; ++j)
+        {
+            const auto* x = storage[(first + j) % capacity].pcm.data();
+            const auto weight = _mm512_set1_pd(lo[j] + (hi[j] - lo[j]) * part);
+            a = _mm512_add_pd(a, _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(x)), weight));
+            b = _mm512_add_pd(b, _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(x + 8)), weight));
+            if constexpr (Channels == 32)
+            {
+                c = _mm512_add_pd(c, _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(x + 16)), weight));
+                d = _mm512_add_pd(d, _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(x + 24)), weight));
+            }
+        }
+        _mm512_storeu_pd(dst, a);
+        _mm512_storeu_pd(dst + 8, b);
+        if constexpr (Channels == 32)
+        {
+            _mm512_storeu_pd(dst + 16, c);
+            _mm512_storeu_pd(dst + 24, d);
+        }
+    }
+#endif
     friend struct PcmQueueTestAccess;
     void discardStalledEnd(std::uint64_t snapshotEpoch,std::uint64_t snapshotWrite) noexcept
     {
