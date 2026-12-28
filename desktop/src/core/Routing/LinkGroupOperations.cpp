@@ -73,15 +73,13 @@ void addChannelToLinkGroup (std::vector<LinkGroup>& groups, int groupIndex, int 
     if (! juce::isPositiveAndBelow (groupIndex, (int) groups.size()))
         return;
 
-    const auto existing = findLinkGroupIndex (groups, groups[(size_t) groupIndex].layer, channelIndex);
-    if (existing >= 0 && existing != groupIndex)
-        removeChannelFromLinkGroup (groups, existing, channelIndex);
-
-    if (! juce::isPositiveAndBelow (groupIndex, (int) groups.size()))
-        return;
-
     auto& group = groups[(size_t) groupIndex];
+    const auto existing = findLinkGroupIndex (groups, group.layer, channelIndex);
     if (std::find (group.memberChannels.begin(), group.memberChannels.end(), channelIndex) == group.memberChannels.end())
         group.memberChannels.push_back (channelIndex);
+
+    // Removing the previous group can shift the destination's index.
+    if (existing >= 0 && existing != groupIndex)
+        removeChannelFromLinkGroup (groups, existing, channelIndex);
 }
 } // namespace xtc

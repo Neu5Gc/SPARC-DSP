@@ -172,6 +172,13 @@ def mimo_assets():
     return {"app_schema.json": source / "app_schema.json"}
 
 
+def write_archive(path, files):
+    with zipfile.ZipFile(path, "x") as archive:
+        for key, data in files.items():
+            # ZipInfo defaults to the ZIP epoch instead of the local build time.
+            archive.writestr(zipfile.ZipInfo(key), data, compress_type=zipfile.ZIP_DEFLATED)
+
+
 def package(program, juce, revision, output, driver=None, signtool=None,
             test_avr=False, inf2cat=None, release_tag=None):
     require(re.fullmatch("[0-9a-f]{40}", revision), "Specify the full corresponding source revision")
@@ -200,9 +207,7 @@ def package(program, juce, revision, output, driver=None, signtool=None,
     files["SHA256SUMS"] = "".join(f"{sha(data)}  {key}\n" for key, data in sorted(files.items())).encode()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         archive = Path(temp) / output.name
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            for key, data in files.items():
-                z.writestr(key, data)
+        write_archive(archive, files)
         with zipfile.ZipFile(archive) as z:
             require(z.namelist() == list(files), "archive inventory")
             z.extractall(temp)
@@ -234,9 +239,7 @@ if __name__ == "__main__":
         package(args.program.resolve(), args.juce, args.revision, args.output.resolve(), release_tag=args.release_tag)
         files = trial_driver(args.signtool, args.inf2cat)
         files["SHA256SUMS"] = "".join(f"{sha(data)}  {key}\n" for key, data in sorted(files.items())).encode()
-        with zipfile.ZipFile(args.installer_trial, "x", compression=zipfile.ZIP_DEFLATED) as z:
-            for key, data in files.items():
-                z.writestr(key, data)
+        write_archive(args.installer_trial, files)
         print(files["SHA256SUMS"].decode())
     else:
         package(args.program.resolve(), args.juce, args.revision, args.output.resolve(),

@@ -47,10 +47,11 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
         return;
     for (int i = 0; i < n; i++)
     {
-        double h[2], energy[2]{};
+        double speaker[2], h[2], energy[2]{};
         for (int j = 0; j < 2; j++)
         {
-            double u = x[i][2 + j];
+            speaker[j] = std::isfinite(x[i][j]) ? x[i][j] : 0.f;
+            double u = std::isfinite(x[i][2 + j]) ? x[i][2 + j] : 0.f;
             for (int t = 0; t < 3; t++)
             {
                 auto c = eq[j][t];
@@ -59,7 +60,7 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
                 u = y;
             }
             h[j] = u;
-            energy[0] += k[0][j].energy(x[i][j]);
+            energy[0] += k[0][j].energy(speaker[j]);
             energy[1] += k[1][j].energy(u);
         }
         for (int j = 0; j < 2; j++)
@@ -77,7 +78,7 @@ void SpeakerHeadphoneBridge::process(const float (*x)[4], float (*out)[2], int n
         gain += (target - gain) / 2400;
         phase = hp ? std::min(384, phase + 1) : std::max(0, phase - 1);
         for (int j = 0; j < 2; j++)
-            out[i][j] = float((1 - fade[phase]) * x[i][j] + fade[phase] * gain * h[j]);
+            out[i][j] = float((1 - fade[phase]) * speaker[j] + fade[phase] * gain * h[j]);
     }
 }
 

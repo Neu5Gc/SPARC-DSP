@@ -29,8 +29,8 @@ PeakInfo findPeakInRange (const std::vector<float>& samples, int startSample, in
     if (samples.empty())
         return result;
 
-    const auto start = juce::jlimit (0, (int) samples.size() - 1, startSample);
-    const auto end = juce::jlimit (0, (int) samples.size() - 1, endSample);
+    const auto start = juce::jmax (0, startSample);
+    const auto end = juce::jmin ((int) samples.size() - 1, endSample);
     if (end < start)
         return result;
 
@@ -110,9 +110,11 @@ PeakInfo findDirectPeak (const std::vector<float>& samples,
     {
         const auto radius = juce::jmax (0, options.directPeakSearchRadiusSamples);
         const auto globalPeak = findPeak (samples);
+        const auto centre = options.expectedDirectPeakSample;
+        const auto last = (int) samples.size() - 1;
         auto windowPeak = findPeakInRange (samples,
-                                           options.expectedDirectPeakSample - radius,
-                                           options.expectedDirectPeakSample + radius);
+                                           centre - radius,
+                                           centre + juce::jmin (radius, last - centre));
         const auto minimumUsablePeak = globalPeak.valid
             ? globalPeak.absValue * (float) std::pow (10.0, minimumExpectedDirectWindowRelativeDb / 20.0)
             : 0.0f;

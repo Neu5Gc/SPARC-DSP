@@ -26,10 +26,11 @@ void VirtualAvrInput::start(double rate,bool authorize,int maximumOutputBlockSiz
 {
     stop();queue.reset();
     callbackCapacityFault.store(!supportsBlockSize(maximumOutputBlockSize),std::memory_order_release);
-    {std::lock_guard lock(mutex);state={};state.connecting=std::abs(rate-48000.0)<=0.1&&supportsBlockSize(maximumOutputBlockSize);}
+    const bool validRate=std::abs(rate-48000.0)<=0.1;
+    {std::lock_guard lock(mutex);state={};state.connecting=validRate&&supportsBlockSize(maximumOutputBlockSize);}
     if(!supportsBlockSize(maximumOutputBlockSize))
     {report("Virtual AVR requires an output buffer of 1 to 8192 samples. Select a smaller buffer in Preferences.");return;}
-    if(std::abs(rate-48000.0)>0.1){report("Virtual AVR needs a 48000 Hz SPARC output. Input is muted.");return;}
+    if(!validRate){report("Virtual AVR needs a 48000 Hz SPARC output. Input is muted.");return;}
     stopping=false;
     worker=std::thread([this,authorize] {
         try {run(authorize);}

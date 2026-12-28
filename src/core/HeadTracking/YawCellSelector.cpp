@@ -44,20 +44,23 @@ void YawCellSelector::reset() noexcept
 
 double YawCellSelector::unwrapAround (double angleDegrees, double referenceDegrees) noexcept
 {
-    if (! std::isfinite (angleDegrees) || ! std::isfinite (referenceDegrees))
-        return std::numeric_limits<double>::quiet_NaN();
-
-    auto offset = std::fmod (angleDegrees - referenceDegrees + 180.0, 360.0);
-    if (offset < 0.0)
-        offset += 360.0;
-
-    return referenceDegrees + offset - 180.0;
+    return referenceDegrees + recenterToZero (angleDegrees, referenceDegrees);
 }
 
 double YawCellSelector::recenterToZero (double angleDegrees, double referenceDegrees) noexcept
 {
-    const auto unwrapped = unwrapAround (angleDegrees, referenceDegrees);
-    return std::isfinite (unwrapped) ? unwrapped - referenceDegrees : unwrapped;
+    if (! std::isfinite (angleDegrees) || ! std::isfinite (referenceDegrees))
+        return std::numeric_limits<double>::quiet_NaN();
+
+    // Reduce before subtracting to avoid overflow. Shifting by 180 before
+    // reduction would round values next to the seam onto the opposite side.
+    const auto offset = std::remainder (angleDegrees, 360.0)
+                      - std::remainder (referenceDegrees, 360.0);
+    if (offset >= 180.0)
+        return offset - 360.0;
+    if (offset < -180.0)
+        return offset + 360.0;
+    return offset;
 }
 
 bool YawCellSelector::hasValidConfig() const noexcept
@@ -194,8 +197,12 @@ YawCellSelection YawCellSelector::update (double rawYawDegrees,
             return activeResult (YawCellStatus::held);
     }
 
-    hasSampleSequence = true;
-    lastSampleSequence = sampleSequence;
-    return update (rawYawDegrees, nowSeconds);
+    const auto result = update (rawYawDegrees, nowSeconds);
+    if (result.status != YawCellStatus::invalidInput && result.status != YawCellStatus::invalidConfiguration)
+    {
+        hasSampleSequence = true;
+        lastSampleSequence = sampleSequence;
+    }
+    return result;
 }
 } // namespace xtc::head_tracking

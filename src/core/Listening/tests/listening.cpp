@@ -114,6 +114,11 @@ void switching()
     expect(mixer.process(paths,out,2,1) && out[2][0] == 1.f, "Reset lost the initial route");
     expect(mixer.prepare(4,5,6,1) && mixer.process(paths,out,3,1) && out[3][0] == 1.f,
            "Single-frame endpoint");
+    out.assign(5, Signal(6, -1.f));
+    expect(mixer.process(paths,out,1,5,11), "Single-frame fade with steady tail");
+    for (std::size_t c = 0; c < out.size(); ++c)
+        expect(std::equal(out[c].begin(), out[c].begin()+5, paths[1][c].begin()+11)
+               && out[c].back() == -1.f, "Steady copy exceeded block or lost offset");
 }
 }
 

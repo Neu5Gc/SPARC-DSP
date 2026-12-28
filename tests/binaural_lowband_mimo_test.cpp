@@ -502,6 +502,54 @@ void comparison(const Channels& c, const Settings& s, const LateLowBandSpatialMe
            both.earEnergyDeltaDb[1]+6 < one.earEnergyDeltaDb[1], "binaural subspace mismatch");
 }
 
+void analysisBoundaries() {
+    Channels channels(1);
+    auto& c = channels.front();
+    c.directSamples = {80.5024, 80.5024};
+    for (auto& ear : c.ears) {
+        ear.resize(768);
+        ear[80] = 1;
+    }
+    c.ears[0][400] = c.ears[1][609] = .2f;
+    Settings s;
+    s.filterLengthMs = 1;
+    s.analysisHorizonMs = 11.0312;
+    const auto end = run(channels, s).fits[0].analysisEndSeconds;
+    near(end[0]*rate, 401, 1e-10, "integer support shortened by seconds conversion");
+    near(end[1]*rate, 610, 1e-10, "fractional arrival at support boundary");
+    s.analysisHorizonMs -= 1e-9;
+    near(run(channels, s).fits[0].analysisEndSeconds[1]*rate, 609, 1e-10,
+         "fractional prefix extended");
+
+    c.directSamples = {81.9664, 81.9664};
+    for (auto& ear : c.ears) {
+        ear.assign(1024, 0);
+        ear[82] = 1;
+        ear[900] = .2f;
+    }
+    for (int side : {-1, 0, 1}) {
+        s.analysisHorizonMs = 16.0007 + side*1e-9;
+        const auto fit = run(channels, s).fits[0];
+        for (double seconds : fit.analysisEndSeconds)
+            near(seconds*rate, side < 0 ? 849 : 850, 1e-10, "analysis horizon near sample 850");
+    }
+
+    Signal x(64), y(64);
+    x[0] = 1;
+    y[0] = .5f;
+    const auto pre = measureMidbandPreRinging(x, y, 1, 8000);
+    // Unit impulse has unit power in every bin. Only Nyquist has no mirror.
+    near(pre.beforeDb, 10*std::log10(12289./16384), 1e-10, "Nyquist counted twice");
+    near(pre.deltaDb, 20*std::log10(.5), 1e-10, "changed prefix level");
+    const auto same = measureMidbandPreRinging(x, x, 1, 16000);
+    near(same.beforeDb, 10*std::log10(6146./16384), 1e-10, "interior upper bin");
+    expect(same.deltaDb == 0, "identical prefix level");
+    bool rejected = false;
+    try { measureEarlySpectrumError(x, x, 0, 8000, 1000.01, 1000.02); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    expect(rejected, "identical early windows must still validate band");
+}
+
 void edgeCases() {
     // Positive controls: these metrics must respond to actual damage, too.
     const auto control = room(1).front();
@@ -785,6 +833,7 @@ int main() {
         minimumPhase();
         solvers();
         basis();
+        analysisBoundaries();
         edgeCases();
         fixtureQa(fixture("DTU", "Anechoic/default_anechoic.wav"));
         fixtureQa(fixture("IoSR mono x2", "Bass/default_bass.wav"));

@@ -21,11 +21,22 @@ int main(int argc, char **argv)
     b.process(x, y, 2);
     CHECK(std::abs(y[0][0] - .3f) < 1e-6 && std::abs(y[1][0] - .15f) < 1e-6 && y[0][1] == 0);
     CHECK(b.prepare(48000, c));
+    x[0][0] = std::numeric_limits<float>::infinity();
+    x[0][1] = .125f;
+    x[0][2] = std::numeric_limits<float>::quiet_NaN();
+    x[0][3] = -.25f;
+    b.process(x, y, 1);
+    CHECK(y[0][0] == 0 && y[0][1] == .125f);
+    x[0][0] = x[0][1] = 0;
     for (auto &f : x)
         f[2] = f[3] = .25f;
     b.setConfig(true);
     b.process(x, y, 384);
     CHECK(std::abs(y[191][0] - .125f) < 1e-6 && y[383][1] == .25f);
+    x[0][3] = -std::numeric_limits<float>::infinity();
+    b.process(x, y, 2);
+    CHECK(y[0][0] == .25f && y[0][1] == 0 && y[1][0] == .25f && y[1][1] == .25f);
+    x[0][3] = .25f;
     b.setConfig(false);
     b.process(x, y, 384);
     CHECK(y[383][0] == 0);

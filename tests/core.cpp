@@ -9,7 +9,9 @@
 #include "Measurements/RoomCorrectionDirectSound.h"
 #include "Measurements/RoomCorrectionLogSmoothing.h"
 #include "Spatialization/BrirPeakCorrespondence.h"
+#include <cmath>
 #include <iostream>
+#include <limits>
 
 int main()
 {
@@ -33,6 +35,21 @@ int main()
               == YawCellStatus::invalidConfiguration, "yaw index overflow");
 
     using namespace xtc::head_tracking;
+    const double below = std::nextafter(180., 0.);
+    const double above = std::nextafter(180., 360.);
+    const double largest = std::numeric_limits<double>::max();
+    const auto relative = YawCellSelector::recenterToZero;
+    check(relative(below, 0) == below && relative(above, 0) == -below &&
+          relative(-below, 0) == -below && relative(-above, 0) == below &&
+          relative(180, 0) == -180 && relative(-180, 0) == -180, "yaw seam");
+    check(std::abs(relative(largest, -largest)) <= 180 &&
+          YawCellSelector::unwrapAround(5, 360) == 365, "relative and absolute yaw");
+    const double invalidYaw = std::numeric_limits<double>::quiet_NaN();
+    check(yaw.update(invalidYaw, 5, 4).status == YawCellStatus::invalidInput &&
+          yaw.update(0, 5, 4).status == YawCellStatus::pending &&
+          yaw.update(90, 6, 5).status == YawCellStatus::outOfCoverage &&
+          yaw.update(invalidYaw, -1, 5).status == YawCellStatus::held &&
+          yaw.update(0, 7, 6).status == YawCellStatus::pending, "yaw retry and cancellation");
     const auto turn = [](double degrees) {
         const double a = degrees * std::numbers::pi / 360;
         return Orientation {std::cos(a), 0, 0, std::sin(a)};
@@ -132,6 +149,10 @@ int main()
     check(!acoustic::voiceBrirSetWithDonor({dry}, voice, donor), "excluded donor");
     donor.excluded = false;
     check(acoustic::voiceBrirSetWithDonor({dry}, voice, donor, []{return true;}).cancelled, "donor cancellation");
+    int polls = 0;
+    const auto stopped = acoustic::voiceBrirSet({input}, {}, [&]{ return ++polls == 1; });
+    check(stopped.cancelled && polls == 1 && stopped.responses.empty() && stopped.qa.empty(),
+          "one-shot BRIR cancellation");
     voice.mode = 4;
     check(!acoustic::voiceBrirSet({input}, voice), "unsupported profile rejected");
 
@@ -153,7 +174,14 @@ int main()
     settings.targetMinimumHz = 125;
     settings.targetMaximumHz = 20000;
     settings.target = refTarget.target;
-    const auto decay = acoustic::matchEtcEnvelope({ir, ir}, 48000, onset, settings);
+    int checkpoints = 0;
+    const auto decay = acoustic::matchEtcEnvelope({ir, ir}, 48000, onset, settings,
+                                                 [&]{ ++checkpoints; return false; });
+    int progress = 0;
+    const auto cancelled = acoustic::matchEtcEnvelope({ir, ir}, 48000, onset, settings,
+                                                     [&]{ return ++progress == checkpoints; });
+    check(checkpoints > 1 && cancelled.cancelled && !cancelled.applied &&
+          cancelled.channels.empty() && cancelled.traces.empty(), "cancel final ETC analysis");
     check(decay && decay.applied && decay.lateEnergyChangeDb < -.1
           && decay.channels[0] == decay.channels[1]
           && std::equal(ir.begin(), ir.begin()+onset+385, decay.channels[0].begin()),

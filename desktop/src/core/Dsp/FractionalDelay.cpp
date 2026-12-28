@@ -39,10 +39,10 @@ std::vector<std::complex<float>> fftRealSignal (const std::vector<float>& signal
 
 std::vector<float> applyFractionalDelaySamples (const std::vector<float>& signal, double delaySamples)
 {
-    if (signal.empty() || ! std::isfinite (delaySamples) || std::abs (delaySamples) < 1.0e-9)
+    const auto guardSamples = detail::fractionalDelayGuardSamples (signal.size(), delaySamples);
+    if (guardSamples == 0)
         return signal;
 
-    const auto guardSamples = juce::jmax (8, (int) std::ceil (std::abs (delaySamples)) + 8);
     const auto fftSize = nextPowerOfTwo ((int) signal.size() + guardSamples * 2);
     juce::dsp::FFT fft ((int) std::log2 ((double) fftSize));
 

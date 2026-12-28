@@ -59,12 +59,12 @@ inline std::optional<ArrivalPair> directArrivalPair(std::span<const float> left,
     auto a = directArrival(left), b = directArrival(right);
     if (!a || !b) return {};
     auto x = left, y = right;
-    if (std::abs(x[a->peak] - a->baseline) > std::abs(y[b->peak] - b->baseline))
+    const bool swapped = std::abs(x[a->peak] - a->baseline) > std::abs(y[b->peak] - b->baseline);
+    if (swapped)
     {
         std::swap(x, y);
         std::swap(a, b);
     }
-    const bool swapped = x.data() != left.data();
     const auto level = [&](int i) { return std::abs(x[i] - a->baseline); };
     const int first = a->peak;
     constexpr int maxLag = 67;

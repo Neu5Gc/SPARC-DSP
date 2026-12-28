@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Listening.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <span>
@@ -70,8 +71,9 @@ public:
             if (elapsed == duration)
             {
                 for (std::size_t c = 0; c < channelCount; ++c)
-                    output[c][i] = routes[target][c][offset + i];
-                continue;
+                    std::copy_n(routes[target][c].data() + offset + i, frames - i,
+                                output[c].data() + i);
+                break;
             }
             const double fraction = double(elapsed) / double(duration);
             for (std::size_t r = 0; r < routeCount; ++r)

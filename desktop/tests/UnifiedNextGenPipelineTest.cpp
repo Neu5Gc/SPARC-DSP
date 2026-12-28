@@ -10,6 +10,39 @@ static float ref[2 * N], output[2 * N];
 static int lengths[N / 32 + 128];
 static double times[N / 32 + 128], ratios[N / 32 + 128];
 
+static void checkRestartAfterFade(const Pipeline::Beat::Bank &bank)
+{
+    CHECK(pipeline.prepare(48000, 512));
+    CHECK(pipeline.installRoom(fixture.bank) && pipeline.setBeatBank(bank));
+    for (auto space : {Space::nearfield, Space::room, Space::off})
+    {
+        const Pipeline::Config active{space, space == Space::off};
+        const auto restart = [&](int split)
+        {
+            pipeline.reset();
+            std::array<float, 512> l, r;
+            const auto process = [&](int n)
+            {
+                l.fill(.1f);
+                r.fill(.05f);
+                pipeline.processSpace(l.data(), r.data(), n, 0, 0);
+                pipeline.processBeat(l.data(), r.data(), l.data(), r.data(), n, true);
+            };
+            CHECK(pipeline.setConfig(active));
+            process(512);
+            process(512);
+            CHECK(pipeline.setConfig({}));
+            process(split);
+            process(640 - split);
+            CHECK(pipeline.setConfig(active));
+            process(128);
+            return std::array{l, r};
+        };
+        const auto separateDryBlock = restart(512);
+        CHECK(restart(384) == separateDryBlock);
+    }
+}
+
 int main(int argc, char **)
 {
     CHECK(fixture.setup());
@@ -17,6 +50,7 @@ int main(int argc, char **)
     h[0] = h[3] = .94f;
     h[21] = h[22] = -.06f;
     const auto bank = Pipeline::Beat::Bank::certifyR3(h, std::size(h));
+    checkRestartAfterFade(bank);
     std::ofstream log;
     if (argc > 1)
     {

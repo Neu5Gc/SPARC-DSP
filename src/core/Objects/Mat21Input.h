@@ -145,12 +145,19 @@ private:
 
         unsigned crc(unsigned begin, unsigned end, unsigned state = 0) const noexcept
         {
+            static constexpr auto table = [] {
+                std::array<std::uint16_t, 256> values{};
+                for (unsigned n = 0; n < values.size(); ++n)
+                {
+                    unsigned value = n << 8;
+                    for (unsigned j = 0; j < 8; ++j)
+                        value = (value << 1) ^ (value & 0x8000 ? 0x8005u : 0u);
+                    values[n] = std::uint16_t(value);
+                }
+                return values;
+            }();
             for (unsigned i = begin; i < end; ++i)
-            {
-                state ^= byte(i) << 8;
-                for (unsigned j = 0; j < 8; ++j)
-                    state = ((state << 1) ^ (state & 0x8000 ? 0x8005u : 0u)) & 0xffff;
-            }
+                state = ((state << 8) & 0xffffu) ^ table[(state >> 8) ^ byte(i)];
             return state;
         }
 

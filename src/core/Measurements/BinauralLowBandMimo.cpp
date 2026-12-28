@@ -257,7 +257,10 @@ Source prepare(const BinauralMimoChannel& c, double rate, const Settings& s) {
         src.onset[e] = int(std::find_if(v.begin(), v.end(), [](float x){ return x != 0; })-v.begin());
         auto estimate = estimateLundebyCrossover(v, rate, s.lowHz, s.highHz);
         const double horizon = c.directSamples[e]+rate*s.analysisHorizonMs/1000;
-        double end = std::min(horizon, estimate.observedSupportSeconds*rate);
+        // Allow for roundoff in the unit conversion and addition before flooring the exclusive end.
+        const double roundoff = 4*std::numeric_limits<double>::epsilon()*horizon;
+        const double support = std::round(estimate.observedSupportSeconds*rate);
+        double end = std::min(horizon+roundoff, support);
         src.converged[e] = estimate.converged;
         if (estimate.converged) end = std::min(end, estimate.crossoverSeconds*rate);
         src.end[e] = int(std::floor(end));
@@ -330,6 +333,8 @@ struct Drive {
     std::complex<double> self{}, sum{};
     double others = 0, power = 0;
     double bound(double g) const {
+        // The absolute row sum bounds coherent, equal-phase and RSS drive for all 0 <= alpha <= 1.
+        if (1 + std::abs(self) + others < g) return 1;
         const double c = (1-g)*(1+g), u = self.real();
         return std::min({1., others > 0 ? g/others : 1.,
             exactQuadraticPositiveUpperRoot(std::norm(self)-others*others, 2*(u+g*others), c),
@@ -470,12 +475,12 @@ struct Certificate {
         double alpha, diagonal = 1, det = 1;
         std::array<double, 17> angle{};
     };
-    Values evaluate(View z, double alpha) const {
+    std::array<Complex, 256> matrix;
+    Values evaluate(View z, double alpha) {
         Values values{};
-        std::array<Complex, 256> a;
-        for (size_t i = 0; i < m*m; ++i) a[i] = alpha*z[i];
-        for (size_t j = 0; j < m; ++j) values[j] = (a[j*m+j] += 1.);
-        values[m] = determinant(a, m);
+        for (size_t i = 0; i < m*m; ++i) matrix[i] = alpha*z[i];
+        for (size_t j = 0; j < m; ++j) values[j] = (matrix[j*m+j] += 1.);
+        values[m] = determinant(matrix, m);
         return values;
     }
 

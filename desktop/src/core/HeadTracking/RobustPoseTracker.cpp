@@ -31,6 +31,17 @@ void RobustPoseTracker::reset() noexcept
 PoseUncertaintySnapshot RobustPoseTracker::process (const RobustPoseInput& input, double endSeconds) noexcept
 {
     auto result = estimator.update (input, config, endSeconds);
+    if (!isFinite (result.pose) || !std::isfinite (result.leadYawDegrees))
+    {
+        // Restart poisoned observers without restarting the consumer's sequence.
+        estimator = Estimator{};
+        estimator.seq = result.sequence;
+        result.pose = {};
+        result.leadYawDegrees = 0;
+        result.flags |= PoseUncertaintySnapshot::invalid;
+        result.sigmaPositionMillimetres = 1000;
+        result.sigmaRotationDegrees = 180;
+    }
     publish (result);
     return result;
 }

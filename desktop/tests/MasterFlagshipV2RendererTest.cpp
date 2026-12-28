@@ -18,6 +18,17 @@ int main(int argc, char **argv)
             bank[4 * count * j] = bank[4 * count * j + 3] = float(j + 1) * .25f;
         CHECK(dsp.prepare(rate, bank, count));
         CHECK(!dsp.setConfig(rate, bank, count - 1));
+        l[0] = std::numeric_limits<float>::quiet_NaN();
+        r[0] = .125f;
+        l[1] = .0625f;
+        r[1] = -std::numeric_limits<float>::infinity();
+        CHECK(dsp.process(l, r, a, b, 50, true, 2));
+        CHECK(a[0] == 0 && b[0] == .125f && a[1] == .0625f && b[1] == 0);
+        l[0] = r[0] = .125f;
+        r[1] = 0;
+        CHECK(dsp.process(l, r, a, b, 50, true, 1) && a[0] == .125f && b[0] == .125f);
+        r[0] = 0;
+        dsp.reset();
         std::fill_n(l, 128, .125f);
         CHECK(dsp.process(l, r, a, b, -25, true) && a[0] == .078125f);
         CHECK(dsp.process(l, r, a, b, 50, true) && a[0] == .078125f && a[127] == .125f);

@@ -166,6 +166,19 @@ void scenarios()
         // Single-axis launch prior restores 175 mm/s of missing velocity.
         CHECK (std::abs (s.pose.xCentimetres - (156.96 + (clip ? 175 : 0)) * .004 / 10) < 1e-9);
     }
+    tracker.reset();
+    input = {};
+    (void)tracker.process (input, 0);
+    input.cameraSeconds = .016;
+    input.camera.yawDegrees = 1e155;
+    s = tracker.process (input, .016);
+    CHECK ((s.flags & Snapshot::invalid) && isFinite (s.pose) && std::isfinite (s.leadYawDegrees));
+    CHECK (s.sigmaPositionMillimetres >= 1000 && s.sigmaRotationDegrees >= 180);
+    CHECK (tracker.poll (s) && s.sequence == 2 && (s.flags & Snapshot::invalid));
+    input.cameraSeconds = .032;
+    input.camera.yawDegrees = 12;
+    s = tracker.process (input, .032);
+    CHECK (s.sequence == 3 && !(s.flags & Snapshot::invalid) && s.pose.yawDegrees == 12);
     watching = false;
 }
 

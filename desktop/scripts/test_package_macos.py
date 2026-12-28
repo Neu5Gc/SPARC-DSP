@@ -1,13 +1,63 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Portable fixture checks. No native signatures or macOS tools are simulated as valid."""
+import os
 from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
+import package as common
 import package_macos as mac
+import verify_windows_release as windows
+
+
+class WindowsArchiveTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.revision = "a" * 40
+        self.files = {name: b"fixture" for name in ("SPARC DSP.exe", "START.ko.txt", "LICENSE",
+                                                   "AizuEleWOF@48000.sofa", "mimo/app_schema.json")}
+        self.files["SOURCE.txt"] = (common.url + "/tree/" + self.revision).encode()
+        self.files["RELEASE-TAG.txt"] = b"preview"
+
+    def verify(self, files):
+        portable = self.folder / windows.PORTABLE
+        setup = self.folder / windows.SETUP
+        with ZipFile(portable, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+            archive.writestr("SHA256SUMS", "".join(
+                f"{common.sha(data)}  {name}\n" for name, data in files.items()))
+        setup.write_bytes(b"fixture" + portable.read_bytes())
+        (self.folder / "SHA256SUMS").write_bytes("".join(
+            f"{common.sha(path.read_bytes())}  {path.name}\n" for path in (portable, setup)).encode())
+        windows.verify(self.folder, self.revision, "preview")
+
+    def test_portable_inventory(self):
+        self.verify(self.files)
+        for name in ("SPARC DSP.exe", "AizuEleWOF@48000.sofa", "mimo/app_schema.json"):
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "Missing"):
+                self.verify({k: v for k, v in self.files.items() if k != name})
+            with self.subTest(empty=name), self.assertRaisesRegex(ValueError, "Empty"):
+                self.verify({**self.files, name: b""})
+        with self.assertRaisesRegex(ValueError, "test driver"):
+            self.verify({**self.files, "Virtual AVR Test/SPARCACX.sys": b"fixture"})
+
+    def test_archive_reproducible(self):
+        archives = []
+        for epoch in (1700000000, 1800000000):
+            path = self.folder / f"{epoch}.zip"
+            with patch.dict(os.environ, SOURCE_DATE_EPOCH=""), patch("time.time", return_value=epoch):
+                common.write_archive(path, self.files)
+            with ZipFile(path) as archive:
+                self.assertEqual({k: archive.read(k) for k in archive.namelist()}, self.files)
+            archives.append(path.read_bytes())
+        self.assertEqual(*archives)
 
 
 class MacBundleTests(unittest.TestCase):

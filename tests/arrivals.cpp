@@ -31,6 +31,16 @@ int main()
     x.back() = std::numeric_limits<float>::quiet_NaN();
     check(!directArrival(x), "nonfinite");
 
+    std::vector<float> shared(400);
+    shared[280] = .01f;
+    shared[300] = 1;
+    const auto prefix = std::span<const float>(shared).first(290);
+    const auto fullLeft = directArrivalPair(shared, prefix);
+    const auto fullRight = directArrivalPair(prefix, shared);
+    check(fullLeft && fullLeft->left.peak == 300 && fullLeft->right.peak == 280
+          && fullRight && fullRight->left.peak == 280 && fullRight->right.peak == 300,
+          "ear order with overlapping inputs");
+
     for (int lag = -8; lag <= 8; ++lag)
     {
         std::vector<float> a(240), b(240);

@@ -109,27 +109,32 @@ double manualOffsetDb (const std::vector<RoomCorrectionTargetCurvePoint>& points
                        double correctionLowHz,
                        double correctionHighHz) noexcept
 {
-    if (frequencyHz <= correctionLowHz || frequencyHz >= correctionHighHz)
+    if (points.empty() || frequencyHz <= correctionLowHz || frequencyHz >= correctionHighHz)
         return 0.0;
 
     RoomCorrectionTargetCurvePoint previous { correctionLowHz, 0.0 };
+    RoomCorrectionTargetCurvePoint next { correctionHighHz, 0.0 };
     for (const auto& point : points)
     {
-        if (point.frequencyHz <= correctionLowHz || point.frequencyHz >= correctionHighHz)
+        if (point.frequencyHz <= correctionLowHz)
             continue;
+        if (point.frequencyHz >= correctionHighHz)
+            break;
         if (frequencyHz <= point.frequencyHz)
         {
-            const auto interpolation = (std::log (frequencyHz) - std::log (previous.frequencyHz))
-                / (std::log (point.frequencyHz) - std::log (previous.frequencyHz));
-            return previous.offsetDb + interpolation * (point.offsetDb - previous.offsetDb);
+            next = point;
+            break;
         }
         previous = point;
     }
 
-    const RoomCorrectionTargetCurvePoint anchor { correctionHighHz, 0.0 };
-    const auto interpolation = (std::log (frequencyHz) - std::log (previous.frequencyHz))
-        / (std::log (anchor.frequencyHz) - std::log (previous.frequencyHz));
-    return previous.offsetDb + interpolation * (anchor.offsetDb - previous.offsetDb);
+    // Adjacent frequencies can have identical rounded logarithms.
+    const auto logDistance = [low = previous.frequencyHz] (double hz)
+    {
+        return hz - low <= low ? std::log1p ((hz - low) / low) : std::log (hz) - std::log (low);
+    };
+    return std::lerp (previous.offsetDb, next.offsetDb,
+                      logDistance (frequencyHz) / logDistance (next.frequencyHz));
 }
 } // namespace
 

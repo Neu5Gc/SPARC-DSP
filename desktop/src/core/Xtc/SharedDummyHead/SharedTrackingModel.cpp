@@ -319,9 +319,18 @@ TrackingBankBuildResult buildSharedTrackingBank (std::shared_ptr<const SofaSourc
     {
         std::array<std::vector<float>, 4> channels;
         for (size_t path = 0; path < channels.size(); ++path)
+        {
             channels[path] = delayAndScale (*referenceChannels[path],
                                            result.commonDelaySamples + result.pathDelaySamples[cell][path],
                                            result.pathGains[cell][path], outputLength);
+            if (! std::all_of (channels[path].begin(), channels[path].end(),
+                               [] (float sample) { return std::isfinite (sample); }))
+            {
+                result.measurements = {};
+                result.error = "Shared HRTF tracking produced non-finite samples.";
+                return result;
+            }
+        }
         result.measurements[cell] = BrirData::createFromChannels (
             "Shared HRTF tracking synthetic cell " + juce::String (coordinates[cell], 1),
             source->sampleRate, std::move (channels));

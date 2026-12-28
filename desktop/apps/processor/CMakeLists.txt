@@ -210,16 +210,13 @@ xtc_apply_common_definitions(SPARCDSP)
 
 target_link_libraries(SPARCDSP PRIVATE sparc_virtual_avr)
 
-add_custom_command(TARGET SPARCDSP POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
-    VERBATIM)
-
-# MIMO runs in the native core. Only the option schema is an app resource.
+# Refresh both resources even when the executable does not need relinking.
 set(mimo_source "${CMAKE_SOURCE_DIR}/tools/lowband_mimo_generator")
 set(mimo_out "$<TARGET_FILE_DIR:SPARCDSP>/mimo")
 add_custom_target(sparc_mimo_resources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${mimo_out}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${mimo_source}/app_schema.json" "${mimo_out}/"
     VERBATIM)
 add_dependencies(SPARCDSP sparc_mimo_resources)

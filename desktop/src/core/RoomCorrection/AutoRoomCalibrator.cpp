@@ -348,9 +348,8 @@ bool AutoRoomCalibrator::estimateArrival (const double* ir, int taps, const doub
     const double center = median (noise, 100);
     for (auto& v : noise) v = std::abs (v-center);
     const double sigma = 1.4826 * median (noise, 100);
-    constexpr int lo = 115;
-    const int hi = std::min (680, 1399 - probeTaps);
-    double corr[681]{};
+    constexpr int lo = 115, hi = 680;
+    double corr[hi+1]{};
     double maximum = 0;
     for (int k = lo-1; k <= hi; ++k)
     {

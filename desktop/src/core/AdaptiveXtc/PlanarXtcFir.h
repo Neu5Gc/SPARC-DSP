@@ -37,8 +37,11 @@ bool process(const float *l, const float *r, float *const *out, int frames, floa
             if (out[s] == out[prev])
                 return false;
     }
-    std::memcpy(history[0] + taps, l, frames * sizeof(float));
-    std::memcpy(history[1] + taps, r, frames * sizeof(float));
+    for (int j = 0; j < frames; ++j)
+    {
+        history[0][taps + j] = std::isfinite(l[j]) ? l[j] : 0.f;
+        history[1][taps + j] = std::isfinite(r[j]) ? r[j] : 0.f;
+    }
     for (int s = 0; s < outputs; ++s)
     {
 #if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))

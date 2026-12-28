@@ -22,28 +22,24 @@ MeasurementPathPlotBuildResult buildMeasurementPathPlotSeries (
     if (result.series.hardwareOutput)
         result.series.hardwareOutputIndex = path.routingOutputIndex;
     result.series.analysisRevision = path.analysisRevision;
-    if (path.validatedDirectPeakSample >= 0
-        && path.validatedDirectPeakSample < (int) path.impulseSamples.size())
-    {
-        const auto start = measurements::findRewStyleIrStart (path.impulseSamples, path.validatedDirectPeakSample);
-        if (start.reliable)
-            result.series.rewStyleIrStartSample = start.sample;
-    }
-
-    if (path.impulseWindow.type == measurements::ImpulseWindowType::off)
-        return result;
-
     const auto directPeak = path.validatedDirectPeakSample;
+    const auto needsIrStart = path.impulseWindow.type != measurements::ImpulseWindowType::off
+        && path.impulseWindow.referenceMode == measurements::ImpulseReferenceMode::irStart;
     auto irStart = measurements::ImpulseIrStartEstimate {};
-    if (path.impulseWindow.referenceMode == measurements::ImpulseReferenceMode::irStart)
+    if (needsIrStart || (directPeak >= 0 && directPeak < (int) path.impulseSamples.size()))
     {
         irStart = measurements::findRewStyleIrStart (path.impulseSamples, directPeak);
-        if (! irStart.reliable)
+        if (irStart.reliable)
+            result.series.rewStyleIrStartSample = irStart.sample;
+        else if (needsIrStart)
         {
             result.windowWarning = irStart.warning;
             return result;
         }
     }
+
+    if (path.impulseWindow.type == measurements::ImpulseWindowType::off)
+        return result;
 
     auto settings = path.impulseWindow;
     settings.referenceSample = measurements::resolveImpulseWindowReference (

@@ -131,6 +131,17 @@ void benchmark (Processor& proc, int n, bool save)
 
 void timingTest ()
 {
+    const double longestProbe[720] = { 1 };
+    double shortestIr[1400]{};
+    Cal::Arrival boundary{};
+    shortestIr[679] = -1;
+    check (Cal::estimateArrival (shortestIr, 1400, longestProbe, 720, boundary)
+           && boundary.samples == 679 && boundary.polarity == -1, "last arrival");
+    shortestIr[679] = 0;
+    shortestIr[680] = -1;
+    check (!Cal::estimateArrival (shortestIr, 1400, longestProbe, 720, boundary),
+           "arrival past upper bound");
+
     std::mt19937 rng (5791);
     std::normal_distribution<double> noise;
     std::uniform_real_distribution<double> distance (1.2, 3.8);

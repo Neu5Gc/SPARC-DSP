@@ -121,9 +121,6 @@ private:
 RoomCorrectionStageSession::RoomCorrectionStageSession(AppStateStore& stateStore,std::shared_ptr<RoomCorrectionWorkspace> w,RoutingComponent& r,AudioEngine& e)
     :workspace(std::move(w)),routing(r),engine(e),store(stateStore)
 {
-    settings.useCommonDirectSoundHighFrequency=true;
-    settings.alignment.searchRangeMs=100;settings.crossover.maximumBoostDb=3;settings.correction.maximumBoostDb=3;
-    settings.fullRangeTarget=TargetCurveModel::makeFlat();
     contextRevision=workspace->snapshot().measurementContextRevision;
     replacementGeneration=workspace->replacementGeneration();loadRecipe();
     lastRoutingSignature=(plantSignature(engine.getRoutingState())+"|"+engine.getOutputTopologyIdentifier());
@@ -139,6 +136,10 @@ void RoomCorrectionStageSession::publish(){++displayRevision;sendChangeMessage()
 void RoomCorrectionStageSession::saveRecipe(){workspace->setStagedWorkflow(settingsJson(settings,subRecipeReady,crossoverRecipeReady));}
 void RoomCorrectionStageSession::loadRecipe()
 {
+    settings = RoomCorrectionStageSettings{};
+    settings.useCommonDirectSoundHighFrequency=true;
+    settings.alignment.searchRangeMs=100;settings.crossover.maximumBoostDb=3;settings.correction.maximumBoostDb=3;
+    settings.fullRangeTarget=TargetCurveModel::makeFlat();
     if(auto* p=workspace->getStagedWorkflow().getDynamicObject()){
         auto read=[&](const char* key,double fallback,double lo,double hi){auto v=p->hasProperty(key)?(double)p->getProperty(key):fallback;return std::isfinite(v)?juce::jlimit(lo,hi,v):fallback;};
         settings.targetLevelDb=read("target",-30,-120,30);settings.fullRangeTarget.targetLevelDb=read("correctionTarget",settings.targetLevelDb,-120,30);
