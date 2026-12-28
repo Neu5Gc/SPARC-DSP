@@ -1228,7 +1228,7 @@ public:
         audioEngine.setLoopbackTargetLatencyMs ((double) mainViewState.processorLoopbackTargetLatencyMs);
         audioEngine.restoreInputDeviceSelections(mainViewState.processorLoopbackDeviceId,mainViewState.processorPhysicalCaptureDeviceId);
         audioEngine.setInputSourceMode ((ProcessorInputSourceMode) juce::jlimit (0,
-                                                                                  3,
+                                                                                  4,
                                                                                   mainViewState.processorInputSourceModeIndex),
                                         mainViewState.processorInputSourceModeIndex==3?mainViewState.processorPhysicalCaptureDeviceId:mainViewState.processorLoopbackDeviceId);
         }
@@ -1841,6 +1841,11 @@ public:
                 input.renderBlocked?"렌더링 보류 · 오디오 상태에서 입력과 출력 설정을 확인하세요.":
                 !input.receiving||!input.channels?"SPARC Virtual AVR 연결됨 · 오디오 신호 대기":
                 input.transport==SparcMat21?(input.channels==32?"MAT 2.1 실험 · 7.1.4 + 객체 수신 중":input.channels==12?"MAT 2.1 실험 · 7.1.4 수신 중":"MAT 2.1 동기화 대기"):"SPARC Virtual AVR · 오디오 수신 중");
+        }
+        else if(inputMode==ProcessorInputSourceMode::filePlayer)
+        {
+            s.inputReady=d.audioRunning && audioEngine.fileInput().state()==BuiltinMultichannelPlayer::State::playing;
+            s.input=juce::String::fromUTF8("파일 재생 · ")+juce::String(audioEngine.fileInput().channels())+"ch";
         }
         else if(inputMode==ProcessorInputSourceMode::physicalInput){s.inputReady=d.audioRunning&&audioEngine.getActiveInputChannelCount()>0;s.input=juce::String::fromUTF8 ("물리 입력: ")+juce::String(audioEngine.getActiveInputChannelCount())+juce::String::fromUTF8 ("채널");}
         else{const auto input=audioEngine.getLoopbackCaptureDiagnostics();s.inputReady=input.running&&input.sourceChannels>0;s.input=juce::String(audioEngine.isUsingPhysicalInput()?juce::String::fromUTF8 ("WASAPI 캡처: "):juce::String::fromUTF8 ("루프백: "))+input.deviceName;}
@@ -2959,7 +2964,7 @@ private:
             }
 
             status << "\nInput source: "
-                   << (audioEngine.isUsingVirtualAvrInput() ? "SPARC Virtual AVR" : audioEngine.getInputSourceMode() == ProcessorInputSourceMode::wasapiSystemLoopback
+                   << (audioEngine.getInputSourceMode()==ProcessorInputSourceMode::filePlayer ? "File player" : audioEngine.isUsingVirtualAvrInput() ? "SPARC Virtual AVR" : audioEngine.getInputSourceMode() == ProcessorInputSourceMode::wasapiSystemLoopback
                            ? "WASAPI System Loopback"
                            : "Physical input")
                    << " | active input " << audioEngine.getActiveInputChannelCount() << " ch"

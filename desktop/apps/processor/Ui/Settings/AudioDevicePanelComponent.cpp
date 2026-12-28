@@ -735,6 +735,7 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     inputSourceCombo.addItem ("SPARC Virtual AVR", 3);
     inputSourceCombo.addItem (juce::String::fromUTF8("물리 입력"), 1);
     inputSourceCombo.addItem (juce::String::fromUTF8("시스템 재생음 (WASAPI)"), 2);
+    inputSourceCombo.addItem(juce::String::fromUTF8("파일 재생 · 5.1 / 7.1.4"),5);
     inputSourceCombo.onChange = [this]
     {
         if (isDeviceEditingBlocked()) { refreshInputSourceControls(); return; }
@@ -748,13 +749,44 @@ AudioDevicePanelComponent::AudioDevicePanelComponent (AppStateStore& stateStore,
     inputSettingsCard.addAndMakeVisible (loopbackDeviceLabel);
 
     loopbackDeviceCombo.setComponentID("preferences-input-device");
-    loopbackDeviceCombo.onChange = [this] { applyInputSourceSelection(); };
+    loopbackDeviceCombo.onChange = [this]
+    {
+        if (inputSourceCombo.getSelectedId()!=5) { applyInputSourceSelection(); return; }
+        if (isDeviceEditingBlocked()) return;
+        auto& player=audioEngine.fileInput();
+        switch(loopbackDeviceCombo.getSelectedId())
+        {
+            case 1: player.seek(0); break;
+            case 2: player.seek(std::max<int64_t>(0,player.position()-480000)); break;
+            case 3: player.seek(player.position()+480000); break;
+            case 4: player.stop(); break;
+        }
+        loopbackDeviceCombo.setSelectedId(0,juce::dontSendNotification);
+    };
     inputSettingsCard.addAndMakeVisible (loopbackDeviceCombo);
 
     ui::styleSecondaryButton (refreshLoopbackDevicesButton);
     refreshLoopbackDevicesButton.onClick = [this]
     {
         if (isDeviceEditingBlocked()) return;
+        if (audioEngine.getInputSourceMode()==ProcessorInputSourceMode::filePlayer)
+        {
+            playerChooser=std::make_unique<juce::FileChooser>(
+                juce::String::fromUTF8("5.1 / 7.1.4 파일 또는 이름순 6+6 FLAC 두 개"),juce::File{},"*.wav;*.flac;*.mkv");
+            using F=juce::FileBrowserComponent;
+            playerChooser->launchAsync(F::openMode|F::canSelectFiles|F::canSelectMultipleItems,
+                [safe=juce::Component::SafePointer<AudioDevicePanelComponent>(this)](const juce::FileChooser& chooser)
+                {
+                    if (!safe || safe->isDeviceEditingBlocked()
+                        || safe->audioEngine.getInputSourceMode()!=ProcessorInputSourceMode::filePlayer) return;
+                    auto files=chooser.getResults();
+                    if(files.isEmpty() || files.size()>2) return;
+                    if(files.size()==2 && files[1].getFileName().compareNatural(files[0].getFileName())<0)
+                        files.swap(0,1);
+                    safe->audioEngine.fileInput().open(files[0],files.size()==2?files[1]:juce::File{});
+                });
+            return;
+        }
         if (audioEngine.isUsingVirtualAvrInput()) { audioEngine.connectVirtualAvrInput(); return; }
         refreshLoopbackDeviceList();
     };
@@ -1257,7 +1289,7 @@ void AudioDevicePanelComponent::handleAsyncUpdate()
     const auto mode = audioEngine.getInputSourceMode();
     const auto endpointId = mode == ProcessorInputSourceMode::wasapiSystemLoopback
         ? audioEngine.getLoopbackDeviceId() : audioEngine.getPhysicalCaptureDeviceId();
-    if (mode != ProcessorInputSourceMode::virtualAvr
+    if (mode != ProcessorInputSourceMode::virtualAvr && mode!=ProcessorInputSourceMode::filePlayer
         && (listedInputMode != (int) mode || listedInputDeviceId != endpointId))
         refreshLoopbackDeviceList();
     refreshCommonOutputTimingControls();
@@ -1281,14 +1313,15 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
     const auto mode = audioEngine.getInputSourceMode();
     const auto modeId = mode==ProcessorInputSourceMode::wasapiPhysicalInput?1:(int)mode+1;
     inputSourceCombo.setSelectedId (modeId, juce::dontSendNotification);
-    inputSourceCombo.setTooltip (mode == ProcessorInputSourceMode::virtualAvr
+    const bool fileMode=mode==ProcessorInputSourceMode::filePlayer;
+    inputSourceCombo.setTooltip (fileMode ? juce::String::fromUTF8("WAV · FLAC · MKV 오디오 / FFmpeg") : mode == ProcessorInputSourceMode::virtualAvr
         ? juce::String::fromUTF8("선택한 입력: SPARC Virtual AVR · Windows 오디오를 자동 입력으로 받습니다.")
         : mode == ProcessorInputSourceMode::wasapiSystemLoopback
             ? juce::String::fromUTF8("선택한 입력: 시스템 재생음 · WASAPI 루프백으로 아래 장치의 Windows 소리를 받습니다.")
             : juce::String::fromUTF8("선택한 입력: 물리 입력 · 선택한 오디오 장치의 입력 채널을 사용합니다."));
 
     const auto loopbackEnabled = mode != ProcessorInputSourceMode::virtualAvr && layoutMode==LayoutMode::options;
-    loopbackDeviceLabel.setText(mode==ProcessorInputSourceMode::wasapiSystemLoopback?juce::String::fromUTF8("루프백 소스"):juce::String::fromUTF8("입력 장치"),juce::dontSendNotification);
+    loopbackDeviceLabel.setText(fileMode?juce::String::fromUTF8("파일 제어"):mode==ProcessorInputSourceMode::wasapiSystemLoopback?juce::String::fromUTF8("루프백 소스"):juce::String::fromUTF8("입력 장치"),juce::dontSendNotification);
     const bool visibilityChanged=loopbackDeviceCombo.isVisible()!=loopbackEnabled;
     loopbackDeviceLabel.setVisible(loopbackEnabled);loopbackDeviceCombo.setVisible(loopbackEnabled);
     loopbackDeviceLabel.setEnabled (loopbackEnabled);
@@ -1302,6 +1335,13 @@ void AudioDevicePanelComponent::refreshInputSourceControls()
     refreshLoopbackDevicesButton.setTooltip (audioEngine.isUsingVirtualAvrInput()
         ? juce::String::fromUTF8("설치된 가상 AVR에 다시 연결합니다. 시험용 드라이버 파일과 안내는 아래 가상 AVR 설정에서 확인하세요.")
         : mode==ProcessorInputSourceMode::wasapiSystemLoopback ? juce::String::fromUTF8("루프백 소스 새로 고침") : juce::String::fromUTF8("입력 장치 새로 고침"));
+    if(fileMode)
+    {
+        if(listedInputMode!=int(mode)) refreshLoopbackDeviceList();
+        refreshLoopbackDevicesButton.setButtonText(juce::String::fromUTF8("열기"));
+        refreshLoopbackDevicesButton.setTooltip(juce::String::fromUTF8("WAV / FLAC / MKV 또는 이름순 동기 FLAC 두 개"));
+        loopbackDeviceCombo.setTextWhenNothingSelected(buildLoopbackStatusText());
+    }
     const auto statusText = buildLoopbackStatusText();
     // Long driver errors must remain readable and selectable at narrow widths.
     // Avoid resetting a user's selection/scroll position on identical refreshes.
@@ -1411,6 +1451,17 @@ void AudioDevicePanelComponent::refreshAuxOutputControls()
 void AudioDevicePanelComponent::refreshLoopbackDeviceList()
 {
     if (ux_lab::isReviewMode()) {loopbackDeviceCombo.setTextWhenNothingSelected(juce::String::fromUTF8("장치 미연결"));return;}
+    if(inputSourceCombo.getSelectedId()==5)
+    {
+        loopbackDeviceCombo.clear(juce::dontSendNotification);
+        listedInputMode=int(ProcessorInputSourceMode::filePlayer);
+        loopbackDeviceCombo.addItem(juce::String::fromUTF8("처음부터 재생"),1);
+        loopbackDeviceCombo.addItem(juce::String::fromUTF8("10초 뒤로"),2);
+        loopbackDeviceCombo.addItem(juce::String::fromUTF8("10초 앞으로"),3);
+        loopbackDeviceCombo.addItem(juce::String::fromUTF8("정지"),4);
+        return;
+    }
+    loopbackDeviceCombo.setTextWhenNothingSelected({});
     const bool physical=inputSourceCombo.getSelectedId()==1;
     const auto selectedId=physical?audioEngine.getPhysicalCaptureDeviceId():audioEngine.getLoopbackDeviceId();
     listedInputMode = (int) audioEngine.getInputSourceMode();
@@ -1456,7 +1507,7 @@ void AudioDevicePanelComponent::applyInputSourceSelection()
         return;
     }
 
-    auto mode = (ProcessorInputSourceMode) juce::jlimit (0, 2, inputSourceCombo.getSelectedId() - 1);
+    auto mode = inputSourceCombo.getSelectedId()==5 ? ProcessorInputSourceMode::filePlayer : (ProcessorInputSourceMode) juce::jlimit (0, 2, inputSourceCombo.getSelectedId() - 1);
     if(mode==ProcessorInputSourceMode::physicalInput&&loopbackDeviceCombo.getSelectedId()!=10000)mode=ProcessorInputSourceMode::wasapiPhysicalInput;
 
     juce::String deviceId;
@@ -1543,6 +1594,20 @@ void AudioDevicePanelComponent::saveAuxOutputState() const
 
 juce::String AudioDevicePanelComponent::buildLoopbackStatusText() const
 {
+    if(audioEngine.getInputSourceMode()==ProcessorInputSourceMode::filePlayer)
+    {
+        const auto& player=audioEngine.fileInput();
+        using State=BuiltinMultichannelPlayer::State;
+        switch(player.state())
+        {
+            case State::idle: return juce::String::fromUTF8("파일 열기 대기");
+            case State::failed: return juce::String::fromUTF8("형식 또는 FFmpeg 확인");
+            case State::buffering: return juce::String::fromUTF8("버퍼 준비 중");
+            case State::loading: return juce::String::fromUTF8("읽는 중");
+            case State::ended: return juce::String::fromUTF8("재생 완료");
+            case State::playing: return juce::String(player.channels())+"ch · "+juce::String(int(player.position()/48000))+" s";
+        }
+    }
     if (ux_lab::isReviewMode())
         return juce::String::fromUTF8("장치가 연결되지 않았습니다.\n선택한 입력 방식: ")
             + inputSourceCombo.getText()

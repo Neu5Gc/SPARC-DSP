@@ -19,7 +19,7 @@ inline bool validate(const juce::var& value, juce::String& error)
     const auto fail=[&](const char* why){error=why;return false;};
     if(!value.isObject() || !value["version"].isInt() || (int)value["version"]!=1
         || !value["primary"].isString() || !value["auxiliary"].isArray()
-        || !value["inputMode"].isInt() || (int)value["inputMode"]<0 || (int)value["inputMode"]>3
+        || !value["inputMode"].isInt() || (int)value["inputMode"]<0 || (int)value["inputMode"]>4
         || !value["loopback"].isString() || !value["capture"].isString()
         || !(value["latencyMs"].isDouble()||value["latencyMs"].isInt())
         || !std::isfinite((double)value["latencyMs"]) || (double)value["latencyMs"]<5 || (double)value["latencyMs"]>40)

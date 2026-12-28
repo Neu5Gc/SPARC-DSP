@@ -311,7 +311,7 @@ MainViewState AppStateStore::loadMainViewState() const
         state.selectedXtcSubTabIndex = settings->getIntValue (keySelectedXtcSubTabIndex,
                                                               settings->getIntValue (keySelectedTabIndex, state.selectedXtcSubTabIndex));
         state.processorInputSourceModeIndex = juce::jlimit (0,
-                                                            3,
+                                                            4,
                                                             settings->getIntValue (keyProcessorInputSourceModeIndex,
                                                                                    state.processorInputSourceModeIndex));
         state.processorPhysicalCaptureDeviceId=settings->getValue(keyProcessorPhysicalCaptureDeviceId,state.processorPhysicalCaptureDeviceId);

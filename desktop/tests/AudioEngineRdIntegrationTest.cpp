@@ -35,6 +35,7 @@ namespace xtc
 {
 struct AudioEngineTestAccess
 {
+    static void builtin(AudioEngine&);
     static void run(AudioEngine& e)
     {
         using namespace spatial;
@@ -464,9 +465,12 @@ struct AudioEngineTestAccess
     }
 };
 }
-int main()
+#include "BuiltinPlayerTest.h"
+int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     auto engine=std::make_unique<xtc::AudioEngine>();
-    xtc::AudioEngineTestAccess::run(*engine);
+    if(argc==2 && !std::strcmp(argv[1],"--builtin-player"))
+        xtc::AudioEngineTestAccess::builtin(*engine);
+    else xtc::AudioEngineTestAccess::run(*engine);
 }

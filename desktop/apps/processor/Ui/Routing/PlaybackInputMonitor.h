@@ -39,7 +39,14 @@ inline PlaybackInputPresentation readPlaybackInput (
     else
     {
         int count = 0;
-        if (mode == ProcessorInputSourceMode::physicalInput)
+        if (mode == ProcessorInputSourceMode::filePlayer)
+        {
+            count=engine.fileInput().channels();
+            presentation.title=presentation.source=juce::String::fromUTF8("파일 재생");
+            presentation.note=count==12?"FL FR FC LFE SL SR BL BR TFL TFR TBL TBR"
+                :count==6?"FL FR FC LFE SL SR":"";
+        }
+        else if (mode == ProcessorInputSourceMode::physicalInput)
         {
             presentation.title = presentation.source = juce::String::fromUTF8 ("장치 입력");
             // Hardware slots are packed in enabled-channel order.

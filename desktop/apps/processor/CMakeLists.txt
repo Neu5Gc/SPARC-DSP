@@ -56,6 +56,7 @@ set(SPARC_PROCESSOR_SOURCES
     App/ProcessorApplication.cpp
     App/ProcessorApplication.h
     Audio/Engine/AudioEngine.cpp
+    Audio/FileInput/BuiltinMultichannelPlayer.cpp
     Audio/Engine/AudioEngine.h
     Audio/Convolution/StaticStftProcessor.cpp
     Audio/Convolution/StaticStftProcessor.h
@@ -214,6 +215,22 @@ add_custom_command(TARGET SPARCDSP POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:SPARCDSP>"
     VERBATIM)
+
+if(BUILD_TESTING AND MSVC)
+    # Use the production engine and JUCE configuration with a device-free main.
+    list(REMOVE_ITEM SPARC_PROCESSOR_SOURCES Main.cpp)
+    add_executable(rdapp
+        ${CMAKE_SOURCE_DIR}/tests/AudioEngineRdIntegrationTest.cpp
+        ${SPARC_PROCESSOR_SOURCES} ${SPARC_MEASUREMENT_SOURCES})
+    target_include_directories(rdapp PRIVATE
+        $<TARGET_PROPERTY:SPARCDSP,INCLUDE_DIRECTORIES>)
+    target_link_libraries(rdapp PRIVATE
+        xtc_core sparc_spatial_runtime ${XTC_COMMON_JUCE_LIBS} sparc_virtual_avr ole32 uuid)
+    set_target_properties(rdapp PROPERTIES OUTPUT_NAME AudioEngineRdIntegrationTest)
+    xtc_apply_common_definitions(rdapp)
+    add_test(NAME desktop_builtin_player COMMAND rdapp --builtin-player)
+    set_tests_properties(desktop_builtin_player PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+endif()
 
 # MIMO runs in the native core. Only the option schema is an app resource.
 set(mimo_source "${CMAKE_SOURCE_DIR}/tools/lowband_mimo_generator")

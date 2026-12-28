@@ -122,7 +122,8 @@ void AudioStatusComponent::updateReadoutSnapshot(const RealtimeAudioDiagnostics&
     const bool capturedInput=mode==ProcessorInputSourceMode::wasapiSystemLoopback||mode==ProcessorInputSourceMode::wasapiPhysicalInput;
     const bool inputDisconnected=avrInput?!input.connected:capturedInput?!capture.running:activeInputChannels<=0;
     const bool inputBlocked=avrInput&&input.renderBlocked;
-    const auto source=avrInput?juce::String("SPARC Virtual AVR")
+    const auto source=mode==ProcessorInputSourceMode::filePlayer?juce::String::fromUTF8("파일 재생")
+        :avrInput?juce::String("SPARC Virtual AVR")
         :mode==ProcessorInputSourceMode::wasapiSystemLoopback?juce::String::fromUTF8("시스템 재생음")
         :mode==ProcessorInputSourceMode::wasapiPhysicalInput?juce::String::fromUTF8("WASAPI 입력")
         :juce::String::fromUTF8("오디오 장치 입력");

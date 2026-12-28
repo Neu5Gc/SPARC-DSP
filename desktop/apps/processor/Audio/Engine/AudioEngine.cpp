@@ -714,6 +714,9 @@ void AudioEngine::timerCallback()
         sendChangeMessage();
     }
     refreshOutputTransport();
+    if (getInputSourceMode()==ProcessorInputSourceMode::filePlayer && mayReopen
+        && player.channels()>0 && deviceRecovery.isAudioAllowed())
+        ensureRoutingStateMatchesCurrentDevice();
     if (! isUsingWasapiInput())
     {
         nextLoopbackRecoveryMs = 0.0;
@@ -784,11 +787,13 @@ void AudioEngine::setInputSourceMode (ProcessorInputSourceMode mode, const juce:
     if(getInputSourceMode()==mode
         &&(mode!=ProcessorInputSourceMode::wasapiSystemLoopback||getLoopbackDeviceId()==loopbackDeviceId)
         &&(mode!=ProcessorInputSourceMode::wasapiPhysicalInput||getPhysicalCaptureDeviceId()==loopbackDeviceId))return;
+    if (getInputSourceMode()==ProcessorInputSourceMode::filePlayer) player.stop();
     auto nextPhysicalDeviceId=mode==ProcessorInputSourceMode::wasapiPhysicalInput?loopbackDeviceId:getPhysicalCaptureDeviceId();
     auto nextLoopbackDeviceId = mode==ProcessorInputSourceMode::wasapiSystemLoopback?loopbackDeviceId:getLoopbackDeviceId();
     {
         const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());
         inputPeaks.clear();
+        if (getInputSourceMode()==ProcessorInputSourceMode::filePlayer) player.discardTail();
         inputSourceMode.store ((int) mode, std::memory_order_release);
         using std::swap;
         swap (loopbackCaptureDeviceId, nextLoopbackDeviceId);
@@ -1402,12 +1407,14 @@ bool AudioEngine::resetAudioDeviceConfiguration(juce::String& error)
     if (!loopbackCapture.stop())
     { error = loopbackCapture.getDiagnostics().lastError; return false; }
     virtualAvrInput.stop();
+    player.stop();
     stopTimer();deviceRecovery.stop();manualRecoveryPending=false;
     for(auto& sink:auxOutputSinks)if(sink)sink->setEnabled(false);
     std::vector<std::unique_ptr<AuxOutputDeviceSink>> retired;
     {
         const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
         inputPeaks.clear();
+        player.discardTail();
         retired.swap(auxOutputSinks);inputSourceMode.store((int)ProcessorInputSourceMode::physicalInput);
         loopbackCaptureDeviceId.clear();physicalCaptureDeviceId.clear();loopbackTargetLatencyMs.store(20.0);
     }
@@ -1767,6 +1774,8 @@ bool AudioEngine::isInputChannelMuted (int channel) const noexcept
 
 int AudioEngine::getActiveInputChannelCount() const noexcept
 {
+    if (getInputSourceMode()==ProcessorInputSourceMode::filePlayer)
+        return juce::jmax(6,player.channels());
     if (isUsingVirtualAvrInput()) return 16; // Logical routing width. MAT has a second internal bank for Scene only.
     if (isUsingWasapiInput())
     {
@@ -3243,6 +3252,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                                        inputBlock.getNumChannels(),
                                                        numSamples);
         recentNonFiniteInputSamples.store (0, std::memory_order_release);
+    }
+    else if (getInputSourceMode()==ProcessorInputSourceMode::filePlayer)
+    {
+        player.read(inputBlock.getArrayOfWritePointers(), inputChannels, numSamples);
+        recentNonFiniteInputSamples.store(0,std::memory_order_release);
     }
     else if (isUsingVirtualAvrInput() && inputBuffer.getNumChannels()==int(avr::sceneChannels))
     {

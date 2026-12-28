@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JuceIncludes.h"
+#include "Audio/FileInput/BuiltinMultichannelPlayer.h"
 #include "Spatialization/NextGenStereoPipeline.h"
 #include "PersonalStereo.h"
 #include "ChainHeadroomMonitor.h"
@@ -110,7 +111,8 @@ enum class ProcessorInputSourceMode
     physicalInput = 0,
     wasapiSystemLoopback = 1,
     virtualAvr = 2,
-    wasapiPhysicalInput = 3
+    wasapiPhysicalInput = 3,
+    filePlayer = 4
 };
 
 class AudioEngine : public juce::AudioIODeviceCallback,
@@ -198,6 +200,8 @@ public:
     MeasurementAudioEngine& getMeasurementSession() noexcept;
     static std::vector<LoopbackCaptureDevice> getAvailableSystemLoopbackDevices();
     static std::vector<LoopbackCaptureDevice> getAvailablePhysicalCaptureDevices();
+    BuiltinMultichannelPlayer& fileInput() noexcept { return player; }
+    const BuiltinMultichannelPlayer& fileInput() const noexcept { return player; }
     void setInputSourceMode (ProcessorInputSourceMode mode, const juce::String& loopbackDeviceId = {},bool authorizeAvr=false);
     void setLoopbackTargetLatencyMs (double latencyMs);
     ProcessorInputSourceMode getInputSourceMode() const noexcept;
@@ -607,6 +611,7 @@ private:
     bool staticFilterTransitionOriginHasRecommendedXtcInputGain = false;
     float staticFilterTransitionTargetRecommendedXtcInputGainDb = 0.0f;
     bool staticFilterTransitionTargetHasRecommendedXtcInputGain = false;
+    BuiltinMultichannelPlayer player;
     juce::AudioBuffer<float> inputBuffer;
     juce::AudioBuffer<float> programBusBuffer;
     juce::AudioBuffer<float> fadingProgramBusBuffer;

@@ -95,6 +95,7 @@ private:
     juce::Label inputSourceLabel;
     juce::ComboBox inputSourceCombo;
     juce::Label loopbackDeviceLabel;
+    std::unique_ptr<juce::FileChooser> playerChooser;
     juce::ComboBox loopbackDeviceCombo;
     juce::TextButton refreshLoopbackDevicesButton { juce::String::fromUTF8("새로 고침") };
     juce::TextEditor loopbackStatusLabel;
