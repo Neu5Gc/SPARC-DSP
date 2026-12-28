@@ -55,7 +55,7 @@ double ratioDb(double a,double b){return 10*std::log10(std::max(a,1e-30)/std::ma
 }
 EtcResult matchEtcEnvelope(const std::vector<std::vector<float>>& channels,double rate,int direct,const EtcSettings& s,const std::function<bool()>& cancel){
  EtcResult result;const auto fail=[&](const std::string& e){result.error=e;result.channels.clear();return result;};
- const auto stopped=[&]{if(cancel&&cancel()){result.cancelled=true;result.channels.clear();return true;}return false;};
+ const auto stopped=[&]{if(cancel&&cancel()){result={};result.cancelled=true;return true;}return false;};
  if(stopped())return result;
  if(channels.empty()||channels.size()>2||channels.front().size()<64||channels.front().size()>524288||!std::isfinite(rate)||rate<8000||rate>192000)return fail("ETC requires one or two linked finite impulse channels, 64..524288 samples, 8..192 kHz.");
  const auto count=channels.front().size();

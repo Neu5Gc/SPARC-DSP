@@ -205,7 +205,10 @@ def run(request_path):
         nfft = model['nfft']
         bins = np.unique(np.clip(np.rint(np.geomspace(12, 22000, min(256, max(32, 40000//(len(dataset.positions)*len(dataset.inputs)))))*nfft/48000).astype(int), 0, nfft//2))
         f = bins*48000/nfft
-        h = np.fft.rfft(dataset.impulses, nfft, axis=2)[:, :, bins].transpose(0, 2, 1)
+        # Longer holdouts need more FFT support on the same display frequencies.
+        room_nfft = max(nfft, 1 << (dataset.impulses.shape[2]-1).bit_length())
+        room_bins = bins*(room_nfft//nfft)
+        h = np.fft.rfft(dataset.impulses, room_nfft, axis=2)[:, :, room_bins].transpose(0, 2, 1)
         g = matrix_response(model, bins, nfft)
         after = np.einsum('pfi,fij->pfj', h, g)
         from .dsp import direct_response

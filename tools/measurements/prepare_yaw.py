@@ -8,6 +8,7 @@ import sys
 from array import array
 from contextlib import ExitStack
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -36,6 +37,11 @@ def number(obj, key, low=-math.inf, high=math.inf, integer=False):
     valid = type(v) is int or (not integer and type(v) is float)
     check(valid and math.isfinite(v) and low <= v <= high, "invalid " + key)
     return v
+
+
+def yaw_difference(a, b):
+    # Compare the exported decimal degrees at the inclusive 1° and 2° limits.
+    return Decimal(str(a)) - Decimal(str(b))
 
 
 def geometry(row, room=False):
@@ -147,7 +153,7 @@ def read_capture(folder):
         number(pose, key, -limit, limit)
     yaw = number(pose, "yawDegrees", -180, 180)
     target = number(pose, "targetYawDegrees", -180, 180)
-    check(abs(yaw - target) <= 2, "yaw outside target tolerance or crossed +/-180")
+    check(abs(yaw_difference(yaw, target)) <= 2, "yaw outside target tolerance or crossed +/-180")
     check(pose["source"] in ("OpenTrack", "webcam") and isinstance(doc["layoutId"], str)
           and doc["layoutId"], "missing tracker or layout")
     indices, mics, speakers = channel_table(doc, count, pose)
@@ -192,7 +198,8 @@ def read_samples(capture):
               and (not mask or bin(mask).count("1") == channels), "invalid extensible WAV")
     else:
         check(code == 3 and (len(fmt) == 16 or fmt[16:] == b"\0\0"), "expected IEEE float WAV")
-    check(all(math.isfinite(x) for x, in struct.iter_unpack("<f", data)), "nonfinite WAV sample")
+    samples = data.cast("f") if sys.byteorder == "little" else (x for x, in struct.iter_unpack("<f", data))
+    check(all(map(math.isfinite, samples)), "nonfinite WAV sample")
     return data
 
 
@@ -220,7 +227,7 @@ def prepare(folders, output, scene, frames):
     check(any(p.target == 0 for p in poses), "a target of zero degrees is required")
     for a, b in zip(poses, poses[1:] + poses[:1]):
         wrap = 360 if b is poses[0] else 0
-        check(b.yaw + wrap - a.yaw >= 1 and b.target + wrap - a.target >= 1,
+        check(yaw_difference(b.yaw, a.yaw) + wrap >= 1 and yaw_difference(b.target, a.target) + wrap >= 1,
               "duplicate, too close or out-of-order yaw angles")
     front = next(p for p in poses if p.target == 0)
     check(set(FRONT).union(scene) <= front.speakers.keys(), "requested speaker not measured")

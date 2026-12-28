@@ -920,9 +920,8 @@ void WasapiLoopbackCapture::run()
 void WasapiLoopbackCapture::resetRing() noexcept
 {
     recordMeasurementDiscontinuity();
-    for (auto& channel : ring)
-        std::fill (channel.begin(), channel.end(), 0.0f);
-
+    // Both readers wait for fresh frames. writeFrame publishes only after
+    // overwriting every active channel of a frame.
     writeFrameIndex.store (0, std::memory_order_release);
     maximumPlaybackPacketFrames.store (0, std::memory_order_release);
     latestPlaybackTargetLatencyMs.store (0.0, std::memory_order_release);

@@ -56,7 +56,14 @@ bool validatePacket (const SparcPacketHeader& h, std::size_t size) noexcept
     std::uint32_t rate = 0, average=0, mask = 0; SparcGuid sub {};
     std::memcpy (&rate, w + 4, 4); std::memcpy (&average,w+8,4); std::memcpy (&mask, w + 20, 4); std::memcpy (&sub, w + 24, 16);
     if(std::uint64_t(rate)*f.block_align!=average)return false;
-    if(f.wave_bytes==52){std::uint32_t content=0;std::memcpy(&content,w+40,4);if(content!=f.content_rate)return false;}
+    if (f.wave_bytes == 52)
+    {
+        std::uint32_t content = 0, decoded = 0;
+        std::memcpy(&content, w + 40, 4);
+        std::memcpy(&decoded, w + 44, 4);
+        if (f.transport == SparcPcm || content != f.content_rate) return false;
+        if (f.transport == SparcMat21 && (content != 48000 || !decoded || decoded > sceneChannels)) return false;
+    }
     return word (w) == 0xfffe && word (w + 2) == f.channels && rate == f.carrier_rate
         && word (w + 12) == f.block_align && word (w + 14) == f.bits
         && word (w + 16) + 18u == f.wave_bytes && word (w + 18) == f.valid_bits
@@ -171,8 +178,11 @@ void Decoder::push (const SparcPacketHeader& h, std::span<const std::uint8_t> by
         return;
     }
     if (change) { ++p.gaps; p.clear(); }
-    p.previous = h; p.havePrevious = true;
-    if (f.transport == SparcPcm)
+    if (f.transport != SparcPcm)
+        rejectPacket(f.transport == SparcMat21
+            ? "MAT 2.1 muted. Enable experimental playback for this session or select PCM."
+            : "Unsupported carrier. This build accepts PCM and explicitly enabled MAT 2.1 only.");
+    try
     {
         if (f.carrier_rate != 48000 || f.content_rate != 48000 || f.valid_bits != f.bits || f.block_align != f.channels * (f.bits / 8)
             || ! ((f.bits == 16 && pcmGuid (f.subformat, 1)) || (f.bits == 32 && pcmGuid (f.subformat, 3))))
@@ -192,9 +202,12 @@ void Decoder::push (const SparcPacketHeader& h, std::span<const std::uint8_t> by
             p.frames[i].pcmChannels=(std::uint8_t)f.channels; // Only the negotiated raw-PCM transport qualifies for Stereo XTC.
         }
         p.sink (p.frames);
+        p.previous = h; p.havePrevious = true;
     }
-    else if (f.transport==SparcMat21)
-        rejectPacket("MAT 2.1 muted. Enable experimental playback for this session or select PCM.");
-    else rejectPacket("Unsupported carrier. This build accepts PCM and explicitly enabled MAT 2.1 only.");
+    catch (...)
+    {
+        reset();
+        throw;
+    }
 }
 }

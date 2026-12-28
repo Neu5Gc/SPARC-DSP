@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Spatialization/SourceOrirMimoPolicy.h"
 #include "Audio/Spatial/PreparedBrirSourceCache.h"
+#include "Brir/BrirItdAlignment.h"
 #include <stdexcept>
 
 void checkBinauralBrir()
@@ -10,6 +11,20 @@ void checkBinauralBrir()
     {
         if(!ok)throw std::runtime_error(message.toStdString());
     };
+    std::array<std::vector<float>,4> channels;
+    for(auto& channel:channels)
+    {
+        channel.resize(128);
+        channel[40]=1.f;
+        channel[127]=.75f;
+    }
+    const auto edge=xtc::analyseBrirItd(channels,48000,{131,4});
+    check(edge.valid&&edge.leftDirectPeakWindowed&&edge.fllPeakSample==127,"Last direct sample excluded");
+    const auto outside=xtc::analyseBrirItd(channels,48000,{132,4});
+    check(outside.valid&&!outside.leftDirectPeakWindowed&&!outside.rightDirectPeakWindowed
+          &&outside.fllPeakSample==40&&outside.frrPeakSample==40&&outside.warning.isNotEmpty(),
+          "Disjoint direct window selected the last sample");
+
     SpatialConfiguration c,restored;
     c.rawBrirPlayback=true;
     c.destination=RenderDestination::headphones;

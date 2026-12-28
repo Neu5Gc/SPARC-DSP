@@ -143,7 +143,7 @@ int AuxOutputDeviceSink::getAssignedOutputChannelCount() const noexcept
     if (! enabled.load (std::memory_order_acquire))
         return 0;
 
-    return juce::jmax (0, deviceRecovery.isMonitoring()
+    return juce::jlimit (0, maximumAssignedOutputChannels, deviceRecovery.isMonitoring()
         ? confirmedOutputChannels.load (std::memory_order_acquire)
         : deviceChannelCount.load (std::memory_order_acquire));
 }

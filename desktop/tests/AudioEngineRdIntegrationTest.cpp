@@ -16,6 +16,8 @@
 */
 // Exercise the real device callback without opening hardware or installing a UI.
 #include "Audio/Engine/AudioEngine.h"
+#include "Capture/MicCalibrationData.h"
+#include "Routing/LinkGroupOperations.h"
 #include "Routing/PlaybackOutputState.h"
 #include "VirtualRoomFixture.h"
 #include "Ui/MainWindow/ListeningWizards.h"
@@ -57,10 +59,128 @@ void operator delete[](void* p,std::size_t,std::align_val_t) noexcept {_aligned_
 
 namespace xtc
 {
+struct AuxOutputDeviceSinkTestAccess
+{
+    static void checkWidth()
+    {
+        AuxOutputDeviceSink sink;
+        sink.enabled=true;
+        for(int width : {2,63,64,65,128,256})
+        {
+            sink.deviceChannelCount=width;
+            CHECK(sink.getAssignedOutputChannelCount()==std::min(width,AuxOutputDeviceSink::maximumAssignedOutputChannels));
+        }
+    }
+};
+
+struct WasapiLoopbackCaptureTestAccess
+{
+    static void checkRestart()
+    {
+        WasapiLoopbackCapture c;
+        juce::AudioBuffer<float> block(2,32);
+        c.requested=true;
+        c.runningSampleRate=48000;
+        c.effectiveTargetLatencyMs=5;
+        for(auto kind : {WasapiSourceKind::renderLoopback,WasapiSourceKind::measurementCapture})
+        {
+            c.running=false;
+            c.requestedKind=kind;
+            c.sourceChannelCount=2;
+            c.resetRing();
+            for(int n=0;n<240;++n)c.writeFrame({.75f,.5f},2);
+            c.resetRing();
+            c.sourceChannelCount=1;
+            c.running=true;
+            for(int n=0;n<239;++n)c.writeFrame({.125f},1);
+            c.readInto(block,32);
+            CHECK(!c.measurementStreamReady() && block.getMagnitude(0,32)==0.f);
+            c.writeFrame({.125f},1);
+            c.readInto(block,32);
+            CHECK(c.measurementStreamReady());
+            for(int n=0;n<32;++n)CHECK(block.getSample(0,n)==.125f && block.getSample(1,n)==0.f);
+        }
+    }
+};
+
 struct AudioEngineTestAccess
 {
+    static void checkLinkMove()
+    {
+        for(int count : {2,3})
+        {
+            std::vector<LinkGroup> groups;
+            for(int i=0;i<count;++i)createLinkGroup(groups,ChannelLayer::hardwareOutput,i);
+            addChannelToLinkGroup(groups,0,3);
+            addChannelToLinkGroup(groups,1,3);
+            CHECK((int)groups.size()==count-1);
+            CHECK(groups[0].hostChannel==1 && findLinkGroupIndex(groups,ChannelLayer::hardwareOutput,3)==0);
+        }
+    }
+
+    static void checkCompensation()
+    {
+        std::array<std::vector<float>,2> data{{{1,2,3},{4,5,6}}};
+        MicCalibrationCompensation correction{true,48000,{.5f,2.f},{1,-1}};
+        CHECK(applyMicCalibrationCompensation(data,correction));
+        CHECK(data[0]==std::vector<float>({0,.5f,1}) && data[1]==std::vector<float>({10,12,0}));
+        const auto saved=data;
+        correction.sampleShift[1]=3;
+        CHECK(!applyMicCalibrationCompensation(data,correction) && data==saved);
+    }
+
+    static void checkWarmupBypass()
+    {
+        StaticStftProcessor processor;
+        processor.prepare(48000,64);
+        DesignedFilterSet filters;
+        filters.sampleRate=48000;
+        filters.effectiveGenerator=filters.generatorSettings.kind;
+        filters.filterLength=16;
+        for(auto& impulse:filters.impulseResponses)impulse.resize(16);
+        filters.impulseResponses[0][0]=filters.impulseResponses[3][0]=.75f;
+        processor.loadFilters(filters);
+        CHECK(processor.hasFilters());
+        juce::AudioBuffer<float> input(2,32),output(2,32);
+        input.clear();
+        input.setSample(0,0,.25f);
+        processor.process(input,output,.5f);
+        processor.setBypassed(true);
+        processor.process(input,output,.5f);
+        CHECK(processor.isDirectBypassActive() && processor.isPathSettled());
+        CHECK(output.getSample(0,0)==.125f);
+    }
+
+    static void checkPresetFade(AudioEngine& e)
+    {
+        float data[64];
+        float* channels[]{data,nullptr};
+        auto step=[&] {
+            std::fill_n(data,64,.5f);
+            e.applySystemPresetFade(channels,2,64);
+        };
+        step();
+        CHECK(data[0]==.5f && data[63]==.5f);
+        e.setSystemPresetMuted(true);
+        step();
+        CHECK(data[0]<.5f && data[0]>data[63]);
+        for(int i=0;i<40;++i)step();
+        CHECK(data[0]==0.f && data[63]==0.f);
+        e.setSystemPresetMuted(false);
+        step();
+        CHECK(data[0]>0.f && data[0]<data[63]);
+        for(int i=0;i<40;++i)step();
+        CHECK(data[0]==.5f && data[63]==.5f);
+    }
+
     static void run(AudioEngine& e)
     {
+        AuxOutputDeviceSinkTestAccess::checkWidth();
+        WasapiLoopbackCaptureTestAccess::checkRestart();
+        checkLinkMove();
+        checkCompensation();
+        checkWarmupBypass();
+        checkPresetFade(e);
         using namespace spatial;
         constexpr int cap=257;
         RoutingState state;
@@ -215,6 +335,12 @@ struct AudioEngineTestAccess
             CHECK(e.auditioned(id));
         }
         e.selectPersonalProfile(-1);
+        e.setPlaybackOutputHeld(true);
+        block(63);
+        e.setPlaybackOutputHeld(false);
+        block(63);
+        for(int c=0;c<2;++c)
+            CHECK(e.postXtcBuffer.getSample(c,0)==e.programBusBuffer.getSample(c,0));
         CHECK(std::abs(cycle()-dry)<1.e-6f);
         counting=false;
         {
@@ -449,6 +575,14 @@ struct AudioEngineTestAccess
             dual,fine,wet,safe,restored,good.sigma_pos_mm,bad.sigma_pos_mm,bad.flags,allocations);
         CHECK(std::abs(restored-base)<1.e-6f);
         CHECK(allocations==0);
+        e.spatialModeOrigin.graph=e.spatialGraph;
+        e.spatialModePhase=AudioEngine::SpatialModePhase::warming;
+        e.publishedSpatialLatencySamples=e.spatialGraph->latencySamples()+1;
+        e.publishedSpatialPluginLatencySamples=64;
+        e.cancelSpatialModeForDevice();
+        const auto diagnostics=e.getRealtimeAudioDiagnostics();
+        CHECK(diagnostics.spatialLatencySamples==e.spatialGraph->latencySamples());
+        CHECK(diagnostics.spatialPluginLatencySamples==0);
     }
 };
 }

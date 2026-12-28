@@ -232,6 +232,9 @@ EarlySpectrumError measureEarlySpectrumError(const Signal& x, const Signal& y, d
     const size_t start = size_t(std::ceil(direct)), end = size_t(direct+.004*rate);
     check(end < std::min(x.size(), y.size()), "Incomplete early window.");
     const size_t n = std::bit_ceil(size_t(rate/5));
+    const size_t first = size_t(std::ceil(low*n/rate));
+    check(first <= high*n/rate, "No early spectrum bins.");
+    if (std::equal(x.begin()+start, x.begin()+end+1, y.begin()+start)) return {};
     Spectrum a(n), b(n);
     for (size_t i = start; i <= end; ++i) {
         const double r = std::clamp(((i-direct)/(.004*rate)-.75)*4, 0., 1.);
@@ -242,13 +245,12 @@ EarlySpectrumError measureEarlySpectrumError(const Signal& x, const Signal& y, d
     fft(a); fft(b);
     EarlySpectrumError result;
     int count = 0;
-    for (size_t k = size_t(std::ceil(low*n/rate)); k <= high*n/rate; ++k) {
+    for (size_t k = first; k <= high*n/rate; ++k) {
         const double d = db(std::norm(b[k]))-db(std::norm(a[k]));
         result.rmsDb += d*d;
         result.maxAbsDb = std::max(result.maxAbsDb, std::abs(d));
         ++count;
     }
-    check(count > 0, "No early spectrum bins.");
     result.rmsDb = std::sqrt(result.rmsDb/count);
     return result;
 }
@@ -382,14 +384,16 @@ MidbandPreRinging measureMidbandPreRinging(const Signal& x, const Signal& y,
         out.maxAbsPreDirectDelta = std::max(out.maxAbsPreDirectDelta, std::abs(a[i]-b[i]));
     }
     // Gate before transforming so post-direct changes cannot contaminate the prefix.
-    fft(a); fft(b);
     const size_t lo = size_t(std::ceil(1000*n/rate)), hi = size_t(4000*n/rate);
-    double pa = 0, pb = 0;
-    for (size_t k = lo; k <= hi; ++k) {
-        pa += std::norm(a[k]); pb += std::norm(b[k]);
-    }
-    out.beforeDb = db(2*pa/n);
-    out.afterDb = db(2*pb/n);
+    const auto prefixDb = [&](Spectrum& z) {
+        fft(z);
+        double power = 0;
+        for (size_t k = lo; k <= hi; ++k)
+            power += std::norm(z[k]) * (k == n/2 ? 1 : 2);
+        return db(power/n);
+    };
+    out.beforeDb = prefixDb(a);
+    out.afterDb = out.maxAbsPreDirectDelta == 0 ? out.beforeDb : prefixDb(b);
     out.deltaDb = out.afterDb-out.beforeDb;
     std::fill(a.begin(), a.end(), 0.);
     std::fill(b.begin(), b.end(), 0.);

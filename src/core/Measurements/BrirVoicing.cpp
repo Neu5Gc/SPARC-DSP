@@ -11,7 +11,8 @@ constexpr double pi=3.14159265358979323846,rate=48000;
 constexpr size_t maximumSamples=524288,maximumTotal=16777216;
 using Signal=std::vector<float>;using Complex=std::complex<double>;
 void require(bool b,const char* message){if(!b)throw std::runtime_error(message);}
-void stop(const std::function<bool()>& c){if(c&&c())throw std::runtime_error("BRIR voicing cancelled.");}
+struct VoicingCancelled {};
+void stop(const std::function<bool()>& c){if(c&&c())throw VoicingCancelled{};}
 bool within(double v,double a,double b){return std::isfinite(v)&&v>=a&&v<=b;}
 double db(double a,double b=1){return 10*std::log10(std::max(a,1e-30)/std::max(b,1e-30));}
 using offline::fft;
@@ -105,7 +106,10 @@ static BrirVoicingResult voiceImpl(const std::vector<BrirVoicingInput>& input,co
    std::ostringstream report;report<<x.id<<": virtual bass ITD target "<<q.bassItdSamples/rate*1000<<" ms; common direct bass "<<result.commonLevelDb<<" dB; direct phase "<<(q.phaseApplied?"minimum-phase approximation":s.directMinimumPhase?"original retained (magnitude/support acceptance failed)":"retained")<<"; direct candidate magnitude RMS "<<q.directMagnitudeErrorDb<<" dB; pre-energy fraction "<<q.preEnergyBeforeDb<<" -> "<<q.preEnergyAfterDb<<" dB; late low-band energy "<<q.lateEnergyChangeDb<<" dB; late low-band IACC "<<q.lateIaccBefore<<" -> "<<q.lateIaccAfter<<".";q.report=report.str();
   }
   std::ostringstream report;report<<"BRIR voicing profile "<<s.mode<<": causal LR4 bass split "<<s.bassHz<<" Hz; zero added bulk FIR delay (frequency-dependent crossover group delay remains). One common delta-bass level "<<result.commonLevelDb<<" dB; per-direction aligned ITD retained in bass source. Direct-only canonical minimum-phase (positive-DC, excess polarity removed) window "<<s.directWindowMs<<" ms; measured torso/pinna magnitude retained approximately; later mid/high reflections are not independently phase-altered. No anatomical body simulation. "<<(s.mode==1?"Tight virtual bass.":s.mode==2?"Original measured stereo late bass retained with decay envelope.":"Donor measured stereo late bass; one shared donor scale, no ear-by-ear normalisation.")<<" Envelopment is a listening choice, not inferred from IACC alone.";result.report=report.str();
- }catch(const std::exception& e){result.error=e.what();result.cancelled=cancel&&cancel();result.responses.clear();result.qa.clear();}return result;
+  return result;
+ }catch(const VoicingCancelled&){result.error="BRIR voicing cancelled.";result.cancelled=true;}
+ catch(const std::exception& e){result.error=e.what();}
+ result.responses.clear();result.qa.clear();return result;
 }
 
 BrirVoicingResult voiceBrirSet(const std::vector<BrirVoicingInput>& input,

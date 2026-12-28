@@ -86,6 +86,11 @@ bool AnchorXtcRenderer::prepare (const Bank& next, double rate) noexcept
         || ! valid (next.positionMm) || ! valid (next.rotationDeg)) return false;
     stride = next.positionMm.count * next.rotationDeg.count;
     if (next.filterCount % stride != 0) return false;
+    for (std::size_t i = 0; i < next.filterCount; ++i)
+        for (const auto& speaker : next.filters[i].z)
+            for (const auto& channel : speaker)
+                for (float tap : channel)
+                    if (! std::isfinite (tap)) return false;
     bank = next;
     length = int (rate * 0.008 + 0.5);
     for (int i = 0; i < length; ++i)
@@ -200,7 +205,11 @@ void AnchorXtcRenderer::render (const float* const* input, float* const* output,
     for (int c = 0; c < 2; ++c)
     {
         std::memmove (history[c], history[c]+count, base*sizeof (float));
-        std::memcpy (history[c]+base, input[c]+offset, count*sizeof (float));
+        for (int i = 0; i < count; ++i)
+        {
+            const float sample = input[c][offset+i];
+            history[c][base+i] = std::isfinite (sample) ? sample : 0.f;
+        }
     }
     const bool moving = phase < length;
     for (int j = 0; j < 3; ++j)

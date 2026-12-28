@@ -58,9 +58,11 @@ template <int H, int Start, int Stop> void DSP::Tier<H, Start, Stop>::load(const
 
 template <int H, int Start, int Stop> void DSP::Tier<H, Start, Stop>::reset(int offset) noexcept
 {
+    if (!parts)
+        return;
     cur = 0;
     fill = offset;
-    std::memset(hist, 0, sizeof hist);
+    std::memset(hist, 0, parts * sizeof hist[0]);
     std::memset(time, 0, sizeof time);
     std::memset(ready, 0, sizeof ready);
 }
@@ -143,6 +145,8 @@ bool DSP::setConfig(const Tap *taps, std::size_t count) noexcept
 }
 void DSP::reset() noexcept
 {
+    if (!configured)
+        return;
     head.reset();
     // Stagger the delayed tiers with zero pre-roll.
     if (!uniform)

@@ -546,6 +546,7 @@ private:
     bool needsSpatialModeTransitionLocked(bool speaker, bool enabled) const noexcept;
     void queueSpatialModeLocked(std::unique_ptr<PendingSpatialMode>);
     void serviceSpatialModeTransition();
+    void publishSpatialTiming() noexcept;
     void cancelSpatialModeForDevice();
     void applySpatialModeFade(juce::AudioBuffer<float>&, int samples) noexcept;
     bool publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph>, std::uint64_t,

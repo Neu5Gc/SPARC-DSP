@@ -160,8 +160,11 @@ bool MasterFlagshipV2Renderer::process(const float *l, const float *r, float *lo
     if (frames<1 || frames>B || !length || !l || !r || !lo || !ro || lo == ro)
         return false;
     select(mm, valid);
-    std::memcpy(x[0] + T, l, frames * sizeof(float));
-    std::memcpy(x[1] + T, r, frames * sizeof(float));
+    for (int k = 0; k < frames; ++k)
+    {
+        x[0][T + k] = std::isfinite(l[k]) ? l[k] : 0.f;
+        x[1][T + k] = std::isfinite(r[k]) ? r[k] : 0.f;
+    }
     float next[2][B];
     const int padded=(frames+31)&~31;
     convolve(old[0], old[1], padded, fir[1 - active]);

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "VirtualAvr/AvrDecode.h"
+#ifndef _WIN32
+#include "VirtualAvr/VirtualAvrInput.h"
+#endif
 #include "MatFixture.h"
 #include "JuceIncludes.h"
 #include "HeadTracking/PackagedTrackingRuntime.h"
 #include "Ui/Settings/ReleaseCheck.h"
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <cstdio>
 #include <stdexcept>
 
@@ -44,6 +48,62 @@ static void advance(SparcPacketHeader& h)
     ++h.sequence;
     h.byte_position += h.payload_bytes;
     h.qpc += h.qpc_frequency * h.payload_bytes / 3072000;
+}
+
+static void checkPacketErrors()
+{
+    auto h = packet(16);
+    auto& f = h.format;
+    f.wave_bytes = 52;
+    f.wave[16] = 34;
+    std::memcpy(f.wave + 40, &f.content_rate, 4);
+    const auto valid = [&] { return avr::validatePacket(h, sizeof h + h.payload_bytes); };
+    for (unsigned count : {0u, 1u, 32u, 33u})
+    {
+        std::memcpy(f.wave + 44, &count, 4);
+        check(valid() == (count >= 1 && count <= 32), "MAT extended channel count");
+    }
+    f.wave[44] = 8;
+    f.content_rate = 0;
+    std::memcpy(f.wave + 40, &f.content_rate, 4);
+    check(!valid(), "Missing MAT extension rate");
+
+    f.transport = SparcPcm;
+    f.carrier_rate = f.content_rate = 48000;
+    f.channels = 2;
+    f.channel_mask = 3;
+    f.block_align = 8;
+    f.bits = f.valid_bits = 32;
+    f.subformat.data1 = 3;
+    f.subformat.data2 = 0;
+    const std::uint8_t wave[]{0xfe,0xff,2,0,0x80,0xbb,0,0,0,0xdc,5,0,
+                              8,0,32,0,34,0,32,0,3,0,0,0};
+    std::memcpy(f.wave, wave, sizeof wave);
+    std::memcpy(f.wave + 24, &f.subformat, sizeof f.subformat);
+    std::memcpy(f.wave + 40, &f.content_rate, 4);
+    check(!valid(), "PCM accepted an IEC extension");
+    f.wave[16] = 22;
+    f.wave_bytes = 40;
+    check(valid(), "Invalid stereo packet");
+
+    unsigned received = 0;
+    avr::Decoder decoder([&](std::span<const avr::Frame> frames) { received += unsigned(frames.size()); });
+    float samples[]{.5f, -.5f, 0.f, std::numeric_limits<float>::quiet_NaN()};
+    const std::span<const std::uint8_t> data(reinterpret_cast<const std::uint8_t*>(samples), sizeof samples);
+    try { decoder.push(h, data); check(false, "Non-finite PCM accepted"); }
+    catch (const std::runtime_error&) {}
+    check(!received && !decoder.decodedChannels() && !decoder.decodedMask(), "Rejected PCM retained state");
+    samples[3] = 1.f;
+    decoder.push(h, data);
+    check(received == 2 && decoder.decodedChannels() == 2 && decoder.decodedMask() == 3
+          && !decoder.discontinuities(), "Rejected PCM advanced continuity");
+#ifndef _WIN32
+    // Exercise the start gate only where the device backend cannot run.
+    avr::VirtualAvrInput input;
+    input.start(std::numeric_limits<double>::quiet_NaN());
+    input.stop();
+    check(input.diagnostics().message.find("48000") != std::string::npos, "NaN rate started receiver");
+#endif
 }
 
 void checkInputMonitor (const char* directory);
@@ -103,6 +163,7 @@ int main(int argc, char** argv) try
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "--xtc") == 0) { checkPublicXtc(); return 0; }
+    checkPacketErrors();
     std::vector<avr::Frame> pcm;
     unsigned epochs = 0;
     avr::Decoder dec([&](std::span<const avr::Frame> data) {

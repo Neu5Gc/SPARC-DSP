@@ -231,8 +231,8 @@ bool consumeLines (std::string& buffer, Protocol& protocol)
         if (juce::JSON::parse (line, parsed).failed())
         { protocol.fail ("mpv IPC contained invalid JSON."); return false; }
         protocol.message (parsed);
+        protocol.update();
     }
-    protocol.update();
     return ! protocol.failed;
 }
 
@@ -587,6 +587,16 @@ bool runAtmosPlayerProtocolChecks (juce::String& failure)
         send (p, R"({"event":"property-change","name":"audio-out-params","data":{"format":"spdif-eac3"}})");
         send (p, R"({"event":"property-change","name":"pause","data":true})");
     };
+    Protocol batch (false, 1); ready (batch);
+    batch.playArmed = true;
+    send (batch, R"({"event":"property-change","name":"pause","data":false}
+{"event":"seek"})");
+    require (batch.failed, "A seek after armed unpause must fail even within one IPC read.");
+    Protocol shortFile (false, 1); ready (shortFile);
+    shortFile.playArmed = true;
+    send (shortFile, R"({"event":"property-change","name":"pause","data":false}
+{"event":"end-file","reason":"eof"})");
+    require (shortFile.value.state == State::finished, "Armed unpause and EOF may arrive in one IPC read.");
     Protocol normal (false, 1); ready (normal);
     require (normal.value.state == State::ready && normal.value.atmosSignalled && normal.value.bitstreamVerified,
              "Paused Atmos bitstream must become ready.");

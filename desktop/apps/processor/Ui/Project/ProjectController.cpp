@@ -400,8 +400,11 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             // timer runs. Compare all authored values, exempting only the exact
             // recorded before/after input reduction, not an entire revision.
             if(engine.matchesAutomaticInputClampSince(observedRouting,observedInputVolumeDb,current.inputPreampDb))
+            {
                 current.inputPreampDb=observedInputVolumeDb;
-            routingEdited=persistence::serialiseRoutingState(current)!=observedRoutingContent;
+                routingEdited=persistence::serialiseRoutingState(current)!=observedRoutingContent;
+            }
+            else routingEdited=content!=observedRoutingContent;
             observedInputVolumeDb=engine.getRoutingState().inputPreampDb;
             observedRouting=routing;observedRoutingContent=std::move(content);
         }

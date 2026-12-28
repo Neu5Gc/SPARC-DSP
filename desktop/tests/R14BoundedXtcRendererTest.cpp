@@ -206,6 +206,11 @@ void analytic(DSP &dsp, int outputs)
     Config c{};
     c.key[0] = 3;
     CHECK(dsp.setConfig(c));
+    // A rejected block must not consume the pending pose or advance the fade.
+    a.out[outputs - 1] = a.y[0];
+    a.y[0][0] = 42;
+    CHECK(!dsp.process(a.in, a.out) && a.y[0][0] == 42);
+    a.out[outputs - 1] = a.y[outputs - 1];
     for (int b = 0; b < 15; ++b)
     {
         CHECK(dsp.process(a.in, a.out));

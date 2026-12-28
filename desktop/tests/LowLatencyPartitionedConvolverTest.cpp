@@ -1,4 +1,5 @@
 #include "../src/core/Convolution/LowLatencyPartitionedConvolver.h"
+#include "../src/core/Dsp/FractionalDelay.h"
 #include "RealtimeTestSupport.h"
 
 using DSP = xtc::convolution::LowLatencyPartitionedConvolver;
@@ -8,8 +9,54 @@ static double exact[2 * N];
 static DSP::Tap h[DSP::capacity];
 static float x[2][N], ref[2 * N], output[2 * N];
 
+static void checkReset(DSP::Mode mode)
+{
+    constexpr int frames = DSP::capacity + 1;
+    float l[frames], r[frames];
+    std::fill_n(h, DSP::capacity, DSP::Tap{.5f, 0, -.25f, 0});
+    CHECK(dsp.prepare(48000, frames, mode));
+    dsp.reset();
+    for (int length : {DSP::capacity, 33, 65, 257, 1025, DSP::capacity})
+    {
+        CHECK(dsp.setConfig(h, length));
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            if (pass)
+                dsp.reset();
+            std::fill_n(l, frames, 0.f);
+            std::fill_n(r, frames, 0.f);
+            l[0] = 1;
+            CHECK(dsp.process(l, r, l, r, 1));
+            DSP::Tap bad{0, 0, 0, std::numeric_limits<float>::quiet_NaN()};
+            CHECK(!dsp.setConfig(&bad, 1));
+            CHECK(dsp.process(l + 1, r + 1, l + 1, r + 1, frames - 1));
+            for (int i = 0; i < frames; ++i)
+            {
+                CHECK(std::abs(l[i] - (i < length ? .5f : 0.f)) < 1.e-6f);
+                CHECK(std::abs(r[i] - (i < length ? -.25f : 0.f)) < 1.e-6f);
+            }
+            // Leave every active history populated across reset and reconfiguration.
+            std::fill_n(l, frames, 1.f);
+            CHECK(dsp.process(l, r, l, r, frames));
+        }
+    }
+}
+
 int main(int argc, char **)
 {
+    using xtc::dsp::detail::fractionalDelayGuardSamples;
+    constexpr int maxGuard = ((1 << 30) - 3) / 2;
+    CHECK(fractionalDelayGuardSamples(3, -.25) == 9);
+    CHECK(fractionalDelayGuardSamples(3, maxGuard - 8) == maxGuard);
+    CHECK(fractionalDelayGuardSamples(3, maxGuard - 7.5) == 0);
+    CHECK(fractionalDelayGuardSamples(3, -1.e20) == 0);
+    CHECK(fractionalDelayGuardSamples(std::numeric_limits<std::size_t>::max(), 1.) == 0);
+    watching = true;
+    checkReset(DSP::Mode::uniform);
+    checkReset(DSP::Mode::nonUniform);
+    watching = false;
+    CHECK(!allocations.load());
+
     std::mt19937 rng(529);
     std::uniform_real_distribution<float> noise(-.001f, .001f);
     for (auto &t : h)

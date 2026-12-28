@@ -96,7 +96,13 @@ std::vector<std::vector<float>> correctMicrophone(
     std::vector<Complex> h;
     for (std::size_t c = 0; c < channels.size(); ++c)
     {
-        if (c < curves.size()) h = correctionSpectrum(curves[c], size);
+        const auto& curve = curves[std::min(c, curves.size() - 1)];
+        if (std::all_of(curve.begin(), curve.end(), [](const auto& p){ return p.correctionDb == 0; }))
+        {
+            std::copy(channels[c].begin(), channels[c].end(), output[c].begin());
+            continue;
+        }
+        if (c < curves.size()) h = correctionSpectrum(curve, size);
         if (h.empty()) return {};
         std::vector<Complex> work(size);
         std::copy(channels[c].begin(), channels[c].end(), work.begin());

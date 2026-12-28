@@ -368,13 +368,12 @@ bool applyMicCalibrationCompensation (std::array<std::vector<float>, 2>& channel
         return false;
     }
 
-    auto correctedChannels = channels;
+    std::array<std::vector<float>, 2> correctedChannels;
 
     for (int channel = 0; channel < 2; ++channel)
     {
-        auto corrected = applyShift (correctedChannels[(size_t) channel], compensation.sampleShift[(size_t) channel]);
         auto& destination = correctedChannels[(size_t) channel];
-        destination = std::move (corrected);
+        destination = applyShift (channels[(size_t) channel], compensation.sampleShift[(size_t) channel]);
 
         const auto gain = compensation.gainLinear[(size_t) channel];
         for (auto& sample : destination)

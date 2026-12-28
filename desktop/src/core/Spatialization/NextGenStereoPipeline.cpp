@@ -81,12 +81,15 @@ void Pipeline::processSpace(float *l, float *r, int n, double yaw, double pitch)
     if (mailbox.load(std::memory_order_acquire) & 4u)
         reader = mailbox.exchange(reader, std::memory_order_acq_rel) & 3u;
     const auto c = pages[reader];
-    if (c.space == Space::off && !nearMix && !roomMix)
+    if (c.space == Space::off && n > (std::max)(nearMix, roomMix))
     {
+        // A dry suffix has the same effect as a separate dry callback.
+        n = (std::max)(nearMix, roomMix);
         started = false;
-        return;
+        if (!n)
+            return;
     }
-    if (!started)
+    else if (!started)
     {
         nearfield.reset();
         if (hasRoom)
@@ -147,12 +150,14 @@ void Pipeline::processBeat(const float *l, const float *r, float *outL, float *o
     const bool on = pages[reader].beat;
     if (!maximum || !l || !r || !outL || !outR || n <= 0 || n > maximum)
         return;
-    if (!on && !beatMix)
+    if (!on && n > beatMix)
     {
+        n = beatMix;
         beatStarted = false;
-        return;
+        if (!n)
+            return;
     }
-    if (!beatStarted)
+    else if (!beatStarted)
     {
         if(useMaster)master.reset();else beat.reset();
         beatStarted = true;

@@ -30,9 +30,10 @@ def amplitudes(target):
     return [(80+target+i)/64 for i in range(12)]
 
 
-def fixture(folder, target, frames=256, *, samples_from=None, sub_delta=0):
+def fixture(folder, target, frames=256, *, samples_from=None, sub_delta=0, yaw=None):
     # Intentionally permute physical outputs, WAV indices, ears and table rows.
-    yaw = target + .25
+    if yaw is None:
+        yaw = target + .25
     rows = []
     order = [7, 3, 9, 4, 11, 1, 6, 2, 8, 5, 0, 10]
     if target == 0:
@@ -79,7 +80,7 @@ class YawTest(unittest.TestCase):
         self.out = self.root/"prepared"
 
     def cli(self, *extra, fail=False):
-        result = subprocess.run([sys.executable, TOOL, "-o", self.out, *self.folders, *extra],
+        result = subprocess.run([sys.executable, "-B", TOOL, "-o", self.out, *self.folders, *extra],
                                 capture_output=True)
         if fail:
             self.assertNotEqual(result.returncode, 0)
@@ -152,6 +153,16 @@ class YawTest(unittest.TestCase):
         fixture(self.folders[2], 10)
         self.cli(fail=True)
 
+    def test_decimal_yaw_limits(self):
+        fixture(self.folders[2], 0, yaw=.4)
+        for target, yaw, fail in ((1, 1.4, False), (1, 1.39999, True),
+                                  (2.4, 4.4, False), (2.4, 4.40001, True)):
+            with self.subTest(target=target, yaw=yaw):
+                self.out = self.root / str(yaw)
+                fixture(self.folders[0], target, yaw=yaw)
+                self.cli(fail=fail)
+                self.assertEqual(self.out.exists(), not fail)
+
     def test_relabelled_yaw(self):
         folder = self.folders[0]
         doc = fixture(folder, 20)
@@ -197,6 +208,7 @@ class YawTest(unittest.TestCase):
         wav = self.folders[0]/"BRIR_test.wav"
         original = wav.read_bytes()
         for bad in (original[:-1], original[:-4] + struct.pack("<f", float("nan")),
+                    original[:-4] + struct.pack("<f", float("-inf")),
                     (self.folders[1]/wav.name).read_bytes()):
             wav.write_bytes(bad)
             self.cli(fail=True)

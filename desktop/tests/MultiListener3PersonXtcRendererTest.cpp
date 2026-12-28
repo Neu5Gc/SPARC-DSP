@@ -35,6 +35,16 @@ int main(int argc, char **argv)
             CHECK(out[s][31] == -float(s + 1));
         dsp.reset();
         CHECK(dsp.process(l, r, out, 128) && out[0][31] == 0);
+        l[31] = std::numeric_limits<float>::quiet_NaN();
+        r[31] = .25f;
+        CHECK(dsp.process(l, r, out, 32));
+        for (int s = 0; s < n; ++s)
+            CHECK(out[s][31] == .25f * (s + 1));
+        l[31] = r[31] = 0;
+        CHECK(dsp.process(l, r, out, 64));
+        for (int s = 0; s < n; ++s)
+            for (int i = 0; i < 64; ++i)
+                CHECK(out[s][i] == 0);
     }
     watching = false;
     if (argc == 3)

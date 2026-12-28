@@ -67,6 +67,18 @@ int main()
     ok &= require (approximatelyEqual (manual.evaluateDb (1000.0, sampleRate, lowHz, highHz), 6.0),
                    "manual offset must reach its control point");
 
+    const auto next = std::nextafter (1000.0, highHz);
+    const auto beyond = std::nextafter (next, highHz);
+    manual.manualOffsets = { { 1000.0, 2.0 }, { next, 6.0 } };
+    ok &= require (manual.isValid() && manual.evaluateDb (next, sampleRate, lowHz, highHz) == 6.0,
+                   "adjacent frequencies must retain distinct offsets");
+    manual.manualOffsets.back().frequencyHz = beyond;
+    ok &= require (approximatelyEqual (manual.evaluateDb (next, sampleRate, lowHz, highHz), 4.0),
+                   "closely spaced offsets must interpolate");
+    manual.manualOffsets.resize (1);
+    ok &= require (approximatelyEqual (manual.evaluateDb (next, sampleRate, lowHz, beyond), 1.0),
+                   "closely spaced upper anchor must interpolate to zero");
+
     auto unordered = flat;
     unordered.manualOffsets = { { 1000.0, 1.0 }, { 100.0, -1.0 } };
     ok &= require (TargetCurveModel::validateAndNormalize (unordered, error)

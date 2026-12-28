@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #ifdef _DEBUG
 #include <crtdbg.h>
@@ -46,6 +47,29 @@ Renderer::Filter bank[13*6*5];
 float x[2][512], y[3][512];
 const float* input[] { x[0], x[1] };
 float* output[] { y[0], y[1], y[2] };
+
+void checkNonFinite()
+{
+    const float axis[] { 0, 1 };
+    const Renderer::Bank view { bank, 4, { axis, 2 }, { axis, 2 } };
+    bank[3].z[2][1][767] = std::numeric_limits<float>::quiet_NaN();
+    CHECK (! renderer.prepare (view));
+    bank[3] = {};
+    bank[0].z[1][1][0] = 1;
+    CHECK (renderer.prepare (view) && renderer.setConfig ({}));
+    CHECK (renderer.process (input, output, 512));
+    x[0][0] = std::numeric_limits<float>::infinity();
+    x[1][1] = .25f;
+    CHECK (renderer.process (input, output, 512));
+    for (int i = 0; i < 512; ++i)
+    {
+        CHECK (y[0][i] == 0);
+        CHECK (y[1][i] == (i == 97 ? .25f : 0.f));
+        CHECK (y[2][i] == (i == 201 ? .25f : 0.f));
+    }
+    x[0][0] = x[1][1] = 0;
+    bank[0] = {};
+}
 
 void checkOriginalGrid()
 {
@@ -217,6 +241,7 @@ int main()
     CHECK (crtCalls > 0);
 #endif
     newCalls = crtCalls = 0;
+    checkNonFinite();
     checkOriginalGrid();
     checkDelaySweep();
     run (5);

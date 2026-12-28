@@ -34,7 +34,7 @@ mimo::DesignJob::Status run (const var& recipe, const File& root, bool cancel = 
 
 // Equivalent to the synthetic reference in test_generator.py. No recording,
 // embedded runtime or external executable is required by this test.
-var fixture (const File& root, bool source, bool fir, bool capture = false)
+var fixture (const File& root, bool source, bool fir, bool capture = false, int holdoutEcho = 0)
 {
     auto recipe = mimo::emptyRecipe (source);
     set (recipe, "reference_confirmed", true);
@@ -71,11 +71,13 @@ var fixture (const File& root, bool source, bool fir, bool capture = false)
         set (pos, "weight", 1);
         m["positions"].getArray()->add (pos);
         juce::MemoryOutputStream wav;
-        const int frame = capture ? 8 : 16, size = 12288*frame;
+        const bool echo = p == 3 && holdoutEcho > 0;
+        const int frames = 12288 + (echo ? holdoutEcho : 0);
+        const int frame = capture ? 8 : 16, size = frames*frame;
         wav.write ("RIFF", 4); wav.writeInt (36+size); wav.write ("WAVEfmt ", 8); wav.writeInt (16);
         wav.writeShort (3); wav.writeShort (2); wav.writeInt (48000); wav.writeInt (48000*frame);
         wav.writeShort (frame); wav.writeShort (4*frame); wav.write ("data", 4); wav.writeInt (size);
-        for (int n = 0; n < 12288; ++n)
+        for (int n = 0; n < frames; ++n)
             for (int i = 0; i < 2; ++i)
             {
                 // Allow the source importer to estimate noise before the direct arrival.
@@ -84,7 +86,8 @@ var fixture (const File& root, bool source, bool fir, bool capture = false)
                 // A single Dirac spike is not a sustained binaural onset.
                 constexpr double direct[] { .04, .12, .5, 1, .45, -.08, -.34, -.3, -.16, -.09, .02, .06 };
                 const int offset = n-at+3;
-                const double sample = capture && offset >= 0 && offset < 12 ? .7*direct[offset] :
+                const double sample = echo && i == 0 ? (n == at ? 1. : n == at + holdoutEcho ? .5 : 0.) :
+                                      capture && offset >= 0 && offset < 12 ? .7*direct[offset] :
                                       n == at ? 1+.05*i+.02*p : t < 0 ? 0 :
                     (i ? -.0025 : .003)*(1+.07*p)*std::exp (-t/.07)*std::sin (2*juce::MathConstants<double>::pi*65*t);
                 if (capture) wav.writeFloat (float (sample));
@@ -270,4 +273,24 @@ void checkNativeMimo (const char* comparisonFile)
     changed = recipe.clone();
     set (changed["measurement"]["measurements"].getArray()->getReference (0), "sha256", String::repeatedString ("0", 64));
     expect (!run (changed, root).complete, "Stale hash accepted.");
+
+    constexpr int echoDelay = 65536 + 17;
+    const auto extended = run (fixture (root, false, true, false, echoDelay), root);
+    expect (extended.complete && extended.review["curves"].isArray(), extended.detail);
+    bool checked = false;
+    for (const auto& curve : *extended.review["curves"].getArray())
+    {
+        if (curve["position"].toString() != "p3" || curve["input"].toString() != "L") continue;
+        expect (curve["frequency"].isArray(), "Missing holdout frequency grid.");
+        const auto& frequencies = *curve["frequency"].getArray();
+        for (int k = 0; k < frequencies.size(); ++k)
+        {
+            const double omega = 2 * juce::MathConstants<double>::pi * double (frequencies[k]) / 48000;
+            const double expected = 10 * std::log10 (1.25 + std::cos (omega * echoDelay));
+            expect (std::abs (double (curve["magnitude"][0][k]) - expected) < 1e-8,
+                    "Review lost a holdout echo beyond the design FFT.");
+            checked = true;
+        }
+    }
+    expect (checked, "Missing extended holdout review.");
 }

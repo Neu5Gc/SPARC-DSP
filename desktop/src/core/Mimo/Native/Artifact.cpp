@@ -183,8 +183,13 @@ Var curves (const Dataset& d, const Model& m, const Control& control)
         CMat room (f.size(), d.N);
         for (int i = 0; i < d.N; ++i)
         {
-            const auto h = rfft (d.ir (p,i), m.nfft);
-            for (int b = 0; b < f.size(); ++b) room(b,i) = h[bins[b]];
+            // Preserve the display grid even when a holdout outlasts the design FFT.
+            const auto& impulse = d.ir (p,i);
+            int roomSize = m.nfft;
+            while (roomSize < impulse.size()) roomSize *= 2;
+            const auto h = rfft (impulse, roomSize);
+            const int stride = roomSize / m.nfft;
+            for (int b = 0; b < f.size(); ++b) room(b,i) = h[bins[b] * stride];
         }
         for (int j = 0; j < d.K; ++j)
         {

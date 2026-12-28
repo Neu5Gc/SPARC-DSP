@@ -4,7 +4,9 @@
 #include "Spatialization/HeadphoneRoomSimulation.h"
 #include "Xtc/Generation/GeneratorRenderer.h"
 #include "Xtc/Processing/FdrpCentreDesign.h"
+#include "Xtc/SharedDummyHead/GeometrySharedHrtf.h"
 #include "Persistence/SystemPresetSerializer.h"
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -15,6 +17,38 @@ void checkPublicXtc()
     auto check = [] (bool ok, const juce::String& message) {
         if (!ok) throw std::runtime_error (message.toStdString());
     };
+    {
+        using namespace shared_dummy_head;
+        auto source = std::make_shared<SofaSource>();
+        source->sampleRate = 48000;
+        source->irLength = 1;
+        source->measurementDistanceMetres = 1.4;
+        TrackingSettings geometry;
+        geometry.lateralRangeCm = 15;
+        geometry.listeningDistanceCm = 40;
+        auto& frontal = source->frontalResponsesByElevationAndAzimuthDeg[0];
+        for (int angle : {-30, 30}) frontal[angle] = {{1}, {1}};
+        check (bool (buildSharedTrackingBank (source, {}, geometry)), "valid tracking bank rejected");
+        frontal[30].leftEar[0] = std::numeric_limits<float>::max();
+        const auto overflow = buildSharedTrackingBank (source, {}, geometry);
+        check (!overflow && overflow.error.isNotEmpty(), "tracking gain overflow accepted");
+        for (const auto& cell : overflow.measurements)
+            check (!cell, "partial tracking bank after overflow");
+
+        geometry.motionAxis = 1;
+        geometry.yawRangeDegrees = 30;
+        geometry.speakerSpacingCm = geometry.speakerDistanceCm = 100;
+        geometry.templateTiming = 0;
+        for (int angle = -175; angle <= 180; angle += 5)
+            source->responsesByElevationAndAzimuthDeg[0][angle] = {{1}, {1}};
+        for (int path = 0; path < 4; ++path)
+        {
+            const double coordinate = path < 2 ? 2 : -2;
+            check (bool (evaluateGeometrySharedPathSpectrum (*source, geometry, coordinate, path, 1000)),
+                   "side-on tracking direction rejected");
+        }
+        check (!geometrySharedPathAt (geometry, 2.001, 0), "out-of-range tracking coordinate accepted");
+    }
     auto legacy = persistence::legacyGeneratorSettings();
     check (legacy.kind == gen::GeneratorKind::fdrpLegacy && !gen::publicStereoSupported (legacy),
            "legacy settings must not inherit a new generator");

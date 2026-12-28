@@ -267,7 +267,8 @@ GeometrySharedPath geometrySharedPathAt (const TrackingSettings& settings, doubl
     result.sourceDistanceMetres = std::sqrt (dx * dx + layout.forwardDistanceMetres * layout.forwardDistanceMetres
         + layout.speakerHeightMetres * layout.speakerHeightMetres);
     result.azimuthDegrees = wrapAzimuth (std::atan2 (-headSide, headFront) * 180.0 / pi);
-    result.sourceEarCosine = (path % 2 == 0 ? -headSide : headSide) / result.sourceDistanceMetres;
+    result.sourceEarCosine = std::clamp ((path % 2 == 0 ? -headSide : headSide)
+                                         / result.sourceDistanceMetres, -1.0, 1.0);
     return result;
 }
 

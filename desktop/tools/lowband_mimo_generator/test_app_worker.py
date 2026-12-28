@@ -102,6 +102,31 @@ class AppWorker(unittest.TestCase):
         finally:
             kernel.CloseHandle(handle)
 
+    def test_review_includes_holdout_echo_beyond_design_fft(self):
+        import numpy as np
+        from .test_generator import wav
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = fixture(root, positions=2, speakers=1)
+            config['settings'] = asdict(settings('fir'))
+            arrival = config['measurements'][-1]['arrival_sample']
+            delay = 65536 + 17
+            ir = np.zeros(arrival + delay + 1)
+            ir[arrival], ir[-1] = 1, .5
+            wav(root/'p1.wav', ir)
+            request = root/'request.json'
+            request.write_text(json.dumps(dict(domain='physical', measurement=config)))
+            self.assertEqual(run(request), 0, (root/'status.json').read_text())
+            review = json.loads((root/'review.json').read_text())
+            curve = next(c for c in review['curves'] if c['position'] == 'p1')
+            bins = np.asarray(curve['frequency'])*65536/48000
+            np.testing.assert_array_equal(bins, np.rint(bins))
+            omega = 2*np.pi*np.asarray(curve['frequency'])/48000
+            expected = np.exp(-1j*omega*arrival)*(1+.5*np.exp(-1j*omega*delay))
+            actual = 10**(np.asarray(curve['magnitude'][0])/20)*np.exp(1j*np.deg2rad(curve['phase'][0]))
+            np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+
     def test_common_guard_does_not_change_the_designed_matrix(self):
         import numpy as np
         from .measurement import load_dataset, read_wav_bytes

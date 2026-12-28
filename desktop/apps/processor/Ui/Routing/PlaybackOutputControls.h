@@ -16,7 +16,8 @@ inline void configurePlaybackLevel(juce::Slider& slider,bool master)
         return db<=-60.?juce::String::fromUTF8("음소거"):juce::String(db,1)+" dB";
     };
     slider.valueFromTextFunction=[&slider](const juce::String& input){
-        auto text=input.trim().upToFirstOccurrenceOf("dB",false,true).trim();
+        auto text=input.trim();
+        if(text.endsWithIgnoreCase("dB"))text=text.dropLastCharacters(2).trimEnd();
         if(text==juce::String::fromUTF8("음소거"))return -60.;
         // Invalid edits must never turn a muted output into unity gain.
         if(text.isEmpty()||!text.containsAnyOf("0123456789")||

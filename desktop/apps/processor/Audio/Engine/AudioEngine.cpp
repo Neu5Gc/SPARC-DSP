@@ -1579,7 +1579,7 @@ AuxOutputDeviceDiagnostics AudioEngine::getAuxOutputDeviceDiagnostics (int index
     if (diagnostics.sourceChannels <= 0 && diagnostics.deviceChannels > 0)
     {
         diagnostics.sourceChannelOffset = diagnostics.primaryChannels + getAuxOutputChannelCountBefore (index);
-        diagnostics.sourceChannels = diagnostics.deviceChannels;
+        diagnostics.sourceChannels = auxOutputSinks[(size_t) index]->getAssignedOutputChannelCount();
     }
     return diagnostics;
 }
@@ -1794,6 +1794,7 @@ void AudioEngine::applySystemPresetFade(float* const* outputs, int channels, int
 {
     auto gain = systemPresetGain.load(std::memory_order_relaxed);
     const auto target = systemPresetMuteRequested.load(std::memory_order_acquire) ? 0.0f : 1.0f;
+    if (gain == 1.0f && target == 1.0f) return;
     const auto step = float(1.0 / (0.05 * juce::jmax(1.0,callbackSampleRate.load())));
     for(int n=0;n<samples;++n) {
         gain = target < gain ? std::max(target,gain-step) : std::min(target,gain+step);
@@ -2167,8 +2168,7 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
             retiredModeProcessor=setSpatialModeLocked(false,false);
             previousSpatialOutputRoutingValid=false;spatialOutputRoutingPending=false;
             spatialOutputRouter.disable();spatialGraphMix=1;spatialWarmup=0;spatialFault.store(0);
-            publishedSpatialWarmupSamples.store(0);publishedSpatialLatencySamples.store(0);
-            publishedSpatialPluginLatencySamples.store(0);
+            publishSpatialTiming();
         }
         if(projectGraph)
         {
@@ -2199,9 +2199,7 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
             if (!systemPresetXtc)
                 retiredModeProcessor=setSpatialModeLocked(spatial::rendererUsesXtc(config),config.enabled);
             spatialGraphMix=restoreAcceptedProject?1.0f:0.0f;spatialFault.store(0);
-            publishedSpatialWarmupSamples.store(spatialWarmup);
-            publishedSpatialLatencySamples.store(spatialGraph->latencySamples());
-            publishedSpatialPluginLatencySamples.store(spatialGraph->pluginHost()?spatialGraph->pluginHost()->latencySamples():0);
+            publishSpatialTiming();
         }
     }
 
@@ -2323,11 +2321,7 @@ bool AudioEngine::publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph> pre
         && spatial::rendererUsesXtc(spatialGraph->design().configuration)
         && spatialGraph->design().configuration.enabled && staticStftProcessor->hasFilters() && !xtcBypassed.load())
         spatialWarmup += staticStftProcessor->getTotalLatencySamples();
-    publishedSpatialWarmupSamples.store (spatialWarmup, std::memory_order_release);
-    publishedSpatialLatencySamples.store (spatialGraph->latencySamples(), std::memory_order_release);
-    publishedSpatialPluginLatencySamples.store (
-        spatialGraph->pluginHost() != nullptr ? spatialGraph->pluginHost()->latencySamples() : 0,
-        std::memory_order_release);
+    publishSpatialTiming();
     spatialGraphMix = 0.0f;
     spatialFault.store(0);
     retiredModeProcessor=setSpatialModeLocked(spatial::rendererUsesXtc(spatialGraph->design().configuration),
@@ -2402,6 +2396,7 @@ void AudioEngine::serviceSpatialModeTransition()
             previousSpatialOutputRoutingValid=false;
             spatialOutputRoutingPending=false; spatialModeRolledBack=true;
             spatialWarmup=spatialGraph ? spatialGraph->warmupSamples() : 0;
+            publishSpatialTiming();
             spatialGraphMix=spatialGraph ? 0.0f : 1.0f;
             spatialFault.store(1); // Retain failure reporting while rewarming the valid origin.
             rollbackProcessor=setSpatialModeLocked(spatialGraph
@@ -2475,6 +2470,14 @@ void AudioEngine::serviceSpatialModeTransition()
     }
 }
 
+void AudioEngine::publishSpatialTiming() noexcept
+{
+    const auto* plugin = spatialGraph ? spatialGraph->pluginHost() : nullptr;
+    publishedSpatialWarmupSamples.store (spatialWarmup, std::memory_order_release);
+    publishedSpatialLatencySamples.store (spatialGraph ? spatialGraph->latencySamples() : 0, std::memory_order_release);
+    publishedSpatialPluginLatencySamples.store (plugin ? plugin->latencySamples() : 0, std::memory_order_release);
+}
+
 void AudioEngine::cancelSpatialModeForDevice()
 {
     // Stopped/paused lifecycle only. Restore the last accepted complete plan;
@@ -2493,6 +2496,7 @@ void AudioEngine::cancelSpatialModeForDevice()
         previousSpatialOutputRoutingValid=false;spatialOutputRoutingPending=false;
         retiredProcessor=setSpatialModeLocked(spatial::rendererUsesXtc(origin.graph->design().configuration),origin.spatialEnabled);
         spatialGraphMix=1.0f;spatialWarmup=0;spatialFault.store(0);
+        publishSpatialTiming();
     }
     spatialModeOrigin={};spatialModePhase=SpatialModePhase::idle;
     spatialModeGain=1.0f;pendingSpatialEnable.store(-1);spatialModeRolledBack=false;
@@ -2683,6 +2687,7 @@ void AudioEngine::reclaimSpatialTransition()
             retiredMatrices=outputMatrixRuntime.rollback(spatialOutputRouter,false);
             previousSpatialOutputRoutingValid=false;spatialOutputRoutingPending=false;
             spatialGraphMix=1.0f;spatialWarmup=0;
+            publishSpatialTiming();
             if(preparedRmsSourceJob&&preparedRmsSourceJob->graph==spatialGraph
                 &&preparedRmsSourceJob->matrices==outputMatrixRuntime.accepted(false)
                 &&preparedRmsSourceJob->revision==outputPlantRevision.load())
@@ -3447,7 +3452,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if(!measurementActive && headphoneOutput.load() && !isPlaybackOutputHeld() && callbackSampleRate.load()==48000.
        && postXtcBlock.getNumChannels()>=2)
         personal.process(postXtcBlock.getWritePointer(0),postXtcBlock.getWritePointer(1),numSamples);
-    else if(personal.heard.load()!=-1 || personal.selected.load()!=-1)personal.reset();
+    else personal.reset();
     if(!unifiedScene)observeChain(5,postXtcBlock);
     if(spatialGraph&&spatialEnabled.load()&&spatialEnableMix>=1.f)for(int i=0;i<4;++i)
     {const auto& stage=spatialGraph->stageDiagnostics()[(size_t)i];chainPeaks[(size_t)i+1].peak=juce::Decibels::decibelsToGain(stage.peakDb,-160.f);if(stage.state==3)++chainPeaks[(size_t)i+1].nonFiniteSamples;}
@@ -4448,7 +4453,7 @@ void AudioEngine::restartLoopbackCaptureForCurrentDevice(bool authorizeAvr)
 
 void AudioEngine::restartLoopbackCaptureWithCallbacksPaused()
 {
-    // start() clears its producer/consumer ring before launching the capture
+    // start() resets its producer/consumer indices before launching the capture
     // thread. The caller has already stopped the producer, and the primary
     // callback must remain paused for this reset so readInto() cannot race it.
     if (isUsingVirtualAvrInput())

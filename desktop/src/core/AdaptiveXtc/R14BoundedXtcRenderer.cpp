@@ -234,7 +234,11 @@ bool Renderer::process(const float *const *input, float *const *output, int fram
 {
     if (!bank.cells || frames != block || !input || !output || !input[0] || !input[1]) return false;
     for (int s = 0; s < bank.speakers; ++s)
+    {
         if (!output[s]) return false;
+        for (int prev = 0; prev < s; ++prev)
+            if (output[prev] == output[s]) return false;
+    }
     if (!phase)
     {
         current ^= 1;

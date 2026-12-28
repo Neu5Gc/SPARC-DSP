@@ -43,11 +43,18 @@ int main()
     reject(moving,Status::denied,Access::protectedContent);
     for (Scene s : {Scene::badPosition,Scene::badPlane,Scene::badControl,Scene::idleWithSound})
         reject(make(s),Status::unsupported);
+    unsigned calls = 0;
+    const auto count = [&](auto&&...) { ++calls; };
+    check(Mat21Input::inspectPeriod(moving,Access::clear,count) == Status::ok
+          && calls == Mat21Input::frames, "valid period inspection");
     for (unsigned i : {30u,1000u,57000u})
     {
         Bytes damaged = moving;
         damaged[i] ^= 1;
         reject(damaged,Status::badChecksum);
+        calls = 0;
+        check(Mat21Input::inspectPeriod(damaged,Access::clear,count) == Status::badChecksum
+              && calls == 0, "damaged period reached consumer");
     }
     Bytes bad = moving;
     bad.back() = 1;

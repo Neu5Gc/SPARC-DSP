@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include <string_view>
 
 namespace xtc::ui::korean
 {
@@ -103,7 +104,7 @@ inline juce::String text(juce::String value)
         if (value == phrase.first) return juce::String::fromUTF8(phrase.second);
     // Stable presentation prefixes, leaving technical detail intact.
     for (const auto& phrase : phrases)
-        if (juce::String(phrase.first).endsWith(": ") && value.startsWith(phrase.first))
+        if (std::string_view{phrase.first}.ends_with(": ") && value.startsWith(phrase.first))
             return juce::String::fromUTF8(phrase.second) + value.substring((int)juce::String(phrase.first).length());
     return value;
 }

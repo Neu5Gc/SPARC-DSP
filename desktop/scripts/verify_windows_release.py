@@ -52,8 +52,12 @@ def verify(directory, revision, tag):
     with ZipFile(directory / PORTABLE) as archive:
         entries = archive.namelist()
         check(len(set(n.casefold() for n in entries)) == len(entries), "Duplicate files")
-        check({"SPARC DSP.exe", "START.ko.txt", "LICENSE", "SOURCE.txt",
-               "RELEASE-TAG.txt", "SHA256SUMS"}.issubset(entries), "Missing app files")
+        required = {"SPARC DSP.exe", "START.ko.txt", "LICENSE", "SOURCE.txt", "RELEASE-TAG.txt",
+                    "AizuEleWOF@48000.sofa", "mimo/app_schema.json", "SHA256SUMS"}
+        check(required.issubset(entries), "Missing app files")
+        check(all(archive.getinfo(name).file_size for name in required), "Empty app files")
+        check(not any(name.casefold().startswith("virtual avr test/") for name in entries),
+              "Unexpected test driver in portable ZIP")
         check(archive.read("RELEASE-TAG.txt") == tag.encode("ascii"), "Wrong release tag")
         link = "https://github.com/Neu5Gc/SPARC-DSP/tree/" + revision
         check(link in archive.read("SOURCE.txt").decode().splitlines(), "Wrong source")
