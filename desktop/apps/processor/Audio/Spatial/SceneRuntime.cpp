@@ -276,6 +276,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
             }
         }
 
+        if(nextGen&&nextGen->expandsBed())nextGen->upmix(sourceInput,basisBuffer,samples);
         position+=samples;publishedSample.store(position,std::memory_order_release);
         return render(output,samples);
     }
@@ -298,7 +299,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
             for(int c=0;c<basisCount;++c)if(v.current[(size_t)c]!=0)basisBuffer.addSample(c,n,sample*v.current[(size_t)c]);
         }
     }
-    if(nextGen&&inputCount==2)nextGen->upmix(sourceInput,basisBuffer,samples);
+    if(nextGen&&(inputCount==2||nextGen->expandsBed()))nextGen->upmix(sourceInput,basisBuffer,samples);
     position+=samples;publishedSample.store(position,std::memory_order_release);
     return render(output,samples);
 }

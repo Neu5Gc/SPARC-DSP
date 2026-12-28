@@ -1,6 +1,8 @@
 #pragma once
 #include "JuceIncludes.h"
 #include "UiTheme.h"
+#include "Spatialization/OmniRoom.h"
+#include <sstream>
 #include "Audio/VirtualAvr/WindowsInputFormat.h"
 
 namespace xtc
@@ -19,15 +21,18 @@ struct ListeningSelection
     bool virtualAvrInput=true;
     int measuredYawCount=0;
     bool mat21Test=false;
+    spatial::ListeningPlan plan;
 };
 // The input menu edits Windows endpoint format, not decoded Atmos downmix.
 // XTC and programme gain remain independent Renderer/Engine controls.
 class ListeningControls final:public juce::Component
 {
 public:
+    using Plan=spatial::ListeningPlan;
+    std::function<void(Plan)> editPlan;
     static constexpr int height=180;
     int getPreferredHeight(int width) const noexcept
-    {return 128+(format.isVisible()?32:0)+(tracking.isVisible()?32:0)+(width<=stackedWidth?37:0);}
+    {return 128+planHeight()+(format.isVisible()?32:0)+(tracking.isVisible()?32:0)+(width<=stackedWidth?37:0);}
     int getPreferredHeight() const noexcept {return getPreferredHeight(getWidth());}
     std::function<void()> onPreferredHeightChanged;
     std::function<ListeningSelection()> read;
@@ -41,6 +46,7 @@ public:
     std::function<bool(double,juce::String&)> editAtmos;
     ListeningControls()
     {
+        initPlan();
         setComponentID("listening.controls");label.setText(juce::String::fromUTF8("Windows 입력"),juce::dontSendNotification);
         downmix.setButtonText(juce::String::fromUTF8("다채널·객체 다운믹스"));downmix.setComponentID("listening.downmix");
         downmix.setTooltip(juce::String::fromUTF8("켜면 기존 가상 음장으로 채널·객체를 두 귀 신호에 합칩니다. 끄면 이름이 FL/FR인 신호만 XTC 또는 헤드폰으로 보냅니다. Windows 입력 형식은 바꾸지 않습니다."));
@@ -72,7 +78,13 @@ public:
         {
             if(!read||!read().editable)return;
             const auto s=read();const int id=presentation.getSelectedId();
-            if(id==1&&!s.headphones&&editConventionalPlayback)editConventionalPlayback();
+            if(editPlan)
+            {
+                auto plan=s.plan;
+                plan.output=id==3?Plan::xtcPair:id==4?Plan::surround:Plan::direct;
+                editPlan(plan);
+            }
+            else if(id==1&&!s.headphones&&editConventionalPlayback)editConventionalPlayback();
             else if((id==2||id==3)&&editPresentation)editPresentation(s.stereo,id==3);
             refresh();
         };
@@ -95,9 +107,18 @@ public:
         {
             presentationHeadphones=s.headphones;
             presentation.clear(juce::dontSendNotification);
+            if(editPlan)
+            {
+                presentation.addItem(juce::String::fromUTF8("① XTC · 2ch"),3);
+                presentation.addItem(juce::String::fromUTF8("② 업믹싱"),4);
+                presentation.addItem(juce::String::fromUTF8(s.headphones?"③ 가상 스피커 직결":"③ 물리 채널 기반 재생"),s.headphones?2:1);
+            }
+            else
+            {
             if(!s.headphones)presentation.addItem(juce::String::fromUTF8("일반 스피커 · BED·객체 / 룸 보정"),1);
             presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · XTC 없음"):juce::String::fromUTF8("공간 처리 · 스피커 / XTC 없음"),2);
             presentation.addItem(s.headphones?juce::String::fromUTF8("헤드폰 · 가상 스피커 XTC"):juce::String::fromUTF8("스피커 XTC"),3);
+            }
         }
         const bool showTracking=s.headphones&&s.stereoXtc&&!s.spatialBypassed;
         const bool measured=s.measuredYawCount>0;
@@ -106,12 +127,38 @@ public:
         for(auto* c:std::initializer_list<juce::Component*>{&label,&format,&refreshButton,&windowsSound,&level,&levelLabel})c->setVisible(s.virtualAvrInput);
         presentation.setTextWhenNothingSelected(juce::String::fromUTF8("재생 방식을 선택하세요"));
         presentation.setSelectedId(s.headphones&&s.bedDirect&&!s.spatialBypassed?0:!s.headphones&&(s.bedDirect||s.spatialBypassed)?1:s.xtc||s.stereoXtc?3:2,juce::dontSendNotification);
+        if(editPlan)
+        {
+            const auto p=s.plan;
+            if(p.upmix())presentation.setSelectedId(4,juce::dontSendNotification);
+            else if(!s.headphones&&!s.xtc&&!s.stereoXtc)presentation.setSelectedId(1,juce::dontSendNotification);
+            const bool roomActive=p.canDesign(s.headphones)&&!s.stereo&&!s.spatialBypassed;
+            room.setSelectedId(p.room+1,juce::dontSendNotification);
+            preset.setSelectedId(p.preset+1,juce::dontSendNotification);
+            content.setSelectedId(p.content+1,juce::dontSendNotification);
+            strength.setSelectedId(p.immersive?2:1,juce::dontSendNotification);
+            tail.setToggleState(p.measuredTail,juce::dontSendNotification);
+            if(!send.isMouseButtonDown())send.setValue(p.sendPercent,juce::dontSendNotification);
+            room.setVisible(true);room.setEnabled(s.editable&&roomActive);
+            preset.setVisible(true);preset.setEnabled(s.editable&&roomActive&&p.room);
+            omni.setButtonText(juce::String::fromUTF8(p.calibrated?"Omni 교체…":"1점 Omni 불러오기…"));
+            omni.setVisible(roomActive&&p.room);tail.setVisible(roomActive&&p.room==Plan::redesign);
+            for(auto* control:std::initializer_list<juce::Component*>{&content,&strength,&advanced,&send,&tail,&omni})
+                control->setEnabled(s.editable);
+            content.setVisible(p.upmix());strength.setVisible(p.upmix());advanced.setVisible(p.upmix());
+            send.setVisible(p.upmix()&&advanced.getToggleState());
+            downmix.setEnabled(s.editable&&(p.output==Plan::xtcPair||p.output==Plan::inherited)&&earDownmixAvailable);
+            downmix.setButtonText(juce::String::fromUTF8(p.upmix()?"객체·채널 → 전면 확장":
+                p.output==Plan::direct?(s.headphones?"채널 → BRIR":"채널 → 물리 출력"):"다채널·객체 다운믹스"));
+            resized();
+        }
         presentation.setEnabled(s.editable);
         const auto routeDescription=!s.headphones&&(s.bedDirect||s.spatialBypassed)?juce::String::fromUTF8("BED 채널과 객체를 실제 스피커 배치로 렌더링한 뒤 저역 배분·룸 보정을 적용합니다. 가상 공간은 추가하지 않습니다.")
             :!s.headphones&&!s.xtc&&!s.stereoXtc?juce::String::fromUTF8("채널과 객체를 실제 스피커 방향·배치로 렌더링합니다. 두 귀 신호로 합치지 않습니다.")
             :s.stereo?juce::String::fromUTF8("이름이 FL/FR인 입력만 사용합니다. 다른 채널과 객체는 두 귀 신호에 합치지 않습니다.")
             :juce::String::fromUTF8("기존 가상 음장으로 채널과 객체를 두 귀 신호에 합칩니다.");
-        presentation.setTooltip(presentation.getText()+"\n"+routeDescription);
+        presentation.setTooltip(presentation.getText()+"\n"+(s.plan.upmix()
+            ?juce::String::fromUTF8("전면 좌우를 확장하고 나머지 채널과 지연을 맞춥니다."):routeDescription));
         tracking.setVisible(showTracking);trackingDistance.setVisible(showTracking&&!measured);
         tracking.setButtonText(!measured?juce::String::fromUTF8("스테레오 XTC 추적: 현재 BRIR + XTC"):
             s.stereoXtcTracking?juce::String::fromUTF8("실측 각도를 쓰려면 모델 추적 끄기"):
@@ -139,7 +186,19 @@ public:
     }
     void resized() override
     {
-        auto area=getLocalBounds();auto row=area.removeFromTop(32);
+        auto area=getLocalBounds();
+        if(editPlan)
+        {
+            auto place=[&](juce::Component& first,juce::Component& second)
+            {
+                auto line=area.removeFromTop(36).reduced(0,2);
+                first.setBounds(line.removeFromLeft(line.getWidth()/2-3));
+                line.removeFromLeft(6);second.setBounds(line);
+            };
+            place(room,preset);
+            if(omni.isVisible())place(omni,tail);
+        }
+        auto row=area.removeFromTop(32);
         if(getWidth()<=stackedWidth)
         {
             presentation.setBounds(row);area.removeFromTop(5);
@@ -147,6 +206,13 @@ public:
         }
         else {downmix.setBounds(row.removeFromLeft(210));presentation.setBounds(row);}
         area.removeFromTop(5);
+        if(content.isVisible())
+        {
+            content.setBounds(area.removeFromTop(34));
+            auto line=area.removeFromTop(36).reduced(0,2);
+            advanced.setBounds(line.removeFromRight(76));strength.setBounds(line);
+            if(send.isVisible())send.setBounds(area.removeFromTop(34));
+        }
         if(format.isVisible())
         {
             row=area.removeFromTop(32);label.setBounds(row.removeFromLeft(110));
@@ -161,6 +227,68 @@ public:
         if(windowsSound.isVisible()){windowsSound.setBounds(area.removeFromRight(145).withSizeKeepingCentre(145,28));area.removeFromRight(8);}status.setBounds(area);
     }
 private:
+    juce::ComboBox room,preset,content,strength;
+    juce::ToggleButton tail,advanced;
+    juce::TextButton omni;
+    juce::Slider send;
+    std::unique_ptr<juce::FileChooser> chooser;
+    int planHeight() const noexcept
+    {
+        return editPlan?36+(omni.isVisible()?36:0)+(content.isVisible()?70:0)+(send.isVisible()?34:0):0;
+    }
+    void initPlan()
+    {
+        auto menu=[this](juce::ComboBox& box,const char* id,std::initializer_list<const char*> labels)
+        {
+            addChildComponent(box);ui::styleComboBox(box);box.setComponentID(id);
+            int n=0;for(auto* item:labels)box.addItem(juce::String::fromUTF8(item),++n);
+            box.onChange=[this]{commitPlan();};
+        };
+        menu(room,"listening.room",{"원본 그대로","원본 방 정돈","HRTF 새 방"});
+        menu(preset,"listening.preset",{"A 스튜디오 모니터","B 균형 청취실","C 파필드·잔향 위주"});
+        menu(content,"listening.content",{"2ch 음악","멀티채널 음악","영화"});
+        menu(strength,"listening.strength",{"A 정면 앵커+측면 확장","적극 포위"});
+        for(auto* c:std::initializer_list<juce::Component*>{&tail,&advanced,&omni,&send})addChildComponent(c);
+        tail.setButtonText(juce::String::fromUTF8("실측 BRIR 꼬리"));
+        tail.onClick=[this]{commitPlan();};
+        advanced.setButtonText(juce::String::fromUTF8("고급"));
+        advanced.onClick=[this]{refresh();};
+        send.setRange(50,100,1);send.setTextValueSuffix(juce::String::fromUTF8("% 포위"));
+        send.onValueChange=[this]{if(!send.isMouseButtonDown())commitPlan();};
+        send.onDragEnd=[this]{commitPlan();};
+        omni.setTooltip(juce::String::fromUTF8("직접음 게이트 적용 · 125 Hz~8 kHz 주파수와 dB 두 열"));
+        omni.onClick=[this]
+        {
+            chooser=std::make_unique<juce::FileChooser>("Omni direct response (Hz, dB)",juce::File{},"*.txt;*.csv");
+            chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+                [safe=juce::Component::SafePointer<ListeningControls>(this)](const auto& fc)
+                {
+                    if(!safe||!safe->read||!safe->read().editable||!fc.getResult().existsAsFile())return;
+                    auto plan=safe->read().plan;
+                    std::vector<std::pair<double,double>> rows;
+                    for(auto line:juce::StringArray::fromLines(fc.getResult().loadFileAsString()))
+                    {
+                        std::istringstream in(line.replaceCharacter(',', ' ').toStdString());
+                        double hz,db;
+                        if(in>>hz>>db)rows.emplace_back(hz,db);
+                    }
+                    if(!spatial::OmniRoom::measure(plan,rows))
+                        safe->localError=juce::String::fromUTF8("125 Hz~8 kHz 옥타브별 직접음 측정값을 확인하세요.");
+                    else {safe->localError.clear();safe->editPlan(plan);}
+                    if(safe)safe->refresh();
+                });
+        };
+    }
+    void commitPlan()
+    {
+        if(!editPlan||!read||!read().editable)return;
+        auto p=read().plan;
+        p.room=room.getSelectedId()-1;p.preset=preset.getSelectedId()-1;
+        p.content=content.getSelectedId()-1;p.immersive=strength.getSelectedId()==2;
+        p.measuredTail=tail.getToggleState();p.sendPercent=int(send.getValue());
+        if(p.output==Plan::inherited)p.output=read().xtc?Plan::xtcPair:Plan::direct;
+        if(p.valid())editPlan(p);
+    }
     juce::Label label,levelLabel,status;juce::ComboBox format;juce::TextButton refreshButton,windowsSound;
     juce::ToggleButton xtc,downmix;juce::ComboBox presentation;juce::Slider level;juce::String localError;
     juce::ToggleButton tracking;juce::ComboBox trackingDistance;

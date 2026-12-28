@@ -1,4 +1,5 @@
 #pragma once
+#include "ListeningPlan.h"
 #include "JuceIncludes.h"
 #include "HeadphoneItdPolicy.h"
 #include "HeadphoneRoomSimulation.h"
@@ -125,6 +126,7 @@ struct SpatialConfiguration
     LayoutKind listeningLayout = LayoutKind::surround71;
     std::optional<LayoutKind> secondaryListeningLayout;
     LayoutKind speakerLayout = LayoutKind::stereo;
+    ListeningPlan listening;
     int inputCount = 16;
     double earSpacingCm = 17.5;
     double speakerDistanceMetres = 1.0;
@@ -317,6 +319,26 @@ inline juce::var serialise(const SpatialConfiguration& c)
         p->setProperty("bassTargetChannel",prep.bassTargetChannel);o->setProperty("brirPreparation",p);
     }
     if(c.secondaryListeningLayout)o->setProperty("secondaryListeningLayout",(int)*c.secondaryListeningLayout);
+    const auto& plan=c.listening;
+    if(plan.output!=ListeningPlan::inherited || plan.room || plan.calibrated || plan.preset!=1 || plan.content || plan.immersive || !plan.measuredTail || plan.sendPercent!=100)
+    {
+        auto* p=new juce::DynamicObject;
+        o->setProperty("listeningPlan",juce::var(p));
+        p->setProperty("version",1);
+        p->setProperty("room",plan.room);
+        p->setProperty("preset",plan.preset);
+        p->setProperty("output",plan.output);
+        p->setProperty("content",plan.content);
+        p->setProperty("sendPercent",plan.sendPercent);
+        p->setProperty("immersive",plan.immersive);
+        p->setProperty("measuredTail",plan.measuredTail);
+        if(plan.calibrated)
+        {
+            juce::Array<juce::var> bands;
+            for(auto level:plan.omniDb)bands.add(double(level));
+            p->setProperty("omniDb",bands);
+        }
+    }
     o->setProperty("upmixMode",(int)c.upmixMode);
     if(c.upmixBypassed)o->setProperty("upmixBypassed",true);
     o->setProperty("upmixInstalled",c.upmixInstalled);
@@ -600,6 +622,27 @@ inline bool deserialise(const juce::var& v,SpatialConfiguration& result,juce::St
     if(v.hasProperty("upmixBypassed")&&!v["upmixBypassed"].isBool())
     {error="Invalid Upmix bypass switch.";return false;}
     c.upmixBypassed=v.hasProperty("upmixBypassed")&&(bool)v["upmixBypassed"];
+    c.listening={};
+    if(v.hasProperty("listeningPlan"))
+    {
+        const auto p=v["listeningPlan"];
+        auto& plan=c.listening;
+        plan.room=(int)p["room"];
+        plan.preset=(int)p.getProperty("preset",1);
+        plan.output=(int)p["output"];
+        plan.content=(int)p["content"];
+        plan.sendPercent=(int)p.getProperty("sendPercent",100);
+        plan.immersive=(bool)p["immersive"];
+        plan.measuredTail=(bool)p.getProperty("measuredTail",true);
+        if(p.hasProperty("omniDb"))
+        {
+            const auto bands=p["omniDb"];
+            if(bands.size()!=7){error="Expected seven Omni bands.";return false;}
+            for(int i=0;i<7;++i)plan.omniDb[(size_t)i]=(float)bands[i];
+            plan.calibrated=true;
+        }
+        if((int)p["version"]!=1||!plan.valid()){error="Invalid listening plan.";return false;}
+    }
     c.upmixMode=v.hasProperty("upmixMode")?(UpmixMode)(int)v["upmixMode"]:UpmixMode::legacyRouting;
     if(v.hasProperty("upmixInstalled")&&!v["upmixInstalled"].isBool())
     {error="Invalid installed Upmix state.";return false;}

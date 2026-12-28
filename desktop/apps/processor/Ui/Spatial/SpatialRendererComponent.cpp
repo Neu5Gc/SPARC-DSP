@@ -520,6 +520,19 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
         resized();
     };
 
+    listeningPlan=configuration.listening;
+    listeningControls.editPlan=[this](ListeningPlan plan)
+    {
+        if(!isEnabled()||pending)return;
+        listeningPlan=plan;
+        const bool phones=destination.getSelectedId()==1;
+        if(plan.physicalDirect(phones))editConventionalPlayback();
+        else
+        {
+            const bool xtc=plan.output==ListeningPlan::xtcPair;
+            editListeningSelection(xtc&&configuration.inputCount==2,xtc);
+        }
+    };
     listeningControls.read=[this]{return listeningSelection();};
     listeningControls.onPreferredHeightChanged=[this]{resized();};
     listeningControls.editWindowsFormat=[this](avr::WindowsInputFormat f){if(editWindowsInput)editWindowsInput(f);};
@@ -756,7 +769,7 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     candidates.setComponentID("renderer.candidate");inputs.setComponentID("renderer.input");directions.setComponentID("renderer.direction");applyButton.setComponentID("renderer.apply");keepEq.setComponentID("renderer.keepEq");
     mode.setComponentID("renderer.fieldMode");destination.setComponentID("renderer.destination");
     details.setMultiLine(true);details.setReadOnly(true);details.setScrollbarsShown(true);details.setColour(juce::TextEditor::backgroundColourId,ui::bodyColour());details.setColour(juce::TextEditor::textColourId,ui::textColour());
-    candidates.onChange=[this]{updatePreview();updateEnabled();};inputs.onChange=[this]{updateEnabled();updatePreview();scheduleApply();};destination.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();if(!workbenchMode&&destination.getSelectedId()==2&&onOutputToolsActivated)onOutputToolsActivated();};mode.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();};
+    candidates.onChange=[this]{updatePreview();updateEnabled();};inputs.onChange=[this]{updateEnabled();updatePreview();scheduleApply();};destination.onChange=[this]{updateEnabled();updatePreview();resized();scheduleApply();if(!workbenchMode&&destination.getSelectedId()==2&&onOutputToolsActivated)onOutputToolsActivated();};mode.onChange=[this]{listeningPlan.output=ListeningPlan::inherited;updateEnabled();updatePreview();resized();scheduleApply();};
     processing.onChange=[this]{if(!isEnabled()||pending)return;if(processing.getSelectedId()==4){editConventionalPlayback();return;}invalidHeadphoneBed=false;listeningBypass=false;updateEnabled();updatePreview();resized();scheduleApply();};
     directions.onChange=[this]{updatePreview();scheduleApply();};directPolicy.onChange=[this]{updateEnabled();resized();scheduleApply();};length.onChange=timing.onChange=pcmOrder.onChange=[this]{scheduleApply();};
     decoderReference.onChange=[this]{updateEnabled();resized();scheduleApply();};
@@ -1128,6 +1141,7 @@ void SpatialRendererComponent::syncFieldControls(bool force)
     // The configured JUCE Button ignores setToggleState while disabled. Keep
     // the model value current, then force a quiet widget sync after unlocking.
     const auto toggle=[force](juce::ToggleButton& c,bool v){syncControl(c,v,force,[&]{if(c.isEnabled())c.setToggleState(v,juce::dontSendNotification);else c.getToggleStateValue()=v;});};
+    if(force||!controlEditsPending)listeningPlan=configuration.listening;
     const int processingSource=configuration.stereoListening?2:configuration.rendererMode==RendererMode::spatial||configuration.rendererMode==RendererMode::legacy?2:4;
     syncControl(processing,processingSource,force,[&]
     {invalidHeadphoneBed=processingSource==4&&configuration.destination==RenderDestination::headphones;processing.setSelectedId(processingSource,juce::dontSendNotification);});
@@ -1180,7 +1194,7 @@ void SpatialRendererComponent::syncFieldControls(bool force)
     listeningControls.refresh();
 }
 ListeningSelection SpatialRendererComponent::listeningSelection() const
-{ListeningSelection s{listeningStereo,speakerXtc.getToggleState(),destination.getSelectedId()==1,isEnabled()&&!pending,readAtmosGain?readAtmosGain():0.0};s.spatialBypassed=listeningBypass;s.stereoXtc=listeningStereoXtc;s.stereoXtcTracking=listeningTracking;s.trackingDistanceMetres=listeningDistance;s.bedDirect=processing.getSelectedId()==4||invalidHeadphoneBed;s.measuredYawCount=(int)configuration.measuredYawPoses.size();if(readWindowsInput)readWindowsInput(s);return s;}
+{ListeningSelection s{listeningStereo,speakerXtc.getToggleState(),destination.getSelectedId()==1,isEnabled()&&!pending,readAtmosGain?readAtmosGain():0.0};s.plan=listeningPlan;s.spatialBypassed=listeningBypass;s.stereoXtc=listeningStereoXtc;s.stereoXtcTracking=listeningTracking;s.trackingDistanceMetres=listeningDistance;s.bedDirect=processing.getSelectedId()==4||invalidHeadphoneBed;s.measuredYawCount=(int)configuration.measuredYawPoses.size();if(readWindowsInput)readWindowsInput(s);return s;}
 bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool speakerXtcChoice)
 {
     const auto target=headphones?RenderDestination::headphones:RenderDestination::speakers;
@@ -1236,6 +1250,8 @@ bool SpatialRendererComponent::selectPlaybackDestination(bool headphones,juce::S
 void SpatialRendererComponent::editListeningSelection(bool stereo,bool xtc)
 {
     if(!isEnabled()||pending)return;
+    if(xtc)listeningPlan.output=ListeningPlan::xtcPair;
+    else if(listeningPlan.output==ListeningPlan::xtcPair)listeningPlan.output=ListeningPlan::direct;
     if(xtc&&destination.getSelectedId()==1)
     {
         // Keep the draft valid even if XTC is turned off, the destination is
@@ -1261,6 +1277,7 @@ void SpatialRendererComponent::editListeningSelection(bool stereo,bool xtc)
 void SpatialRendererComponent::editConventionalPlayback()
 {
     if(!isEnabled()||pending||destination.getSelectedId()==1)return;
+    listeningPlan.output=ListeningPlan::direct;
     invalidHeadphoneBed=false;listeningBypass=listeningStereo=listeningStereoXtc=listeningTracking=false;
     if(speakerXtc.isEnabled())speakerXtc.setToggleState(false,juce::dontSendNotification);else speakerXtc.getToggleStateValue()=false;
     processing.setSelectedId(4,juce::dontSendNotification);candidates.setSelectedId(1,juce::dontSendNotification);
@@ -1354,6 +1371,21 @@ bool SpatialRendererComponent::requestApply(juce::String& error,bool regenerateV
         next.scene.sources.clear();
         if(inputs.getSelectedId()==2)next.scene.sources=pcmScene(2,false);
         else {const auto catalogue=channelCatalogue();const int at=findChannel(catalogue,directions.getText().toStdString());if(at<0)return reject("Choose an object direction.");const auto& d=catalogue.channels[(size_t)at];next.scene.sources.push_back({"Object 1",0,SceneSourceKind::object,{d.azimuthDegrees,d.elevationDegrees,1},1,0});}
+    }
+    next.listening=listeningPlan;
+    if(next.listening.output!=ListeningPlan::inherited)
+    {
+        if(next.speakerXtcEnabled)next.listening.output=ListeningPlan::xtcPair;
+        else if(processing.getSelectedId()==4||next.listening.output==ListeningPlan::xtcPair)
+            next.listening.output=ListeningPlan::direct;
+        if(next.listening.upmix()&&next.inputCount<2)return reject("Upmix requires FL and FR.");
+        if(!next.stereoListening&&!next.spatialBypassed)
+        {
+            next.field.mode=0;
+            next.continuousBrir=false;
+            if(next.listening.room&&next.listening.canDesign(next.destination==RenderDestination::headphones)&&!next.listening.calibrated)
+                return reject(juce::String::fromUTF8("방 가공을 적용하려면 1점 Omni 직접음 응답을 불러오세요."));
+        }
     }
     // Validate the native playback projection without replacing the editable input settings.
     SpatialConfiguration checked;if(!deserialise(serialise(nativeValidationInput(next)),checked,error))return reject(error);

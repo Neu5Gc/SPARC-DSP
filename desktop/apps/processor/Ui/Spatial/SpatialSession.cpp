@@ -1760,7 +1760,8 @@ void SpatialSession::editRendererControls(const spatial::SpatialConfiguration& n
         &&!impl->busy&&!impl->startupPending&&!impl->autoApplyPending&&!impl->autoRoutingApplyPending
         &&juce::JSON::toString(spatial::serialise(next))==juce::JSON::toString(spatial::serialise(impl->state)))return;
     const auto& old=impl->state;
-    const bool modeChanged=old.rendererMode!=next.rendererMode||old.stereoListening!=next.stereoListening
+    const bool modeChanged=old.listening.output!=next.listening.output||old.listening.room!=next.listening.room
+        ||old.rendererMode!=next.rendererMode||old.stereoListening!=next.stereoListening
         ||old.headphoneRoom.mode!=next.headphoneRoom.mode||old.speakerXtcEnabled!=next.speakerXtcEnabled;
     impl->state=next;impl->changed(false,"Renderer controls",modeChanged);
 }

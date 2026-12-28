@@ -466,9 +466,12 @@ struct AudioEngineTestAccess
 };
 }
 #include "BuiltinPlayerTest.h"
+// Three-tier UI, graph and realtime regression cases.
+#include "ListeningPlanTest.h"
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    if(argc==2 && xtc::test::runListeningTest(argv[1]))return 0;
     auto engine=std::make_unique<xtc::AudioEngine>();
     if(argc==2 && !std::strcmp(argv[1],"--builtin-player"))
         xtc::AudioEngineTestAccess::builtin(*engine);

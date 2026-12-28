@@ -228,6 +228,14 @@ if(BUILD_TESTING AND MSVC)
         xtc_core sparc_spatial_runtime ${XTC_COMMON_JUCE_LIBS} sparc_virtual_avr ole32 uuid)
     set_target_properties(rdapp PROPERTIES OUTPUT_NAME AudioEngineRdIntegrationTest)
     xtc_apply_common_definitions(rdapp)
+    add_custom_command(TARGET rdapp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/AizuEleWOF@48000.sofa" "$<TARGET_FILE_DIR:rdapp>"
+        VERBATIM)
+    foreach(case IN ITEMS listening_plan enveloping21 omni_room)
+        add_test(NAME desktop_${case} COMMAND rdapp --${case})
+        set_tests_properties(desktop_${case} PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
+    endforeach()
     add_test(NAME desktop_builtin_player COMMAND rdapp --builtin-player)
     set_tests_properties(desktop_builtin_player PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 endif()

@@ -1137,12 +1137,16 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
         if(!config.spatialBypassed&&!candidate.measuredYaw&&!candidate.trackedStereo&&!candidate.physicalXtc)
         {
             nextGen=std::make_unique<NextGenSpatial>();
-            nextGen->prepare(candidate.sceneBasis,config.stereoListening||candidate.matrixInputs==2);
+            if(!nextGen->prepare(candidate.sceneBasis,config.stereoListening||candidate.matrixInputs==2,config.listening))
+            {error="Upmix requires front left and right directions.";return false;}
             runtime->nextGen=nextGen.get();
         }
+        if(config.listening.upmix()&&!config.spatialBypassed&&(!nextGen||!nextGen->expandsBed()))
+        {error="Upmix cannot run with a tracked stereo or XTC output.";return false;}
         upmixBypassRequested.store(config.upmixBypassed);
         description=std::move(candidate);blockCapacity=block;sceneRuntime=std::move(runtime);
         latency=sceneRuntime->latencySamples()+description.referenceDelaySamples;warmup=sceneRuntime->warmupSamples();
+        if(nextGen&&nextGen->expandsBed()){latency+=EnvelopingBus::delay;warmup+=EnvelopingBus::delay;}
         stages={};stages[0].state=stages[2].state=4; // Included in the compiled Scene; not independently timed.
         stages[3].state=description.configuration.rawHeadphoneEqEnabled
             &&description.configuration.postEq.enabled&&description.configuration.destination==RenderDestination::headphones?4:0;
@@ -1273,7 +1277,8 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
     if(!host&&!inputBus.pluginHost()&&candidate.configuration.rendererMode==RendererMode::legacy)
     {
         nextGen=std::make_unique<NextGenSpatial>();
-        nextGen->prepare(makeLayout(candidate.configuration.virtualLayout),candidate.configuration.inputCount==2);
+        if(!nextGen->prepare(makeLayout(candidate.configuration.virtualLayout),candidate.configuration.inputCount==2,candidate.configuration.listening))
+        {error="Upmix requires front left and right directions.";return false;}
     }
     plugin=std::move(host);description=std::move(candidate);blockCapacity=block;
     pluginOutput.setSize(description.matrixInputs,block);virtualBus.setSize(description.virtualChannels,block);earBus.setSize(4,block);physical.setSize(description.physicalOutputs,block);
@@ -1283,7 +1288,7 @@ bool SpatialGraph::prepare(SpatialGraphDesign candidate,int block,std::unique_pt
     const int inputLatency=description.configuration.rawBrirPlayback?inputBus.latencySamples():upmix.latencySamples();
     const int matrixLatency=inputLatency
         +(directSpeakers?0:binaural.latencySamples())+outputMatrix.latencySamples();
-    latency=matrixLatency+description.referenceDelaySamples+(plugin?plugin->latencySamples():0);
+    latency=matrixLatency+description.referenceDelaySamples+(nextGen&&nextGen->expandsBed()?EnvelopingBus::delay:0)+(plugin?plugin->latencySamples():0);
     stages={};
     stages[0].latencySamples=inputLatency+(plugin?plugin->latencySamples():0);
     stages[1].latencySamples=(directSpeakers?0:binaural.latencySamples())+description.targetReferenceSamples;

@@ -1,5 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
+#include "EnvelopingBus.h"
 #include "Spatialization/DualPathUpmixer.h"
 #include "Spatialization/Fine32DynamicRenderer.h"
 #include "Spatialization/SphericalHrtfBank.h"
@@ -33,6 +34,7 @@ class NextGenSpatial
         }
     };
     Stream up, ears;
+    std::unique_ptr<EnvelopingBus> enveloping;
     DualPathUpmixer mixer;
     std::vector<Fine> voices;
     std::vector<std::array<double,3>> directions;
@@ -59,17 +61,23 @@ class NextGenSpatial
         }
     }
 public:
-    void prepare(const SpatialLayout& layout,bool stereoInput)
+    bool prepare(const SpatialLayout& layout,bool stereoInput,ListeningPlan plan={})
     {
-        if(layout.channels.empty()||layout.channels.size()>maximumVirtualChannels)return;
+        if(layout.channels.empty()||layout.channels.size()>maximumVirtualChannels)return !plan.upmix();
         channels=int(layout.channels.size());
-        canUpmix=stereoInput&&mixer.prepare(48000,layout);
+        if(plan.upmix())
+        {
+            enveloping=std::make_unique<EnvelopingBus>();
+            if(!enveloping->prepare(layout,plan)){enveloping.reset();return false;}
+        }
+        canUpmix=plan.output==ListeningPlan::inherited&&stereoInput&&mixer.prepare(48000,layout);
         voices.resize(layout.channels.size());
         for(const auto& d:layout.channels)
         {
             const double a=juce::degreesToRadians(d.azimuthDegrees), e=juce::degreesToRadians(d.elevationDegrees);
             directions.push_back({std::cos(a)*std::cos(e),std::sin(a)*std::cos(e),std::sin(e)});
         }
+        return true;
     }
     // Control thread, once per graph while callback ownership is held.
     void install(const std::shared_ptr<const Fine32PackedBank>& prepared) noexcept
@@ -82,10 +90,12 @@ public:
     {
         useUpmix=dual; useFine=fine; rotation=listener;
     }
-    void reset() noexcept { up={}; ears={}; }
+    bool expandsBed() const noexcept {return enveloping!=nullptr;}
+    void reset() noexcept { if(enveloping)enveloping->reset(); up={}; ears={}; }
 
     void upmix(const juce::AudioBuffer<float>& source,juce::AudioBuffer<float>& bus,int count) noexcept
     {
+        if(enveloping){enveloping->process(bus,count);return;}
         if(!canUpmix||source.getNumChannels()<2||bus.getNumChannels()!=channels)return;
         if(!up.running&&useUpmix)mixer.reset();
         if(!up.start(useUpmix,hop+DualPathUpmixer::latencySamples))return;

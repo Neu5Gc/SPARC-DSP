@@ -144,6 +144,7 @@ private:
     PerceptualFieldSettings readFieldControls() const;
     SpatialConfiguration decoderReferenceDraft() const;
     SpatialConfiguration& configuration;
+    ListeningPlan listeningPlan;
     juce::String lastPreparationReport;
     juce::ThreadPool pool{1};
     std::shared_ptr<Load> pending;

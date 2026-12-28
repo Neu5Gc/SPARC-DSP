@@ -1,4 +1,5 @@
 #include "SpatialGraph.h"
+#include "Spatialization/OmniRoom.h"
 #include "RendererOutputComposition.h"
 #include "PreparedBrirSourceCache.h"
 #include "Spatialization/ResponseDefaults.h"
@@ -70,6 +71,58 @@ SpeakerDirection outputDirection(const OutputChannelConfig& o,int index)
     else if(named>=0){const auto id=d.id;d=catalogue.channels[(size_t)named];d.id=id;d.isLfe=false;}
     else throw std::runtime_error("A speaker needs an explicit position or a known position preset.");
     return d;
+}
+// Fit off-ring directions only from supported SOFA anchors. Never label a
+// 45-degree or overhead estimate as a measured response.
+Paths listeningDecoder(const SpatialLayout& layout,double spacing,juce::String& report,
+                       const std::function<bool()>& cancel)
+{
+    SpatialSharedHrtfSettings settings;
+    settings.earSpacingCm=spacing;
+    settings.commonDistanceMetres=1;
+    auto anchors=layout;
+    std::erase_if(anchors.channels,[](const auto& ch){
+        const auto e=ch.elevationDegrees;
+        return ch.isLfe||(e!=-30&&e!=0&&e!=30);
+    });
+    const bool interpolate=std::any_of(layout.channels.begin(),layout.channels.end(),[](const auto& ch){
+        const auto e=ch.elevationDegrees;
+        return !ch.isLfe&&e!=-30&&e!=0&&e!=30;
+    });
+    if(interpolate)
+    {
+        anchors=makeLayout(LayoutKind::combined);
+        std::erase_if(anchors.channels,[](const auto& ch){return ch.isLfe||ch.elevationDegrees>30;});
+    }
+    auto bank=buildSpatialSharedHrtfs(anchors,settings,cancel);
+    if(!bank)throw std::runtime_error(bank.error.toStdString());
+    ContinuousHrtfField::Build model;
+    if(interpolate)
+    {
+        ContinuousHrtfField::Settings params;
+        params.earSpacingCm=spacing;
+        model=ContinuousHrtfField::create(bank.responses,params,cancel);
+        if(!model)throw std::runtime_error(model.error.toStdString());
+        report+=model.field->summary();
+    }
+    Paths decode;
+    for(int i=0;i<int(layout.channels.size());++i)
+    {
+        const auto& ch=layout.channels[i];
+        if(ch.isLfe)continue;
+        if(interpolate)
+        {
+            auto h=model.field->query(ch.azimuthDegrees,ch.elevationDegrees);
+            if(!h)throw std::runtime_error(h.error.toStdString());
+            for(int ear=0;ear<2;++ear)decode.push_back({i,ear,std::move(h.response.ears[ear])});
+        }
+        else
+        {
+            const auto index=findChannel(anchors,ch.id);
+            for(int ear=0;ear<2;++ear)decode.push_back({i,ear,bank.responses.at(index).ears[ear]});
+        }
+    }
+    return decode;
 }
 Paths stereoIdentity(){return {{0,0,{1}},{1,1,{1}}};}
 }
@@ -216,14 +269,24 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         {
             result.sceneBasis=makeLayout(c.virtualLayout);
             if(findChannel(result.sceneBasis,"LFE")<0)result.sceneBasis.channels.push_back({"LFE","LFE content",0,0,1,true});
-            auto sofa=shared_dummy_head::loadBuiltInSofaSource();if(!sofa)throw std::runtime_error(sofa.error.toStdString());
-            SpatialSharedHrtfSettings settings;settings.earSpacingCm=c.earSpacingCm;settings.commonDistanceMetres=1;
-            auto hrtfs=buildSpatialSharedHrtfs(sofa.source,result.sceneBasis,settings,cancel);if(!hrtfs)throw std::runtime_error(hrtfs.error.toStdString());
-            Paths decode;for(const auto& h:hrtfs.responses)
-            {const int in=findChannel(result.sceneBasis,h.direction.id.toStdString());if(in>=0&&!result.sceneBasis.channels[(size_t)in].isLfe)for(int ear=0;ear<2;++ear)decode.push_back({in,ear,h.ears[(size_t)ear]});}
+            Paths decode;
+            if(c.listening.output!=ListeningPlan::inherited)
+            {
+                if(c.listening.room!=ListeningPlan::redesign)
+                    decode=listeningDecoder(result.sceneBasis,c.earSpacingCm,result.report,cancel);
+            }
+            else
+            {
+                auto sofa=shared_dummy_head::loadBuiltInSofaSource();if(!sofa)throw std::runtime_error(sofa.error.toStdString());
+                SpatialSharedHrtfSettings settings;settings.earSpacingCm=c.earSpacingCm;settings.commonDistanceMetres=1;
+                auto hrtfs=buildSpatialSharedHrtfs(sofa.source,result.sceneBasis,settings,cancel);if(!hrtfs)throw std::runtime_error(hrtfs.error.toStdString());
+                for(const auto& h:hrtfs.responses)
+                {const int in=findChannel(result.sceneBasis,h.direction.id.toStdString());if(in>=0&&!result.sceneBasis.channels[(size_t)in].isLfe)for(int ear=0;ear<2;++ear)decode.push_back({in,ear,h.ears[(size_t)ear]});}
+            }
             auto field=prepareDirectionalField(result.sceneBasis,c.field,cancel);if(!field)throw std::runtime_error(field.error.toStdString());
-            for(int part=0;part<3;++part)parts[(size_t)part]=compose(field.components[(size_t)part],decode,cancel);
-            result.report="Built-in SOFA HRTF; fully parametric directional field.\n"+field.report;
+            if(!decode.empty())
+                for(int part=0;part<3;++part)parts[(size_t)part]=compose(field.components[(size_t)part],decode,cancel);
+            result.report+="Built-in SOFA HRTF; fully parametric directional field.\n"+field.report;
         }
         else
         {
@@ -264,6 +327,79 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             result.report="Conditioned BRIR source / retained virtual XTC preparation, compiled into the Scene endpoint plan.\n";
             // Keep useful preparation evidence, without the retired runtime-flow prose.
             const auto end=basis.report.indexOf("Scene -> common");result.report+=end>=0?basis.report.substring(0,end):basis.report.upToFirstOccurrenceOf("Source-room preparation ->",false,false);
+        }
+        if(c.listening.output!=ListeningPlan::inherited && ears && !plainStereo && c.listening.room)
+        {
+            const auto& plan=c.listening;
+            if(!plan.calibrated||!plan.valid())throw std::runtime_error("Load a gated one-point Omni response first.");
+            if(result.trackedField)throw std::runtime_error("Omni room preparation requires a fixed BRIR bank.");
+            const bool design=plan.room==ListeningPlan::redesign;
+            const bool measured=!c.virtualBrirs.empty();
+            if(!measured&&(!design||plan.measuredTail))throw std::runtime_error("Select a measured BRIR bank for this room.");
+            Matrix original;
+            for(auto& part:parts)for(auto& path:part)add(original,path.input,path.output,path.taps,1);
+            Matrix target;
+            if(design)
+            {
+                auto decode=listeningDecoder(result.sceneBasis,c.earSpacingCm,result.report,cancel);
+                result.referenceDelaySamples=ContinuousHrtfField::centreSample;
+                PerceptualFieldSettings recipe;
+                recipe.enabled=true;
+                recipe.mode=plan.measuredTail?2:3;
+                recipe.earlyDb=-10+2*plan.preset;
+                recipe.lateDb=-14+3*plan.preset;
+                auto field=prepareDirectionalField(result.sceneBasis,recipe,cancel);
+                if(!field)throw std::runtime_error(field.error.toStdString());
+                for(const auto& part:field.components)
+                    for(auto& path:compose(part,decode,cancel))
+                    {
+                        // LFE is derived once below from the finished ear transfers.
+                        if(result.sceneBasis.channels.at(path.input).isLfe)continue;
+                        add(target,path.input,path.output,path.taps,1);
+                    }
+            }
+            else target=original;
+            // One timing reference and level per source, shared by both ears.
+            // A new HRTF has a 512-sample guard, unlike many measured IRs.
+            auto arrival=[](const Matrix& bank,int input)
+            {
+                int peak=0;
+                float maximum=0;
+                for(int ear=0;ear<2;++ear)
+                {
+                    const auto path=bank.find({ear,input});
+                    if(path==bank.end())continue;
+                    const auto& taps=path->second;
+                    for(int n=0;n<int(taps.size());++n)
+                        if(std::abs(taps[n])>maximum){maximum=std::abs(taps[n]);peak=n;}
+                }
+                return std::pair{peak,maximum};
+            };
+            std::map<int,std::pair<int,float>> starts;
+            for(const auto& [key,ir]:target)
+                if(!starts.count(key.second))starts.emplace(key.second,arrival(target,key.second));
+            for(auto& [key,ir]:target)
+            {
+                check();
+                if(ir.empty())continue;
+                const auto [onset,level]=starts.at(key.second);
+                if(design&&plan.measuredTail)
+                {
+                    auto it=original.find(key);
+                    const auto [sourceStart,sourceLevel]=arrival(original,key.second);
+                    if(it==original.end()||int(it->second.size())<=sourceStart+2400||sourceLevel<1e-8f)
+                        throw std::runtime_error("Missing measured BRIR tail for "+result.sceneBasis.channels.at(key.second).id);
+                    const auto& source=it->second;
+                    std::vector<float> aligned(source.size()-sourceStart+onset);
+                    const float ratio=std::clamp(level/sourceLevel,.125f,8.f);
+                    for(size_t n=sourceStart;n<source.size();++n)aligned[n-sourceStart+onset]=source[n]*ratio;
+                    OmniRoom::join(ir,aligned,onset);
+                }
+                OmniRoom::shape(ir,plan,onset);
+            }
+            parts={};
+            parts[0]=flatten(std::move(target));
+            result.report+="One-point Omni EQ / room preset "+juce::String(plan.preset+1)+"\n";
         }
         // Preserve the actual authored ear field here, before either XTC path
         // and before endpoint component/band gains, headphone EQ or makeup.
