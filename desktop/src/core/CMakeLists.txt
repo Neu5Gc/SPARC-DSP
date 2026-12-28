@@ -277,7 +277,7 @@ target_sources(xtc_core PRIVATE
     Spatialization/NearfieldDistanceProcessor.h Spatialization/NearfieldDistanceProcessor.cpp
     Spatialization/DynamicVirtualRoomProcessor.h Spatialization/DynamicVirtualRoomProcessor.cpp
     Spatialization/BayesianHrtfSelector.h Spatialization/BayesianHrtfSelector.cpp
-    RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
+    RoomCorrection/HybridArtifact.cpp RoomCorrection/HybridRoom.cpp RoomCorrection/AutoRoomCalibrator.h RoomCorrection/AutoRoomCalibrator.cpp
     Xtc/Adaptive/AnchorXtcRenderer.h Xtc/Adaptive/AnchorXtcRenderer.cpp)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     set_property(SOURCE AdaptiveXtc/AsymmetricRoomXtcRenderer.cpp AdaptiveXtc/MultiListener3PersonXtcRenderer.cpp AdaptiveXtc/MasterFlagshipV2Renderer.cpp

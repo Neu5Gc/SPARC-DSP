@@ -222,6 +222,11 @@ Var curves (const Dataset& d, const Model& m, const Control& control)
 }
 }
 
+juce::MemoryBlock encodeArtifact(const juce::var& meta,const juce::MemoryBlock& payload)
+{
+    return encode(meta,payload);
+}
+
 Var design (const Var& payload, const juce::File& directory, const Control& control)
 {
     const auto request = directory.getChildFile ("request.json");

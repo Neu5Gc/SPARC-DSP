@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include "HybridRoom.h"
+#include <vector>
 
 namespace xtc::room
 {
@@ -56,6 +58,16 @@ public:
     static bool estimateArrival (const double* ir, int taps, const double* probe,
                                  int probeTaps, Arrival&) noexcept;
 
+    // Common-clock 48 kHz, 1 second per path, 3 ear pairs then Omni.
+    // Each site has FL, FR, SUB1, SUB2 in that order.
+    struct HybridResult {
+        hybrid::Plan plan;
+        double preDb=-300, omniBefore=0, omniAfter=0, modeHz=0;
+        static constexpr int taps=4096;
+        std::vector<float> fir; // output x input x taps
+    };
+    static Status solveHybrid(const float* const* paths,int count,int samples,bool active,HybridResult&);
+
     // Offline only. Averages repeats, fits EQ and searches all 273 LR4/AP pairs.
     // Requires >=3 seats, 3/6/12 channels and 2048..48000 taps. On failure the
     // result is cleared. Do not publish until the measurement succeeds.
@@ -70,12 +82,26 @@ public:
     using Profile = AutoRoomCalibrator::Profile;
     bool prepare (double sampleRate, int channels, bool redirectBass = true) noexcept;
     bool setConfig (const Profile&) noexcept;
+    // Independent stereo -> FL/FR/SUB1/SUB2 bank. No implicit mode switch.
+    bool setHybridConfig (const hybrid::Plan& plan) noexcept
+    {
+        if (!hybridBank.setConfig (plan)) return false;
+        hybridReady = true;
+        return true;
+    }
+    void resetHybrid() noexcept { hybridBank.reset(); }
+    bool processHybrid(const float* in,float* out,int frames) noexcept {
+        if(!hybridReady||!in||!out||in==out||frames<0)return false;
+        hybridBank.process(in,out,frames);return true;
+    }
     void reset () noexcept;
     // Interleaved floats, in-place supported. Redirection sums all inputs
     // (including LFE) before the sub filter. False leaves output untouched.
     bool process (const float* input, float* output, int frames) noexcept;
 
 private:
+    hybrid::Engine hybridBank{};
+    bool hybridReady=false;
     static constexpr int ringSize = 1024;
     static constexpr int capacity = AutoRoomCalibrator::maxChannels;
     struct alignas (16) Stage

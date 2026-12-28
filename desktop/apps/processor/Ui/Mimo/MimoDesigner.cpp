@@ -1,5 +1,6 @@
 #include "Mimo/DesignDefaults.h"
 #include "MimoDesigner.h"
+#include "RoomCorrection/HybridArtifact.h"
 #include "UiTheme.h"
 #include "ResponsePlotFrame.h"
 #include "UxLabKorean.h"
@@ -350,7 +351,22 @@ MimoDesigner::MimoDesigner(juce::var value,CaptureFactory capture,std::function<
     reference.setTooltip(source?juce::String::fromUTF8("현재 ORIR와 BRIR 양 귀의 도달 표식·상대 레벨을 소스 설계 기준으로 사용함을 확인합니다. 미확인 상태도 계산·검토는 가능하지만 적용은 차단됩니다. 확인은 파일을 정렬하거나 레벨을 바꾸는 작업이 아니며 물리 시간 측정을 대신하지 않습니다.")
         :juce::String::fromUTF8("선택한 측정의 공통 캡처 클록·레벨·직접음 도달 표식을 확인합니다. 확인과 각 위치의 시간 기준 검증이 모두 필요합니다. 미확인 결과는 계산·검토만 가능합니다."));
     description.setText(source?juce::String::fromUTF8("현재 ORIR → 전체 행렬 → BRIR 양 귀. 측정 BRIR 모드가 필요합니다. 생성할 때의 전처리 설정을 사용합니다. 물리 공간 검증과는 다릅니다."):juce::String::fromUTF8("현재 출력 보정 측정 → 선택한 위치·스피커 → 전체 행렬. 독립 학습·홀드아웃 측정의 검증이 필요하며 실제 청취 수용은 별도입니다."),juce::dontSendNotification);description.setJustificationType(juce::Justification::topLeft);
-    add.setButtonText(source?juce::String::fromUTF8("연결된 ORIR 사용"):juce::String::fromUTF8("현재 출력 보정 측정 추가"));add.onClick=[this]{this->capture();};
+    add.setButtonText(source?juce::String::fromUTF8("연결된 ORIR 사용"):juce::String::fromUTF8("측정 추가 · 2B…"));
+    add.onClick=[this,source]{
+        if(source){this->capture();return;}
+        juce::PopupMenu menu;
+        menu.addItem(1,juce::String::fromUTF8("현재 출력 보정 측정 추가"));
+        menu.addSectionHeader(juce::String::fromUTF8("2B · 48 kHz / 1초 / 28채널 WAV"));
+        menu.addSectionHeader(juce::String::fromUTF8("좌우 귀 3쌍 → Omni · 각 FL, FR, SUB1, SUB2 순서"));
+        menu.addItem(2,"Bass Control + Omni");
+        menu.addItem(3,juce::String::fromUTF8("Bass Control + Omni + 지원 서브 잔향 제어"));
+        juce::Component::SafePointer<MimoDesigner> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add),[safe](int id){
+            if(!safe)return;
+            if(id==1)safe->capture();
+            else if(id==2||id==3)safe->chooseHybrid(id==3);
+        });
+    };
     reference.getProperties().set("mimo.fullCaption",reference.getButtonText());
     reference.setDescription(reference.getButtonText()+" "+reference.getTooltip());
     reference.setTooltip(reference.getDescription());
@@ -482,6 +498,80 @@ void MimoDesigner::rebuildMeasurements()
     {const auto name=c["position"].toString()+" / "+c["speaker"].toString();measurementForm->field(name+juce::String::fromUTF8(" | 직접음 도달"),c,"arrival_sample","number",32,524286,1,{},[this]{changed(true);});measurementForm->field(name+juce::String::fromUTF8(" | 직접음 구간 끝"),c,"direct_end_sample","integer",33,524288,1,{},[this]{changed(true);});}
     updateGenerateAvailability();resized();
 }
+void MimoDesigner::chooseHybrid(bool active)
+{
+    if(capturing||applying||job.status().running)return;
+    hybridChooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("2B · 28채널 측정 IR"),juce::File(),"*.wav");
+    juce::Component::SafePointer<MimoDesigner> safe(this);
+    hybridChooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+      [safe,active](const auto& picker){
+        auto file=picker.getResult();
+        if(!safe||!file.existsAsFile())return;
+        juce::PopupMenu confirm;
+        confirm.addSectionHeader(juce::String::fromUTF8("2B 전용 · 기존 설계 옵션은 사용하지 않습니다."));
+        confirm.addItem(1,juce::String::fromUTF8("공통 시간·레벨과 채널 순서를 확인했습니다 · 계산"));
+        confirm.addItem(2,juce::String::fromUTF8("취소"));
+        confirm.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&safe->add),
+            [safe,file,active](int id){if(safe&&id==1)safe->startHybrid(file,active);});
+      });
+}
+
+void MimoDesigner::startHybrid(const juce::File& file,bool active)
+{
+    if(capturing||applying||job.status().running)return;
+    stopTimer();
+    capturing=true;
+    beginOperation(juce::String::fromUTF8("2B 측정 분석 및 좌석별 필터 검증 중"));
+    captureStop=std::make_shared<std::atomic<bool>>(false);
+    const auto token=captureStop;
+    const auto generation=++captureGeneration;
+    const auto edit=revision;
+    const auto directory=managedDirectory.getChildFile("jobs").getChildFile(juce::Uuid().toString());
+    add.setEnabled(false);
+    stop.setEnabled(true);
+    apply.setEnabled(false);
+    updateGenerateAvailability();
+    juce::Component::SafePointer<MimoDesigner> safe(this);
+    juce::Thread::launch([safe,token,generation,edit,directory,file,active]{
+        juce::var result;
+        juce::String error;
+        try {result=room::designHybrid(file,directory,active);}
+        catch(const std::exception& e){error=e.what();}
+        catch(...){error="2B measurement failed.";}
+        juce::MessageManager::callAsync([safe,token,generation,edit,result,error,active]{
+            if(!safe||token->load()||generation!=safe->captureGeneration)return;
+            auto& editor=*safe.getComponent();
+            editor.capturing=false;
+            editor.endOperation();
+            editor.add.setEnabled(true);
+            editor.stop.setEnabled(false);
+            editor.updateGenerateAvailability();
+            if(editor.revision!=edit||error.isNotEmpty()){
+                editor.status.setText(error.isNotEmpty()?error:juce::String::fromUTF8("설정 변경으로 취소됨"),juce::dontSendNotification);
+                return;
+            }
+            editor.generatedRevision=edit;
+            editor.generationKey=mimo::designKey(editor.recipe);
+            editor.review=result;
+            editor.curveSelection.clear(juce::dontSendNotification);
+            editor.curves->setVisible(false);
+            editor.phaseDisplay.setVisible(false);
+            editor.curveSelection.setVisible(false);
+            const auto summary=juce::String(active?"2B Bass + Omni + ART":"2B Bass + Omni")
+                +" / "+result["crossover_hz"].toString()+" Hz / Omni ERB "
+                +juce::String((double)result["omni_before"],2)+" -> "+juce::String((double)result["omni_after"],2)
+                +" dB / pre "+juce::String((double)result["pre_db"],1)+" dB";
+            editor.status.setText(summary,juce::dontSendNotification);
+            editor.report.setText(summary+juce::String::fromUTF8("\nFL / FR → FL / FR / SUB1 / SUB2\n두 SUB는 보정 전용입니다. 별도 LFE 입력은 대체됩니다.\nSUB2 지연(샘플) ")
+                +result["path_delays_samples"][7].toString()+" / "+juce::String(100*(double)result["sub2_fraction"],0)
+                +"% / "+result["sub2_sign"].toString()+juce::String::fromUTF8("\n물리 출력은 실측 검증이 필요합니다."),false);
+            editor.tabs.setCurrentTabIndex(2);
+            editor.resized();
+            editor.apply.setEnabled(editor.canApply());
+        });
+    });
+}
+
 void MimoDesigner::capture()
 {
     if(capturing||applying||!captureFactory)return;auto work=captureFactory();if(!work)return;
@@ -540,6 +630,9 @@ void MimoDesigner::timerCallback()
 void MimoDesigner::reviewResult(const juce::var& result)
 {
     const auto previousRecipe=mimo::fingerprint(recipe);
+    curves->setVisible(true);
+    phaseDisplay.setVisible(true);
+    curveSelection.setVisible(true);
     review=mimo::copy(result);curveSelection.clear(juce::dontSendNotification);int i=1;
     if(review["curves"].isArray())for(const auto& c:*review["curves"].getArray())curveSelection.addItem(c["position"].toString()+" / "+c["input"].toString(),i++);
     curveSelection.setSelectedId(1,juce::sendNotificationSync);
@@ -780,6 +873,7 @@ void MimoDesigner::resized()
         curveSelection.setBounds(b.removeFromTop(34));b.removeFromTop(6);phaseDisplay.setBounds(b.removeFromTop(34));
     }
     b.removeFromTop(8);const bool wide=b.getWidth()>=1150;
+    if(review["origin_kind"].toString()=="hybrid_room"){report.setBounds(b.reduced(8));return;}
     if(!embedded&&wide){report.setBounds(b.removeFromRight(juce::jlimit(400,600,b.getWidth()/3)).reduced(4));curves->setBounds(b.reduced(4));}
     else{curves->setBounds(b.removeFromTop(curves->preferredHeight(b.getWidth())).reduced(4));b.removeFromTop(8);report.setBounds(b.reduced(4));}
     requestPreferredSizeUpdate();

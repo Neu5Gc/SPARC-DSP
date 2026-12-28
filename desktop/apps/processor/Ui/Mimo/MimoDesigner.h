@@ -44,6 +44,9 @@ private:
     void updateGenerateAvailability();
     void rebuildMeasurements();
     void capture();
+    void chooseHybrid(bool active);
+    void startHybrid(const juce::File&,bool active);
+    std::unique_ptr<juce::FileChooser> hybridChooser;
     void generate();
     void reviewResult(const juce::var&);
     void restoreReview();
