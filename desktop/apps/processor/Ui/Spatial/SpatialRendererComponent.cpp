@@ -524,13 +524,16 @@ SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):conf
     listeningControls.editPlan=[this](ListeningPlan plan)
     {
         if(!isEnabled()||pending)return;
+        // Editing a room within XTC must keep the current FL/FR-only draft.
+        const bool keepXtc=listeningPlan.output==ListeningPlan::xtcPair
+            || (listeningPlan.output==ListeningPlan::inherited&&speakerXtc.getToggleState());
         listeningPlan=plan;
         const bool phones=destination.getSelectedId()==1;
         if(plan.physicalDirect(phones))editConventionalPlayback();
         else
         {
             const bool xtc=plan.output==ListeningPlan::xtcPair;
-            editListeningSelection(xtc&&configuration.inputCount==2,xtc);
+            editListeningSelection(xtc&&(keepXtc?listeningStereo:configuration.inputCount==2),xtc);
         }
     };
     listeningControls.read=[this]{return listeningSelection();};

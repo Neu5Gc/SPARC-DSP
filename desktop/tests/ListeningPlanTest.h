@@ -1,5 +1,5 @@
 #pragma once
-#include "Ui/Spatial/ListeningControls.h"
+#include "Ui/Spatial/SpatialRendererComponent.h"
 #include "Audio/Spatial/NextGenSpatial.h"
 #include "MimoTestWav.h"
 #include "Audio/Spatial/SpatialGraph.h"
@@ -37,6 +37,31 @@ inline void listeningTest()
     CHECK(restored.listening.content==2&&restored.listening.omniDb[6]==3);
     menu->setSelectedId(3,juce::sendNotificationSync);
     CHECK(plan.output==ListeningPlan::xtcPair&&!ui.findChildWithID("listening.content")->isVisible());
+    SpatialConfiguration pair;
+    pair.inputCount=2;
+    pair.destination=RenderDestination::headphones;
+    auto renderer=std::make_unique<SpatialRendererComponent>(pair);
+    renderer->editListeningSelection(true,true);
+    renderer->editDownmix(true);
+    auto findRoom=[](auto& self,juce::Component& root)->juce::ComboBox*
+    {
+        if(auto* room=dynamic_cast<juce::ComboBox*>(root.findChildWithID("listening.room")))return room;
+        for(auto* child:root.getChildren())if(auto* found=self(self,*child))return found;
+        return nullptr;
+    };
+    auto* room=findRoom(findRoom,*renderer);
+    CHECK(room&&room->isEnabled());
+    for(int id:{2,3,1})
+    {
+        const auto before=renderer->listeningSelection();
+        CHECK(before.xtc&&!before.stereo);
+        room->setSelectedId(id,juce::sendNotificationSync);
+        const auto after=renderer->listeningSelection();
+        std::fprintf(stderr,"inputs=2 XTC room=%d->%d downmix=%d->%d stereoOnly=%d->%d\n",
+            before.plan.room,after.plan.room,!before.stereo,!after.stereo,before.stereo,after.stereo);
+        CHECK(after.plan.room==id-1&&after.xtc&&after.stereo==before.stereo);
+    }
+    renderer->keepReviewSelectionAsDraft();
     plan.preset=9;
     CHECK(!deserialise(serialise(config),restored,error));
 }
@@ -92,6 +117,55 @@ inline void roomGraphTest(ListeningPlan plan)
         if(!design)std::fprintf(stderr,"%s\n",design.error.toRawUTF8());
         CHECK(design);
         if(mode==3)CHECK(design.sceneBasis.channels.size()==22);
+        if(mode==1||mode==2)
+        {
+            auto transfer=[&](double d,double e,double l)
+            {
+                auto routes=routing;
+                for(auto& out:routes.outputChannels)
+                {
+                    out.endpoint.direct=d;
+                    out.endpoint.early=e;
+                    out.endpoint.late=l;
+                }
+                const auto isolated=designUnifiedSceneGraph(config,routes,{},{});
+                if(!isolated)std::fprintf(stderr,"%s\n",isolated.error.toRawUTF8());
+                CHECK(isolated);
+                for(const auto& path:isolated.outputs)
+                    if(path.input==0&&path.output==0)return path.taps;
+                CHECK(false);
+                return std::vector<float>{};
+            };
+            auto energy=[](const auto& taps,size_t first)
+            {
+                double sum=0;
+                for(size_t i=first;i<taps.size();++i)sum+=double(taps[i])*taps[i];
+                return sum;
+            };
+            const auto direct=transfer(1,0,0);
+            const auto tail=energy(direct,3840);
+            std::fprintf(stderr,"room=%d FL->L 1/0/0 n>=3840 energy=%.12g taps=%zu\n",mode,tail,direct.size());
+            CHECK(energy(direct,0)>1e-6&&tail<1e-12);
+            const auto early=transfer(0,1,0),late=transfer(0,0,1);
+            CHECK(energy(early,0)>1e-8&&energy(late,3840)>1e-8);
+            if(mode==1)
+            {
+                // Preparation can prepend a guard. Measure from the FL peak.
+                const auto onset=std::max_element(direct.begin(),direct.end(),
+                    [](float a,float b){return std::abs(a)<std::abs(b);})-direct.begin();
+                std::fprintf(stderr,"tidy onset=%td direct_after_6ms=%.12g early_after_80ms=%.12g\n",
+                    onset,energy(direct,onset+288),energy(early,onset+3840));
+                CHECK(energy(direct,onset+288)<1e-12&&energy(early,onset+3840)<1e-12);
+            }
+            const auto mix=transfer(.25,.5,.75);
+            auto at=[](const auto& h,size_t i){return i<h.size()?double(h[i]):0.;};
+            double worst=0;
+            for(size_t i=0;i<std::max({direct.size(),early.size(),late.size(),mix.size()});++i)
+                worst=std::max(worst,std::abs(at(mix,i)-.25*at(direct,i)-.5*at(early,i)-.75*at(late,i)));
+            std::fprintf(stderr,"room=%d early=%.12g late=%.12g mix_max_error=%.12g\n",
+                mode,energy(early,0),energy(late,3840),worst);
+            CHECK(worst<1e-6);
+        }
         auto graph=std::make_unique<SpatialGraph>();
         juce::String error;
         const bool ok=graph->prepare(std::move(design),137,nullptr,error);

@@ -338,6 +338,9 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             if(!measured&&(!design||plan.measuredTail))throw std::runtime_error("Select a measured BRIR bank for this room.");
             Matrix original;
             for(auto& part:parts)for(auto& path:part)add(original,path.input,path.output,path.taps,1);
+            // Sum only to locate a shared binaural peak. Keep authored paths
+            // separate even when early and late responses overlap in time.
+            std::array<Matrix,3> components;
             Matrix target;
             if(design)
             {
@@ -350,15 +353,22 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 recipe.lateDb=-14+3*plan.preset;
                 auto field=prepareDirectionalField(result.sceneBasis,recipe,cancel);
                 if(!field)throw std::runtime_error(field.error.toStdString());
-                for(const auto& part:field.components)
-                    for(auto& path:compose(part,decode,cancel))
+                for(size_t i=0;i<components.size();++i)
+                    for(auto& path:compose(field.components[i],decode,cancel))
                     {
                         // LFE is derived once below from the finished ear transfers.
                         if(result.sceneBasis.channels.at(path.input).isLfe)continue;
+                        add(components[i],path.input,path.output,path.taps,1);
                         add(target,path.input,path.output,path.taps,1);
                     }
             }
-            else target=original;
+            else
+            {
+                target=std::move(original);
+                if(c.field.enabled&&c.field.mode!=0)
+                    for(size_t i=0;i<parts.size();++i)
+                        for(const auto& path:parts[i])add(components[i],path.input,path.output,path.taps,1);
+            }
             // One timing reference and level per source, shared by both ears.
             // A new HRTF has a 512-sample guard, unlike many measured IRs.
             auto arrival=[](const Matrix& bank,int input)
@@ -383,6 +393,14 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 check();
                 if(ir.empty())continue;
                 const auto [onset,level]=starts.at(key.second);
+                if(!design&&(!c.field.enabled||c.field.mode==0))
+                {
+                    std::array<std::vector<float>,3> split;
+                    OmniRoom::shape(ir,plan,onset,&split);
+                    for(size_t i=0;i<split.size();++i)components[i][key]=std::move(split[i]);
+                    continue;
+                }
+                std::vector<float> aligned;
                 if(design&&plan.measuredTail)
                 {
                     auto it=original.find(key);
@@ -390,15 +408,26 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                     if(it==original.end()||int(it->second.size())<=sourceStart+2400||sourceLevel<1e-8f)
                         throw std::runtime_error("Missing measured BRIR tail for "+result.sceneBasis.channels.at(key.second).id);
                     const auto& source=it->second;
-                    std::vector<float> aligned(source.size()-sourceStart+onset);
+                    aligned.resize(source.size()-sourceStart+onset);
                     const float ratio=std::clamp(level/sourceLevel,.125f,8.f);
                     for(size_t n=sourceStart;n<source.size();++n)aligned[n-sourceStart+onset]=source[n]*ratio;
-                    OmniRoom::join(ir,aligned,onset);
                 }
-                OmniRoom::shape(ir,plan,onset);
+                // Extend every active component to the common filter support
+                // before EQ. Crossfade the measured tail into Late only once.
+                for(size_t i=0;i<components.size();++i)
+                {
+                    auto& taps=components[i][key];
+                    if(taps.empty()&&(i!=2||aligned.empty()))continue;
+                    taps.resize(std::max(ir.size(),aligned.size()));
+                    if(!aligned.empty())
+                    {
+                        if(i==2)OmniRoom::join(taps,aligned,onset);
+                        else OmniRoom::join(taps,{},onset);
+                    }
+                    OmniRoom::shape(taps,plan,onset);
+                }
             }
-            parts={};
-            parts[0]=flatten(std::move(target));
+            for(size_t i=0;i<parts.size();++i)parts[i]=flatten(std::move(components[i]));
             result.report+="One-point Omni EQ / room preset "+juce::String(plan.preset+1)+"\n";
         }
         // Preserve the actual authored ear field here, before either XTC path
