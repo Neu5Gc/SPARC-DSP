@@ -1,4 +1,5 @@
 #include "../StudioModal.h"
+#include "Measurements/MultiHeadphoneIemBridgeEq.h"
 #include "Persistence/AppPaths.h"
 #include "SpatialPostEqComponent.h"
 #include "UiTheme.h"
@@ -16,6 +17,106 @@ namespace xtc
 {
 namespace
 {
+class IemBridgePanel final : public juce::Component
+{
+public:
+    explicit IemBridgePanel(std::function<void(const spatial::SpatialPostEqSettings&)> accept)
+        : onAccept(std::move(accept))
+    {
+        for (auto* b : {&pair, &target, &apply, &undo})
+        {
+            addAndMakeVisible(*b);
+            ui::styleSecondaryButton(*b);
+        }
+        addAndMakeVisible(status);
+        status.setColour(juce::Label::textColourId,ui::textColour());
+        status.setJustificationType(juce::Justification::topLeft);
+        pair.onClick = [this]{ choose(pending.empty() ? Personal : Published); };
+        target.onClick = [this]{ choose(Iem); };
+        undo.onClick = [this]
+        {
+            if (!pending.empty()) pending.clear();
+            else if (!refs.empty()) { refs.pop_back(); names.pop_back(); }
+            update();
+        };
+        apply.onClick = [this]
+        {
+            iem::Design d;
+            if (!iem::design(refs, response, d))
+                return update(juce::String::fromUTF8("모든 파일이 500 Hz부터 12 kHz까지 포함해야 합니다."));
+            spatial::SpatialPostEqSettings next;
+            next.enabled = next.linked = true;
+            next.manual[0].gainDb = d.gainDb;
+            for (auto b : d.bands)
+                next.manual[0].bands.push_back({true,PeqBandType::bell,b.hz,b.gainDb,b.q});
+            auto acceptResult = onAccept;
+            if (auto* modal = findParentComponentOfClass<ui::StudioModal>()) modal->finish(1);
+            acceptResult(next);
+        };
+        update();
+        setSize(560,300);
+    }
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(12);
+        auto row = area.removeFromTop(40);
+        undo.setBounds(row.removeFromRight(128).reduced(2));
+        pair.setBounds(row.reduced(2));
+        target.setBounds(area.removeFromTop(40).reduced(2));
+        apply.setBounds(area.removeFromBottom(40).reduced(2));
+        status.setBounds(area.reduced(2));
+    }
+private:
+    enum Role { Personal, Published, Iem };
+    void update(juce::String error = {})
+    {
+        pair.setButtonText(juce::String::fromUTF8(pending.empty() ? "① 헤드폰 개인 실측 추가" : "② 같은 기종의 공개 측정 선택"));
+        undo.setEnabled(!refs.empty() || !pending.empty());
+        apply.setEnabled(!refs.empty() && pending.empty() && !response.empty());
+        status.setText(juce::String((int)refs.size()) + juce::String::fromUTF8("쌍  ·  ") + (pending.empty() ? (names.empty() ? juce::String{} : names.back()) : personalName)
+            + "\nIEM  ·  " + iemName + "\n" + (error.isNotEmpty() ? error :
+            juce::String::fromUTF8("같은 측정 사이트의 공개 FR을 사용하세요. 각 파일은 Hz와 dB 두 열입니다.\n한 쌍부터 가능하며 여러 기종을 권장합니다. 현재 EQ를 교체하므로 먼저 프리셋을 저장하세요.")),
+            juce::dontSendNotification);
+    }
+    void choose(Role role)
+    {
+        chooser = std::make_unique<juce::FileChooser>(role == Iem ? target.getButtonText() : pair.getButtonText(),
+                                                      juce::File{}, "*.txt;*.csv;*.frd");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe=juce::Component::SafePointer<IemBridgePanel>(this),role](const juce::FileChooser& fc)
+            {
+                if (safe && fc.getResult() != juce::File{}) safe->read(role,fc.getResult());
+            });
+    }
+    void read(Role role, const juce::File& file)
+    {
+        juce::MemoryBlock bytes;
+        iem::Curve c;
+        if (file.getSize() <= 0 || file.getSize() > 4194304 || !file.loadFileAsData(bytes)
+            || !iem::parse({static_cast<const char*>(bytes.getData()), bytes.getSize()},c))
+            return update(juce::String::fromUTF8("파일 오류 · 오름차순 Hz와 dB 두 열을 확인하세요."));
+        if (role == Personal) { pending = std::move(c); personalName = file.getFileName(); }
+        if (role == Published)
+        {
+            refs.push_back({std::move(pending),std::move(c)});
+            pending.clear();
+            names.push_back(personalName + " / " + file.getFileName());
+        }
+        if (role == Iem) { response = std::move(c); iemName = file.getFileName(); }
+        update();
+    }
+    std::function<void(const spatial::SpatialPostEqSettings&)> onAccept;
+    juce::TextButton pair, undo{juce::String::fromUTF8("마지막 취소")},
+        target{juce::String::fromUTF8("③ Squiglink IEM 공개 측정 선택")},
+        apply{juce::String::fromUTF8("역보정 생성 · 현재 EQ 교체")};
+    juce::Label status;
+    std::vector<juce::String> names;
+    juce::String personalName, iemName;
+    std::vector<iem::Reference> refs;
+    iem::Curve pending, response;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
+
 void number (juce::Slider& slider, double lo, double hi, double step, const char* suffix = "")
 {
     slider.setSliderStyle (juce::Slider::IncDecButtons);
@@ -64,6 +165,18 @@ SpatialPostEqComponent::SpatialPostEqComponent (spatial::SpatialPostEqSettings i
     if(headphones)
     {
         presets=std::make_unique<HeadphonePresetControls>();content.addAndMakeVisible(*presets);
+        content.addAndMakeVisible(bridgeButton);
+        bridgeButton.setComponentID("postEq.multiHpIem");
+        bridgeButton.setButtonText(juce::String::fromUTF8("다중 헤드폰 → IEM 역보정…"));
+        ui::styleSecondaryButton(bridgeButton);
+        bridgeButton.onClick = [this]
+        {
+            ui::StudioModal::show(*this, bridgeButton.getButtonText(),
+                std::make_unique<IemBridgePanel>([safe=juce::Component::SafePointer<SpatialPostEqComponent>(this)](const auto& value)
+                {
+                    if (safe && !safe->accepted) safe->presets->selected(value);
+                }));
+        };
         presets->current=[this]{return settings;};presets->selected=[this](const auto& next){if(accepted)return;invalidateSquig();settings=next;restoreFrontalDraft();refreshControls();edited();};
         for(auto* item:std::initializer_list<juce::Component*>{&roleHelp,&playbackFile,&siteFile,&personalFile,&playbackImport,&siteImport,&personalImport})content.addAndMakeVisible(*item);
         for(auto* label:{&roleHelp,&playbackFile,&siteFile,&personalFile})label->setColour(juce::Label::textColourId,ui::textColour());
@@ -667,6 +780,7 @@ void SpatialPostEqComponent::resized()
     if (headphones)
     {
         if(presets){presets->setBounds(8,y,w-16,HeadphonePresetControls::height);y+=HeadphonePresetControls::height+8;}
+        bridgeButton.setBounds(8,y,w-16,32);y+=40;
         roleHelp.setBounds(8,y,w-16,56);y+=64;
         playbackImport.setBounds(8,y,180,30);playbackFile.setBounds(198,y,w-206,30);y+=38;
         inverseEnabled.setBounds (8, y, w - 16, 30); y += 36;

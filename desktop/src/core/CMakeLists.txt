@@ -259,6 +259,7 @@ target_sources(xtc_core PRIVATE
     Spatialization/NextGenStereoPipeline.h Spatialization/NextGenStereoPipeline.cpp
     HeadTracking/RobustPoseTracker.h HeadTracking/RobustPoseTracker.cpp
     AdaptiveXtc/SpeakerProtectionProcessor.h AdaptiveXtc/SpeakerProtectionProcessor.cpp
+    Measurements/MultiHeadphoneIemBridgeEq.cpp
     Spatialization/HeadphoneHpTfProcessor.h Spatialization/HeadphoneHpTfProcessor.cpp
     Spatialization/VocalLockUpmixer.h Spatialization/VocalLockUpmixer.cpp
     Spatialization/DualPathUpmixer.h Spatialization/DualPathUpmixer.cpp

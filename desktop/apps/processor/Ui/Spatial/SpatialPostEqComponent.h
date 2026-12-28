@@ -78,6 +78,7 @@ private:
     juce::Viewport viewport;
     juce::Component content;
     std::unique_ptr<HeadphonePresetControls> presets;
+    juce::TextButton bridgeButton;
     juce::Label roleHelp, playbackFile, siteFile, personalFile;
     juce::TextButton playbackImport{juce::String::fromUTF8("재생 응답 편집")}, siteImport{juce::String::fromUTF8("측정 사이트 기준 편집")}, personalImport{juce::String::fromUTF8("내 기준 측정 가져오기...")};
     juce::Label title, explanation, bankLabel { {}, juce::String::fromUTF8("편집할 EQ 뱅크") };
