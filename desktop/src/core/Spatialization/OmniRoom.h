@@ -54,11 +54,14 @@ struct OmniRoom
         }
     }
 
-    static void shape(std::vector<float>& ir,const ListeningPlan& plan,int onset)
+    // Unlabelled measured BRIRs use the same crossfades as the room EQ.
+    static void shape(std::vector<float>& ir,const ListeningPlan& plan,int onset,
+                      std::array<std::vector<float>,3>* split=nullptr)
     {
         if(plan.room==ListeningPlan::original||!plan.calibrated||!plan.valid()||ir.empty())return;
         constexpr float early[]={.55f,.84f,1.f},late[]={.32f,.72f,1.08f};
         constexpr float slope[]={1.5f,1.f,.65f};
+        if(split)for(auto& part:*split)part.resize(ir.size());
         auto diffuse=ir;
         equalise(ir,plan,0);
         equalise(diffuse,plan,slope[plan.preset]);
@@ -68,6 +71,12 @@ struct OmniRoom
             const float a=std::clamp((ms-3)/3,0.f,1.f);
             const float b=std::clamp((ms-55)/25,0.f,1.f);
             const float gain=(1-b)*early[plan.preset]+b*late[plan.preset];
+            if(split)
+            {
+                (*split)[0][n]=ir[n]*(1-a);
+                (*split)[1][n]=diffuse[n]*(a*(1-b)*early[plan.preset]);
+                (*split)[2][n]=diffuse[n]*(a*b*late[plan.preset]);
+            }
             ir[n]=ir[n]*(1-a)+diffuse[n]*(a*gain);
         }
     }
