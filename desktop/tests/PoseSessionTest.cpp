@@ -71,6 +71,14 @@ int main()
     const auto guide=xtc::measurement_ui::BrirPose::fromWorld(poseOf(frames.head));
     REQUIRE(guide.x==-4 && guide.y==8 && guide.z==2 && guide.world().positionCm==frames.head.positionCm);
 
+    auto tracked=guide;
+    tracked.cameraHead=frames.camera.T_room_cam.inverse()*frames.head;
+    tracked.x=99;
+    tracked.applyCamera({});
+    REQUIRE(tracked.x==99);
+    tracked.applyCamera(frames.camera);
+    REQUIRE(closeTo(tracked.x,guide.x) && closeTo(tracked.z,guide.z) && closeTo(tracked.yaw,guide.yaw));
+
     const auto stereo=makeLayout(LayoutKind::stereo);
     SpatialLayout targets=stereo;
     targets.channels.push_back({"rearL","",150});
@@ -97,8 +105,8 @@ int main()
     sequence.events={{Kind::preMarker,-1,2,3,0},{Kind::target,0,0,3,48000},{Kind::target,1,0,6,96000}};
     sequence.eventSignals.resize(3,std::vector<float>(24000));
     const WorldPose p{{},10},q{{4,0,0},16};
-    std::vector<Observation> observations={{47999,q,.1},{48000,p,.9},{51000,p,.8},{72000,q,.2},
-                                            {96000,p,.8},{97000,{},{}},{98000,q,.6}};
+    std::vector<Observation> observations={{47999,q,.1},{48000,p,.9},{60000,p,.8},{72000,q,.2},
+                                            {96000,p,.8},{97000,{},{}},{108000,q,.6}};
     const auto wrap=statistics({{0,WorldPose{{},179},{}},{1,WorldPose{{},-179},{}}},0,2);
     REQUIRE(closeTo(std::abs(wrap.poseMean.yawDegrees),180) && closeTo(wrap.poseStd.yawDegrees,1));
     Take take;
@@ -119,6 +127,18 @@ int main()
     REQUIRE(last.stats.maxDriftCm==4 && closeTo(last.stats.maxDriftDeg,6));
     REQUIRE(last.stats.poseMean.yawDegrees==13 && last.stats.poseStd.positionCm[0]==2);
     REQUIRE(statistics({},0,10).remeasure());
+    const std::vector<Observation> stall{{48000,p,{}},{51000,p,{}},{73000,p,{}}};
+    const auto lost=statistics(stall,48000,72000);
+    REQUIRE(lost.sampleCount==2 && lost.trackingDropoutCount==1 && lost.remeasure());
+    REQUIRE(statistics(stall,52000,60000).trackingDropoutCount==1);
+    REQUIRE(statistics({{48000,p,{}},{51000,p,{}}},48000,72000).trackingDropoutCount==1);
+    REQUIRE(statistics({{47000,p,{}},{65000,p,{}},{71000,p,{}}},48000,72000).trackingDropoutCount==1);
+    const auto start=xtc::measurement_ui::BrirPoseGoal{}.describe(guide);
+    const auto single=statistics({{0,q,{}}},0,10);
+    using xtc::measurement_ui::legacySweepPose;
+    REQUIRE(double(legacySweepPose(start,single)["yawDegrees"])==guide.yaw);
+    REQUIRE(double(legacySweepPose(start,lost)["yawDegrees"])==guide.yaw);
+    REQUIRE(double(legacySweepPose(start,first.stats)["yawDegrees"])==10);
 
     auto neck=take;
     neck.turnMode=TurnMode::headOnly;
@@ -144,6 +164,9 @@ int main()
     REQUIRE(bank.entries().size()==1 && bank.entries()[0].kind==ReceiverKind::windowedDirectBrir);
     REQUIRE(bank.entries()[0].left[0]==1 && bank.entries()[0].right[1]==1);
     REQUIRE(bank.entries()[0].ray[1]>0 && bank.entries()[0].ray[1]<.5*first.speaker.distanceMetres*100);
+    HeadRelativeDirectView jitter(TurnMode::wholeBody,.1),outside(TurnMode::wholeBody,.51);
+    REQUIRE(jitter.append(session,{0,0},l,r,1,3) && !outside.append(session,{0,0},l,r,1,3));
+    REQUIRE(!jitter.append(session,{1,0},l,r,1,3));
     const auto before=juce::JSON::toString(session.json());
     const auto flags=crossCheck(session.takes[0].sweeps[0],last,.01,-.001);
     REQUIRE(flags.deltaToaMismatch && flags.itdMismatch && flags.remeasure());

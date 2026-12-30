@@ -107,6 +107,9 @@ struct DirectWindow
 class HeadRelativeDirectView
 {
 public:
+    // A fixed half-degree bin permits sub-degree tracking jitter. A bank
+    // compares each observation to its centre, never to the previous sample.
+    static constexpr double hatoToleranceDegrees=.5;
     HeadRelativeDirectView(TurnMode turn,double hatoDegrees) : mode(turn),hato(hatoDegrees) {}
     bool append(const LayoutSessionManifest& session,SourceIndex index,
                 std::span<const float> left,std::span<const float> right,size_t begin,size_t count)
@@ -116,7 +119,7 @@ public:
         if (s.receiverKind!=ReceiverKind::earPairBrir || s.speaker.isLfe || !t.trackingEnabled
             || s.itdMismatch || s.stats.remeasure() || t.turnMode!=mode || t.torso.provenance==TorsoProvenance::unknown
             || !std::isfinite(hato) || !std::isfinite(t.torso.yawDegrees) || !std::isfinite(s.stats.poseMean.yawDegrees)
-            || std::abs(std::remainder(s.stats.poseMean.yawDegrees-t.torso.yawDegrees-hato,360.))>1.e-6
+            || std::abs(std::remainder(s.stats.poseMean.yawDegrees-t.torso.yawDegrees-hato,360.))>hatoToleranceDegrees
             || !count || left.size()!=right.size() || count>=left.size() || begin>left.size()-count)
             return false;
         windows.push_back({index,headRay(s),left.subspan(begin,count),right.subspan(begin,count)});

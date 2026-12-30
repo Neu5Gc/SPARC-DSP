@@ -201,17 +201,14 @@ bool exportResponses (const LayoutSweepSequence& sequence, const LayoutSweepReco
         if (session && measuredPose.isObject())
         {
             const auto& stats=session->takes.back().sweeps.at(i).stats;
-            if (stats.sampleCount)
-            {
-                auto p=measurement_ui::BrirPose::fromWorld(stats.poseMean);
-                p.estimated=bool(measuredPose["positionEstimated"]);
-                sweepPose=measurement_ui::BrirPoseGoal{}.describe(p);
-            }
+            sweepPose=measurement_ui::legacySweepPose(measuredPose,stats);
         }
         for (size_t ear = 0; ear < response.ears.size(); ++ear)
         {
             auto channel = new juce::DynamicObject();
             channel->setProperty ("wavChannel", wavChannel++);
+            if (session && measuredPose.isObject() && session->takes.back().sweeps.at(i).stats.remeasure())
+                channel->setProperty("poseRemeasure",true);
             channel->setProperty ("directionId", juce::String (response.channelId));
             channel->setProperty ("sourceRoleId",juce::String(response.channelId));
             channel->setProperty ("receiver", headphone ? (i == 0 ? "leftEar" : "rightEar") : response.ears.size() == 1 ? "omni" : ear == 0 ? "leftEar" : "rightEar");
@@ -1060,7 +1057,10 @@ void LayoutSweepMeasurementComponent::startCapture (bool external)
     pendingPose = juce::var();
     if (!external && !headphones && mode.getSelectedId()==1 && guideEnabled.getToggleState())
     {
-        originPose = poseProvider ? poseProvider() : std::nullopt;
+        pendingTake.camera.source=static_cast<pose::Calibration>(cameraSource.getSelectedItemIndex());
+        pendingTake.camera.T_room_cam={{poseValues[3].getValue(),poseValues[4].getValue(),poseValues[5].getValue()},
+            spatial::ListenerRotation::fromDegrees(poseValues[6].getValue(),poseValues[7].getValue(),poseValues[8].getValue())};
+        originPose = readGuidePose();
         if (!originPose)
         {
             guideStatus.setText(juce::String::fromUTF8("머리 추적에서 정면 기준과 위치 추정을 확인하세요. 웹캠은 얼굴 폭 보정이 필요합니다."),juce::dontSendNotification);
@@ -1312,10 +1312,6 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
             pendingTake.turnMode=static_cast<pose::TurnMode>(turnMode.getSelectedItemIndex());
             pendingTake.torso={poseValues[0].getValue(),static_cast<pose::TorsoProvenance>(torsoSource.getSelectedItemIndex()),
                                {poseValues[1].getValue(),poseValues[2].getValue(),0}};
-            // sceneListenerPose is already recentered. Preserve camera metadata without translating twice.
-            pendingTake.camera.source=static_cast<pose::Calibration>(cameraSource.getSelectedItemIndex());
-            pendingTake.camera.T_room_cam={{poseValues[3].getValue(),poseValues[4].getValue(),poseValues[5].getValue()},
-                spatial::ListenerRotation::fromDegrees(poseValues[6].getValue(),poseValues[7].getValue(),poseValues[8].getValue())};
         }
         sequence = result->sequence;
         packageStatus.setText (juce::String (sequence->layout.label) + " | "
@@ -1698,11 +1694,18 @@ void LayoutSweepMeasurementComponent::updateGuideControls()
         item->setVisible(show);
 }
 
+std::optional<measurement_ui::BrirPose> LayoutSweepMeasurementComponent::readGuidePose() const
+{
+    auto p=poseProvider ? poseProvider() : std::nullopt;
+    if (p) p->applyCamera(pendingTake.camera);
+    return p;
+}
+
 void LayoutSweepMeasurementComponent::sampleCapturePose()
 {
     MeasurementAudioEngine::InputDiagnostics clock;
     if (!engine.getInputDiagnostics(clock) || clock.captureSamples<=0) return;
-    const auto p=poseProvider ? poseProvider() : std::nullopt;
+    const auto p=readGuidePose();
     if (p && (!originPose || p->source!=originPose->source || p->reference!=originPose->reference))
     {
         poseFailed=true; // never mix two reference frames
@@ -1716,7 +1719,6 @@ void LayoutSweepMeasurementComponent::sampleCapturePose()
         if (!p || now-lastPoseAt>300) observations.push_back({audioSample,{},{}});
         return;
     }
-    if (now-lastPoseAt>300) observations.push_back({audioSample-1,{},{}});
     observations.push_back({audioSample,p->world(),p->landmarkScore});
     latestPose=p;
     lastPoseAt=now;
@@ -1725,7 +1727,7 @@ void LayoutSweepMeasurementComponent::sampleCapturePose()
 bool LayoutSweepMeasurementComponent::takePoseSample(bool recording)
 {
     const auto now = juce::Time::getMillisecondCounterHiRes();
-    const auto p = poseProvider ? poseProvider() : std::nullopt;
+    const auto p = readGuidePose();
     auto reject = [this](const juce::String& why)
     {
         guideReason = why;

@@ -484,6 +484,19 @@ public:
             reading.reference = snapshot.referenceGeneration;
             reading.sequence = snapshot.source.latestPose->sequence;
             reading.landmarkScore = snapshot.source.rawLandmarkScore;
+            if (snapshot.config.inputSource==head_tracking::HeadTrackingInputSource::managedWebcam)
+            {
+                // sceneListenerPose validated the negative-depth OSF branch,
+                // metric scale and nose offset. Retain absolute camera space
+                // for a measured T_room_cam, separately from recentered tracking.
+                const auto& sample=*snapshot.source.latestPose;
+                const auto& t=sample.cameraPose->translation;
+                const auto scale=(settings.earSpacingCm+settings.faceWidthOffsetCm)/head_tracking::openSeeFaceContourModelSpan;
+                const auto rotation=head_tracking::cameraHeadRotationFromNeutral(sample.pose,settings.yawDirectionSign);
+                const auto nose=rotation.apply({settings.noseToHeadCentreCm,0,0});
+                reading.cameraHead=spatial::measurement::Transform{
+                    {scale*t[2]-nose[0],-scale*t[1]-nose[1],scale*t[0]-nose[2]},rotation};
+            }
             return reading;
         };
         measurementPages->addTab(juce::String::fromUTF8("스피커·방 BRIR"),ui::cardColour(),roomMeasurement.release(),true);

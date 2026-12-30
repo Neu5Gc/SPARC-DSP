@@ -26,19 +26,48 @@ struct PoseStats
     }
 };
 
-inline PoseStats statistics(const std::vector<Observation>& observations, int begin, int end)
+inline PoseStats statistics(const std::vector<Observation>& observations, int begin, int end,
+                            int maxGapSamples=14400) // 300 ms at 48 kHz
 {
     PoseStats s;
+    // Observations are ordered by capture cursor. Count each contiguous
+    // outage once, including gaps crossing sweep boundaries or the tail.
+    int previous=0;
+    bool dropout=false;
+    const auto gap=[&](int next)
+    {
+        if (next-previous>maxGapSamples && previous<end && next>begin && !dropout)
+        {
+            ++s.trackingDropoutCount;
+            dropout=true;
+        }
+    };
     using Values = std::array<double,6>;
     Values origin {}, mean {}, m2 {};
     for (const auto& o : observations)
     {
-        if (o.sample < begin || o.sample >= end) continue;
-        if (!o.pose) { ++s.trackingDropoutCount; continue; }
+        if (!o.pose)
+        {
+            if (o.sample>=begin && o.sample<end && !dropout)
+            {
+                ++s.trackingDropoutCount;
+                dropout=true;
+            }
+            continue;
+        }
         const auto& p = *o.pose;
         Values v {p.positionCm[0],p.positionCm[1],p.positionCm[2],p.yawDegrees,p.pitchDegrees,p.rollDegrees};
         if (!std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);}))
-        { ++s.trackingDropoutCount; continue; }
+        {
+            if (o.sample>=begin && o.sample<end && !dropout) ++s.trackingDropoutCount;
+            if (o.sample>=begin && o.sample<end) dropout=true;
+            continue;
+        }
+        gap(o.sample);
+        if (o.sample>=end) break;
+        previous=o.sample;
+        dropout=false;
+        if (o.sample<begin) continue;
         if (o.landmarkScore && std::isfinite(*o.landmarkScore)
             && (!s.minLandmarkScore || *o.landmarkScore < *s.minLandmarkScore))
             s.minLandmarkScore = o.landmarkScore;
@@ -56,6 +85,7 @@ inline PoseStats statistics(const std::vector<Observation>& observations, int be
         const auto relative = ListenerRotation::fromDegrees(origin[3],origin[4],origin[5]).inverse()*p.transform().rotation;
         s.maxDriftDeg = std::max(s.maxDriftDeg,juce::radiansToDegrees(2*std::acos(std::min(1.,std::abs(relative.w)))));
     }
+    gap(end);
     if (s.sampleCount)
     {
         for (auto& x : m2) x=std::sqrt(std::max(0.,x/s.sampleCount));

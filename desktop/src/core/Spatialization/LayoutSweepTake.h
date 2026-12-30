@@ -25,7 +25,9 @@ inline void populateSweeps(spatial::measurement::Take& take, const LayoutSweepSe
         sweep.receiverKind=binaural ? pose::ReceiverKind::earPairBrir : pose::ReceiverKind::omniOrir;
         sweep.audioStartSec=event.startSample/sequence.settings.sampleRate;
         sweep.audioEndSec=end/sequence.settings.sampleRate;
-        sweep.stats=pose::statistics(observations,event.startSample,end);
+        if (take.trackingEnabled)
+            sweep.stats=pose::statistics(observations,event.startSample,end,
+                                         static_cast<int>(.3*sequence.settings.sampleRate));
         take.sweeps.push_back(std::move(sweep));
     }
 }

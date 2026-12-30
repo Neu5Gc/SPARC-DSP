@@ -14,6 +14,14 @@ struct BrirPose
     std::uint64_t reference{}, sequence{};
     bool estimated{};
     std::optional<double> landmarkScore;
+    std::optional<spatial::measurement::Transform> cameraHead;
+    void applyCamera(const spatial::measurement::CameraExtrinsics& camera)
+    {
+        if (!cameraHead || camera.source==spatial::measurement::Calibration::recenterAssumed) return;
+        const auto room=fromWorld(spatial::measurement::poseOf(camera.T_room_cam * *cameraHead));
+        x=room.x; y=room.y; z=room.z;
+        yaw=room.yaw; pitch=room.pitch; roll=room.roll;
+    }
     spatial::measurement::WorldPose world() const { return {{z,-x,y},yaw,pitch,roll}; }
     static BrirPose fromWorld(const spatial::measurement::WorldPose& p)
     {
@@ -80,6 +88,14 @@ struct BrirPoseGoal
         return result;
     }
 };
+
+inline juce::var legacySweepPose(const juce::var& start,const spatial::measurement::PoseStats& stats)
+{
+    if (!start.isObject() || stats.remeasure()) return start;
+    auto p=BrirPose::fromWorld(stats.poseMean);
+    p.estimated=bool(start["positionEstimated"]);
+    return BrirPoseGoal{}.describe(p);
+}
 
 // Preserve world roles and room coordinates, expose the head-relative ray to the existing importer.
 inline bool applyMeasuredPose(juce::DynamicObject& row, const juce::var& pose)
