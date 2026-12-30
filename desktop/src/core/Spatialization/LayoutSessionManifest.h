@@ -115,7 +115,16 @@ struct Take
     CameraExtrinsics camera;
     TurnMode turnMode = TurnMode::wholeBody;
     TorsoPose torso;
-    bool trackingEnabled {};
+    bool trackingEnabled {}, managedWebcam {};
+    void selectCamera(bool hasCameraPose,CameraExtrinsics requested)
+    {
+        managedWebcam=hasCameraPose;
+        camera=managedWebcam && requested.source!=Calibration::recenterAssumed ? requested : CameraExtrinsics{};
+    }
+    bool calibrationApplied() const
+    {
+        return trackingEnabled && managedWebcam && camera.source!=Calibration::recenterAssumed;
+    }
     std::vector<Sweep> sweeps;
 };
 
@@ -180,8 +189,12 @@ struct LayoutSessionManifest
             r.setProperty("torsoYawDegrees",t.torso.provenance==TorsoProvenance::unknown ? juce::var() : juce::var(t.torso.yawDegrees));
             const auto& p=t.torso.chairPivotOffsetCm;
             r.setProperty("chairPivotOffsetCm",juce::Array<juce::var>{p[0],p[1],p[2]});
-            r.setProperty("T_room_cam",poseJson(poseOf(t.camera.T_room_cam)));
-            r.setProperty("calibration",calibration[int(t.camera.source)]);
+            r.setProperty("poseBasis",!t.trackingEnabled ? "untracked" : !t.managedWebcam ? "openTrackRecentered"
+                : t.calibrationApplied() ? "cameraToRoom" : "webcamRecentered");
+            r.setProperty("calibrationApplied",t.calibrationApplied());
+            r.setProperty("T_room_cam",t.calibrationApplied() ? poseJson(poseOf(t.camera.T_room_cam)) : juce::var());
+            r.setProperty("calibration",t.trackingEnabled && t.managedWebcam
+                ? juce::var(calibration[int(t.camera.source)]) : juce::var());
             juce::Array<juce::var> events;
             for (const auto& e : t.sweeps)
             {

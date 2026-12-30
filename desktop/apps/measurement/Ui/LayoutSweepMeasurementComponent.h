@@ -110,6 +110,7 @@ private:
     juce::String sessionSource;
     std::uint64_t sessionReference {};
     std::optional<measurement_ui::BrirPose> readGuidePose() const;
+    void updateCameraControls();
     void sampleCapturePose();
     std::shared_ptr<JobResult> waitingForFrame;
     std::uint64_t preparedSequence = 0;

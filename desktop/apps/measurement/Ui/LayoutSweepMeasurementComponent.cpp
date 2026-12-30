@@ -397,7 +397,8 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
         guideEnabled.setComponentID("measurement.pose.guide");
         guideVoice.setButtonText(juce::String::fromUTF8("한국어 음성 안내"));
         guideVoice.setTooltip(juce::String::fromUTF8("Windows 기본 음성 출력 사용 · 녹음 전 안내 종료 후 1.5초 대기"));
-        guideEnabled.onClick=[this]{updateGuideControls(); layoutContent();};
+        guideEnabled.onClick=[this]{updateGuideControls(); updateCameraControls(); layoutContent();};
+        cameraSource.onChange=[this]{updateCameraControls();};
         labelStyle(goalYawLabel,juce::String::fromUTF8("회전 (+왼쪽)"));
         labelStyle(goalXLabel,juce::String::fromUTF8("좌우 (+오른쪽)"));
         labelStyle(goalZLabel,juce::String::fromUTF8("앞뒤 (+앞)"));
@@ -1057,10 +1058,13 @@ void LayoutSweepMeasurementComponent::startCapture (bool external)
     pendingPose = juce::var();
     if (!external && !headphones && mode.getSelectedId()==1 && guideEnabled.getToggleState())
     {
-        pendingTake.camera.source=static_cast<pose::Calibration>(cameraSource.getSelectedItemIndex());
-        pendingTake.camera.T_room_cam={{poseValues[3].getValue(),poseValues[4].getValue(),poseValues[5].getValue()},
+        pose::CameraExtrinsics requested;
+        requested.source=static_cast<pose::Calibration>(cameraSource.getSelectedItemIndex());
+        requested.T_room_cam={{poseValues[3].getValue(),poseValues[4].getValue(),poseValues[5].getValue()},
             spatial::ListenerRotation::fromDegrees(poseValues[6].getValue(),poseValues[7].getValue(),poseValues[8].getValue())};
-        originPose = readGuidePose();
+        originPose = poseProvider ? poseProvider() : std::nullopt;
+        pendingTake.selectCamera(originPose && originPose->cameraHead.has_value(),requested);
+        if (originPose) originPose->applyCamera(pendingTake.camera);
         if (!originPose)
         {
             guideStatus.setText(juce::String::fromUTF8("머리 추적에서 정면 기준과 위치 추정을 확인하세요. 웹캠은 얼굴 폭 보정이 필요합니다."),juce::dontSendNotification);
@@ -1551,8 +1555,9 @@ void LayoutSweepMeasurementComponent::updateControls()
     const bool otherWorkflow=engine.isMeasurementWorkflowBusy()&&!engine.isMeasurementWorkflowOwnedBy(this);
     const bool editable = ! busy && ! activePlayer && !otherWorkflow;
     updateGuideControls();
-    for (auto* box : {&turnMode,&torsoSource,&cameraSource}) box->setEnabled(editable);
-    for (auto& input : poseValues) input.setEnabled(editable);
+    for (auto* box : {&turnMode,&torsoSource}) box->setEnabled(editable);
+    for (size_t i=0;i<3;++i) poseValues[i].setEnabled(editable);
+    updateCameraControls();
     for (auto* item : std::initializer_list<juce::Component*>{&guideEnabled,&guideVoice,&goalYaw,&goalX,&goalZ})
         item->setEnabled(editable);
     for (auto* component : std::initializer_list<juce::Component*> { &preset, &useCurrent, &mode, &leftInput, &duration, &level,
@@ -1694,9 +1699,21 @@ void LayoutSweepMeasurementComponent::updateGuideControls()
         item->setVisible(show);
 }
 
+void LayoutSweepMeasurementComponent::updateCameraControls()
+{
+    const bool editable=cameraSource.isVisible() && turnMode.isEnabled() && !busy && poseProvider;
+    const auto current=editable ? poseProvider() : std::nullopt;
+    const bool available=current && current->cameraHead.has_value();
+    if (editable && current && !available) cameraSource.setSelectedId(3,juce::dontSendNotification);
+    cameraSource.setEnabled(available);
+    for (size_t i=3;i<poseValues.size();++i)
+        poseValues[i].setEnabled(available && cameraSource.getSelectedId()!=3);
+}
+
 std::optional<measurement_ui::BrirPose> LayoutSweepMeasurementComponent::readGuidePose() const
 {
     auto p=poseProvider ? poseProvider() : std::nullopt;
+    if (p && p->cameraHead.has_value()!=pendingTake.managedWebcam) return {};
     if (p) p->applyCamera(pendingTake.camera);
     return p;
 }
@@ -1855,6 +1872,7 @@ void LayoutSweepMeasurementComponent::timerCallback()
         }
         studioSettings.sync();
     }
+    if (!busy && isShowing() && cameraSource.isVisible()) updateCameraControls();
     if (guiding) { guideTick(); return; }
     if (guidedSweep && capturing && !poseFailed && isShowing()) sampleCapturePose();
     if (guidedSweep && (poseFailed || !isShowing() || (!capturing && !takePoseSample(true))))
