@@ -1,6 +1,6 @@
 #pragma once
 #include "JuceIncludes.h"
-#include "Spatialization/SphericalHrtfBank.h"
+#include "Spatialization/LayoutSessionManifest.h"
 #include <optional>
 #include <cmath>
 
@@ -13,6 +13,15 @@ struct BrirPose
     juce::String source;
     std::uint64_t reference{}, sequence{};
     bool estimated{};
+    std::optional<double> landmarkScore;
+    spatial::measurement::WorldPose world() const { return {{z,-x,y},yaw,pitch,roll}; }
+    static BrirPose fromWorld(const spatial::measurement::WorldPose& p)
+    {
+        BrirPose result;
+        result.x=-p.positionCm[1]; result.y=p.positionCm[2]; result.z=p.positionCm[0];
+        result.yaw=p.yawDegrees; result.pitch=p.pitchDegrees; result.roll=p.rollDegrees;
+        return result;
+    }
     static BrirPose fromListener(const spatial::ListenerPose& pose)
     {
         const auto front = pose.rotation.apply({1,0,0});

@@ -100,6 +100,16 @@ private:
     measurement_ui::BrirPoseGoal goal;
     std::optional<measurement_ui::BrirPose> originPose, stablePose, latestPose;
     juce::var pendingPose, resultPose;
+    juce::ComboBox turnMode, torsoSource, cameraSource;
+    std::array<juce::Slider,9> poseValues;
+    std::array<juce::Label,9> poseLabels;
+    std::vector<spatial::measurement::Observation> observations;
+    spatial::measurement::Take pendingTake, resultTake;
+    spatial::measurement::LayoutSessionManifest session;
+    juce::File sessionFolder;
+    juce::String sessionSource;
+    std::uint64_t sessionReference {};
+    void sampleCapturePose();
     std::shared_ptr<JobResult> waitingForFrame;
     std::uint64_t preparedSequence = 0;
     bool guiding = false, guidedSweep = false, poseFailed = false, announced = false;

@@ -1,4 +1,7 @@
 #include "LayoutSweepMeasurementComponent.h"
+#include "Spatialization/LayoutSweepTake.h"
+#include "Spatialization/LayoutCoverageMapper.h"
+#include "Spatialization/SpatialBrir.h"
 #include "Routing/PlaybackOutputState.h"
 #include "Common/MeasurementPageLayout.h"
 #include "Common/MeasurementCaptureQuality.h"
@@ -17,6 +20,7 @@ namespace xtc
 namespace
 {
 using namespace measurements;
+namespace pose = spatial::measurement;
 
 void labelStyle (juce::Label& label, const juce::String& text, bool heading = false)
 {
@@ -77,7 +81,7 @@ bool exportResponses (const LayoutSweepSequence& sequence, const LayoutSweepReco
                       const juce::File& parent, std::array<int, 2> inputs,
                       const juce::String& transport, juce::String& message,
                       const LayoutSweepCancel& cancelled, bool headphone = false, juce::File* exportedFile = nullptr,
-                      juce::var measuredPose = {})
+                      juce::var measuredPose = {}, pose::LayoutSessionManifest* session = nullptr)
 {
     const auto fail = [&message] (const juce::String& error) { message = error; return false; };
     if (! sequence || ! recovered || ! spatial::validateLayout (sequence.layout).empty()
@@ -193,6 +197,17 @@ bool exportResponses (const LayoutSweepSequence& sequence, const LayoutSweepReco
     {
         if (cancelled()) return false;
         const auto& response = recovered.responses[i];
+        auto sweepPose=measuredPose;
+        if (session && measuredPose.isObject())
+        {
+            const auto& stats=session->takes.back().sweeps.at(i).stats;
+            if (stats.sampleCount)
+            {
+                auto p=measurement_ui::BrirPose::fromWorld(stats.poseMean);
+                p.estimated=bool(measuredPose["positionEstimated"]);
+                sweepPose=measurement_ui::BrirPoseGoal{}.describe(p);
+            }
+        }
         for (size_t ear = 0; ear < response.ears.size(); ++ear)
         {
             auto channel = new juce::DynamicObject();
@@ -216,7 +231,7 @@ bool exportResponses (const LayoutSweepSequence& sequence, const LayoutSweepReco
                 channel->setProperty ("distanceMetres", direction.distanceMetres);
             }
             if (measuredPose.isObject() && !response.isLfe
-                && !measurement_ui::applyMeasuredPose(*channel,measuredPose))
+                && !measurement_ui::applyMeasuredPose(*channel,sweepPose))
             {
                 delete channel;
                 return incomplete(juce::String::fromUTF8("측정 자세와 스피커 거리를 확인하세요."));
@@ -264,6 +279,8 @@ bool exportResponses (const LayoutSweepSequence& sequence, const LayoutSweepReco
     if (cancelled()) return incomplete (juce::String::fromUTF8 ("완료 목록 저장 전에 응답 내보내기를 취소했습니다."));
     if (! directory.getChildFile ("layout-response.json").replaceWithText (juce::JSON::toString (manifest, true)))
     { message = juce::String::fromUTF8 ("WAV를 내보냈지만 배치 메타데이터를 저장하지 못했습니다: ") + directory.getFullPathName(); return false; }
+    if (session && !session->writeBeside(wavFile))
+        return incomplete(juce::String::fromUTF8("스윕별 자세 기록을 저장하지 못했습니다."));
     if (exportedFile) *exportedFile = wavFile;
     message = juce::String::fromUTF8 ("원본 ") + juce::String (headphone ? juce::String::fromUTF8 ("헤드폰 L/R") : binaural ? "BRIR" : "ORIR") + juce::String::fromUTF8 (" 응답과 채널/시간 메타데이터 저장 위치: ") + directory.getFullPathName();
     return true;
@@ -307,7 +324,9 @@ struct LayoutSweepMeasurementComponent::JobResult
     juce::String message, error;
     bool cancelled = false;
     int inputCount = 2;
-    juce::File headphoneFile;
+    juce::File headphoneFile, exportFolder;
+    pose::LayoutSessionManifest exportedSession;
+    pose::Take take;
 };
 
 class LayoutSweepMeasurementComponent::Job final : public juce::ThreadPoolJob
@@ -359,6 +378,24 @@ LayoutSweepMeasurementComponent::LayoutSweepMeasurementComponent (
         for (auto* control : std::initializer_list<juce::Component*>{&guideEnabled,&guideVoice,&goalYaw,&goalX,&goalZ,
                                                                     &goalYawLabel,&goalXLabel,&goalZLabel,&guideStatus})
             page->addChildComponent(control);
+        for (auto* box : {&turnMode,&torsoSource,&cameraSource}) page->addChildComponent(box);
+        turnMode.addItemList({"의자째 몸 전체 회전","몸통 고정 · 고개만 회전","혼합 회전"},1);
+        torsoSource.addItemList({"몸통 · 외부 실측","몸통 · 직접 지정","몸통 · 추정","몸통 · 미확인"},1);
+        cameraSource.addItemList({"웹캠 · 기준 마커 보정","웹캠 · 직접 실측","웹캠 · 정면 기준 가정"},1);
+        turnMode.setSelectedId(1,juce::dontSendNotification);
+        torsoSource.setSelectedId(4,juce::dontSendNotification);
+        cameraSource.setSelectedId(3,juce::dontSendNotification);
+        const char* names[]{"몸통 각도 (+왼쪽)","축→머리 앞","축→머리 왼쪽",
+                            "웹캠 앞","웹캠 왼쪽","웹캠 위","웹캠 좌우각","웹캠 상하각","웹캠 기울기"};
+        for (size_t i=0;i<poseValues.size();++i)
+        {
+            const bool angle=i==0 || i>=6;
+            const double limit=angle ? 180 : 1000;
+            page->addChildComponent(poseLabels[i]);
+            page->addChildComponent(poseValues[i]);
+            labelStyle(poseLabels[i],juce::String::fromUTF8(names[i]));
+            numberStyle(poseValues[i],-limit,limit,.1,0,angle ? juce::String::fromUTF8("°") : " cm");
+        }
         guideEnabled.setButtonText(juce::String::fromUTF8("머리 추적으로 자세 맞추기"));
         guideEnabled.setComponentID("measurement.pose.guide");
         guideVoice.setButtonText(juce::String::fromUTF8("한국어 음성 안내"));
@@ -1087,6 +1124,14 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
     auto inputs = action == Action::exportResponse ? resultInputs : captureInputs;
     const auto transport = resultTransport;
     const auto exportPose = resultPose;
+    pose::LayoutSessionManifest exportSession;
+    if (action==Action::exportResponse && !headphones)
+    {
+        if (file==sessionFolder) exportSession=session;
+        exportSession.appendExport(resultTake);
+    }
+    const bool recoverRoom=action==Action::recover && !headphones;
+    auto samples=recoverRoom ? std::move(observations) : std::vector<pose::Observation>{};
     const auto pair=headphonePair;
     const bool headphoneExport=headphones&&(action==Action::exportResponse||action==Action::useHeadphone);
     const auto captureRoute = engine.isProcessorIntegrated() ? MeasurementSignalRoute::processorOutput
@@ -1097,7 +1142,8 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
     updateControls(); startTimerHz (8);
     worker.addJob (new Job (juce::Component::SafePointer<LayoutSweepMeasurementComponent> (this), revision, cancelToken,
         [action, file, selectedLayout, mapping, settings, oldSequence, oldRecovery, inputs, transport, captureRoute, pair, headphoneExport, exportPose,
-         capture = std::move (capture)] (JobResult& result, const measurements::LayoutSweepCancel& cancelled) mutable
+         recoverRoom, take=pendingTake, samples=std::move(samples),
+         exportSession=std::move(exportSession), capture = std::move (capture)] (JobResult& result, const measurements::LayoutSweepCancel& cancelled) mutable
         {
             result.action = action;
             if (cancelled()) return;
@@ -1161,6 +1207,23 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
                 }
                 result.inputCount = (int) recording.size();
                 auto recovered = std::make_shared<Recovery> (measurements::recoverLayoutSweepRecording (*oldSequence, recording, {}, cancelled));
+                if (*recovered && recoverRoom)
+                {
+                    result.take=std::move(take);
+                    populateSweeps(result.take,*oldSequence,samples,result.inputCount==2);
+                    for (size_t i=0;i<result.take.sweeps.size();++i)
+                    {
+                        auto& sweep=result.take.sweeps[i];
+                        if (!sweep.stats.sampleCount || sweep.speaker.isLfe || result.inputCount!=2) continue;
+                        const auto& ears=recovered->responses.at(i).ears;
+                        const auto left=spatial::detectBrirDirectArrival(ears.at(0),12,cancelled);
+                        const auto right=spatial::detectBrirDirectArrival(ears.at(1),12,cancelled);
+                        if (!left || !right) continue;
+                        sweep.itdSec=(right.onsetSample-left.onsetSample)/oldSequence->settings.sampleRate;
+                        // The acoustic marker is not an electrical loopback.
+                        sweep.itdMismatch=pose::crossCheck(sweep,sweep,{},sweep.itdSec).itdMismatch;
+                    }
+                }
                 if (*recovered) { result.recovery = recovered; result.sequence = oldSequence; result.message = recovered->report; }
                 else result.error = recovered->error;
                 return;
@@ -1168,8 +1231,13 @@ void LayoutSweepMeasurementComponent::launch (Action action, const juce::File& f
             if (action == Action::exportResponse)
             {
                 if (! oldSequence || ! oldRecovery) { result.error = juce::String::fromUTF8 ("복원된 응답이 없습니다."); return; }
-                if (! exportResponses (*oldSequence, *oldRecovery, file, inputs, transport, result.message, cancelled,false,nullptr,exportPose))
+                if (! exportResponses (*oldSequence, *oldRecovery, file, inputs, transport, result.message, cancelled,false,nullptr,exportPose,&exportSession))
                     result.error = result.message.isNotEmpty() ? result.message : juce::String::fromUTF8 ("응답 내보내기를 취소했습니다.");
+                else
+                {
+                    result.exportFolder=file;
+                    result.exportedSession=std::move(exportSession);
+                }
                 return;
             }
             std::shared_ptr<const Sequence> prepared = oldSequence;
@@ -1240,6 +1308,14 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
         {
             stablePose = latestPose;
             pendingPose = goal.describe(*stablePose);
+            pendingTake.trackingEnabled=true;
+            pendingTake.turnMode=static_cast<pose::TurnMode>(turnMode.getSelectedItemIndex());
+            pendingTake.torso={poseValues[0].getValue(),static_cast<pose::TorsoProvenance>(torsoSource.getSelectedItemIndex()),
+                               {poseValues[1].getValue(),poseValues[2].getValue(),0}};
+            // sceneListenerPose is already recentered. Preserve camera metadata without translating twice.
+            pendingTake.camera.source=static_cast<pose::Calibration>(cameraSource.getSelectedItemIndex());
+            pendingTake.camera.T_room_cam={{poseValues[3].getValue(),poseValues[4].getValue(),poseValues[5].getValue()},
+                spatial::ListenerRotation::fromDegrees(poseValues[6].getValue(),poseValues[7].getValue(),poseValues[8].getValue())};
         }
         sequence = result->sequence;
         packageStatus.setText (juce::String (sequence->layout.label) + " | "
@@ -1251,6 +1327,7 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
             [safe, revision] (MeasurementCaptureResult captured)
             { if (safe != nullptr) safe->captureFinished (std::move (captured), revision); }, error, this);
         if (! capturing) { finish (juce::String::fromUTF8 ("측정 시작 실패: ") + error); return; }
+        if (guidedSweep) startTimerHz(30);
         if (atmosCapture) atmosPlayer.play();
         status.setText (atmosCapture ? juce::String::fromUTF8 ("마이크를 녹음하고 리시버에 인코딩 파일을 재생하는 중...")
                          : externalCapture ? juce::String::fromUTF8 ("녹음 중입니다. 10초 안에 일치하는 외부 재생을 시작하세요.")
@@ -1276,6 +1353,18 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
         recovery = result->recovery; capturedSequence = result->sequence;
         resultTransport = pendingTransport;
         resultPose = pendingPose;
+        if (!headphones)
+        {
+            if (!pendingTake.trackingEnabled || !originPose || sessionReference!=originPose->reference
+                || sessionSource!=originPose->source || !resultTake.trackingEnabled)
+                session={};
+            if (pendingTake.trackingEnabled && originPose)
+            {
+                sessionReference=originPose->reference;
+                sessionSource=originPose->source;
+            }
+            resultTake=std::move(result->take);
+        }
         resultInputs = captureInputs; resultInputCount = result->inputCount;
         if (headphones)
         {
@@ -1288,8 +1377,15 @@ void LayoutSweepMeasurementComponent::install (std::shared_ptr<JobResult> result
             + (resultPose.isObject() ? " | " + measurement_ui::BrirPose::angle(resultPose["yawDegrees"])
                 + " " + resultPose["position"].toString() : juce::String())
             + juce::String::fromUTF8 ("\n원본 응답을 복원했습니다. 설계 전에 모든 경로를 확인하세요. 여기서는 보정을 적용하지 않습니다.\n")
+            + (resultTake.trackingEnabled && std::any_of(resultTake.sweeps.begin(),resultTake.sweeps.end(),
+                [](const auto& e){return e.stats.remeasure() || e.itdMismatch;}) ? juce::String::fromUTF8("자세 이탈, 추적 누락 또는 좌우 도달 시간 불일치 · 재측정 권장\n") : juce::String())
             + recovery->report, juce::dontSendNotification);
         layoutContent();
+    }
+    if (!result->exportedSession.takes.empty())
+    {
+        session=std::move(result->exportedSession);
+        sessionFolder=result->exportFolder;
     }
     finish (result->message.isNotEmpty() ? result->message : juce::String::fromUTF8 ("완료했습니다."));
     if(result->action==Action::useHeadphone && result->headphoneFile!=juce::File{})
@@ -1377,6 +1473,8 @@ void LayoutSweepMeasurementComponent::invalidateSequence()
 void LayoutSweepMeasurementComponent::finish (const juce::String& message)
 {
     guiding=false; guidedSweep=false; speechState.reset(); pendingPose=juce::var();
+    pendingTake={};
+    observations.clear();
     waitingForFrame.reset();
     if (guideEnabled.getToggleState())
         guideStatus.setText(juce::String::fromUTF8("측정마다 내보낸 뒤 다음 위치나 각도를 선택하세요. 정면 기준을 유지하세요."),juce::dontSendNotification);
@@ -1457,6 +1555,8 @@ void LayoutSweepMeasurementComponent::updateControls()
     const bool otherWorkflow=engine.isMeasurementWorkflowBusy()&&!engine.isMeasurementWorkflowOwnedBy(this);
     const bool editable = ! busy && ! activePlayer && !otherWorkflow;
     updateGuideControls();
+    for (auto* box : {&turnMode,&torsoSource,&cameraSource}) box->setEnabled(editable);
+    for (auto& input : poseValues) input.setEnabled(editable);
     for (auto* item : std::initializer_list<juce::Component*>{&guideEnabled,&guideVoice,&goalYaw,&goalX,&goalZ})
         item->setEnabled(editable);
     for (auto* component : std::initializer_list<juce::Component*> { &preset, &useCurrent, &mode, &leftInput, &duration, &level,
@@ -1590,9 +1690,36 @@ void LayoutSweepMeasurementComponent::updateGuideControls()
     const bool available = !headphones && mode.getSelectedId()==1 && bool(poseProvider);
     guideEnabled.setVisible(available);
     const bool show = available && guideEnabled.getToggleState();
+    for (auto* box : {&turnMode,&torsoSource,&cameraSource}) box->setVisible(show);
+    for (auto& input : poseValues) input.setVisible(show);
+    for (auto& caption : poseLabels) caption.setVisible(show);
     for (auto* item : std::initializer_list<juce::Component*>{&guideVoice,&goalYaw,&goalX,&goalZ,
                                                               &goalYawLabel,&goalXLabel,&goalZLabel,&guideStatus})
         item->setVisible(show);
+}
+
+void LayoutSweepMeasurementComponent::sampleCapturePose()
+{
+    MeasurementAudioEngine::InputDiagnostics clock;
+    if (!engine.getInputDiagnostics(clock) || clock.captureSamples<=0) return;
+    const auto p=poseProvider ? poseProvider() : std::nullopt;
+    if (p && (!originPose || p->source!=originPose->source || p->reference!=originPose->reference))
+    {
+        poseFailed=true; // never mix two reference frames
+        return;
+    }
+    const int audioSample=clock.captureSamples;
+    const auto now=juce::Time::getMillisecondCounterHiRes();
+    if (!observations.empty() && audioSample<=observations.back().sample) return;
+    if (!p || (latestPose && latestPose->sequence==p->sequence))
+    {
+        if (!p || now-lastPoseAt>300) observations.push_back({audioSample,{},{}});
+        return;
+    }
+    if (now-lastPoseAt>300) observations.push_back({audioSample-1,{},{}});
+    observations.push_back({audioSample,p->world(),p->landmarkScore});
+    latestPose=p;
+    lastPoseAt=now;
 }
 
 bool LayoutSweepMeasurementComponent::takePoseSample(bool recording)
@@ -1727,7 +1854,8 @@ void LayoutSweepMeasurementComponent::timerCallback()
         studioSettings.sync();
     }
     if (guiding) { guideTick(); return; }
-    if (guidedSweep && !poseFailed && (!isShowing() || !takePoseSample(true)))
+    if (guidedSweep && capturing && !poseFailed && isShowing()) sampleCapturePose();
+    if (guidedSweep && (poseFailed || !isShowing() || (!capturing && !takePoseSample(true))))
     {
         poseFailed=true;
         if (capturing && engine.cancelMeasurementCapture(this))
@@ -1760,7 +1888,7 @@ void LayoutSweepMeasurementComponent::layoutContent()
     const bool external=receiverTools.getToggleState();
     const bool hasGuide = bool(poseProvider) && mode.getSelectedId()==1;
     const bool expanded = hasGuide && guideEnabled.getToggleState();
-    const int captureHeight = (external?1080:500)-(fixedMicrophoneFamily&&engine.isProcessorIntegrated()?230:0) + (expanded?202:hasGuide?44:0);
+    const int captureHeight = (external?1080:500)-(fixedMicrophoneFamily&&engine.isProcessorIntegrated()?230:0) + (expanded?486:hasGuide?44:0);
     const int resultHeight = juce::jmax (258, 128 + (int) std::ceil (ui::calculateTextHeight (
         resultStatus.getText(), (float) juce::jmax (100, contentWidth - 48), resultStatus.getFont(), ui::textColour())));
     const int workflowHeight = workflowHeader.preferredHeight (contentWidth);
@@ -1822,6 +1950,16 @@ void LayoutSweepMeasurementComponent::layoutContent()
             auto target=[&](juce::Label& caption,juce::Slider& input)
             {auto cell=row.removeFromLeft(w);caption.setBounds(cell.removeFromTop(25));input.setBounds(cell);row.removeFromLeft(8);};
             target(goalYawLabel,goalYaw);target(goalXLabel,goalX);target(goalZLabel,goalZ);
+            row=b.removeFromTop(44).reduced(0,4);
+            turnMode.setBounds(row.removeFromLeft(row.getWidth()/2-4));
+            row.removeFromLeft(8);
+            torsoSource.setBounds(row);
+            for (size_t i=0;i<poseValues.size();++i)
+            {
+                if (i==3) cameraSource.setBounds(b.removeFromTop(44).reduced(0,4));
+                if (i%3==0) row=b.removeFromTop(64).reduced(0,2);
+                target(poseLabels[i],poseValues[i]);
+            }
             guideStatus.setBounds(b.removeFromTop(90));
         }
     }

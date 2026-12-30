@@ -483,6 +483,7 @@ public:
             reading.source = head_tracking::headTrackingSourceIdentity(snapshot);
             reading.reference = snapshot.referenceGeneration;
             reading.sequence = snapshot.source.latestPose->sequence;
+            reading.landmarkScore = snapshot.source.rawLandmarkScore;
             return reading;
         };
         measurementPages->addTab(juce::String::fromUTF8("스피커·방 BRIR"),ui::cardColour(),roomMeasurement.release(),true);
