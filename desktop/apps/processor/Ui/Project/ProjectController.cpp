@@ -376,6 +376,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
         observedRouting=engine.getRoutingRevision();observedWorkspace=workspace->changeRevision();
         observedRoutingContent=persistence::serialiseRoutingState(engine.getRoutingState());
         observedInputVolumeDb=engine.getRoutingState().inputPreampDb;
+        observedAppliedDraft=spatialSession.appliedDraftRevision();
         observedSpatial=spatialSession.editRevision();observedXtc=process.projectDocumentStateStamp();
         // Nested authoring objects (e.g. MIMO recipes) may be edited in place.
         observedSpatialContent=spatial::serialise(spatialSession.configuration()).clone();
@@ -414,6 +415,8 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             // Renderer notifications also invalidate workers. A notification
             // alone must not advance the document or consume other edits.
             observedSpatial=spatial;
+            if(observedAppliedDraft!=spatialSession.appliedDraftRevision())
+                fields.add(juce::String::fromUTF8("초안 적용"));
             const auto& config=spatialSession.configuration();
             const auto current=spatial::serialise(config);
             for(const auto& property:current.getDynamicObject()->getProperties())
@@ -931,7 +934,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     juce::String projectStatus,observedXtc,observedRoutingContent,observedDevices,pendingRollbackStatus;
     juce::var observedSpatialContent;
     double observedInputVolumeDb=0,observedMonoBudget=0;
-    std::uint64_t observedRouting=0,observedWorkspace=0,observedSpatial=0,expectedSpatialRevision=0,observedPlayback=0;
+    std::uint64_t observedRouting=0,observedWorkspace=0,observedSpatial=0,observedAppliedDraft=0,expectedSpatialRevision=0,observedPlayback=0;
     std::shared_ptr<spatial::SpatialGraph> projectGraph;
     std::shared_ptr<BrirData> projectMeasurement;
     std::shared_ptr<HeadTrackedBrirBundle> projectTracking;

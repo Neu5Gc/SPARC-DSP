@@ -64,6 +64,14 @@ struct ProjectPromptTestAccess final : private juce::Timer
     juce::File file;
     juce::String routeBefore;
     juce::var outputBefore;
+    bool expectedOrder=false;
+    void checkPlayback(const char* name,bool order)
+    {
+        const auto accepted=engine.getAcceptedSpatialState();
+        if(!accepted.graph||accepted.graph->playbackConfiguration().directPcmSideSurround!=order)
+            std::cout<<"Playback mismatch: "<<session.getPreparationStatus().detail<<std::endl;
+        expect(accepted.graph&&accepted.graph->playbackConfiguration().directPcmSideSurround==order,name);
+    }
     int ticks=0;
     int step=0, prompts=0, failures=0;
     bool discard=false, continued=false;
@@ -142,41 +150,79 @@ struct ProjectPromptTestAccess final : private juce::Timer
                 check("settled open after routing refresh",false);
                 session.editedMimoAuthoring();check("notification only",false);fresh();break;
             case 8:
+            {
                 check("before spatial",false);
+                auto route=engine.getRoutingState();
+                for(int i=0;i<2;++i)
+                {
+                    auto& output=route.outputChannels[(size_t)i];
+                    output.role=OutputRole::headphone;
+                    output.speakerPosition=i?"HPR":"HPL";
+                    output.source=i?OutputSourceSelect::programBusRight:OutputSourceSelect::programBusLeft;
+                }
+                expect(engine.setRoutingState(route,error),"headphone route");
+                break;
+            }
+            case 9:
+                session.applySpatializer();break;
+            case 10:
+                checkPlayback("initial playback",session.configuration().directPcmSideSurround);
+                controller.saveProjectFile(file);break;
+            case 11:
+                check("before spatial draft",false);
                 session.configuration().directPcmSideSurround=!session.configuration().directPcmSideSurround;
                 session.editedDraft();check("spatial draft",true);
                 controller.saveProjectFile(file);break;
-            case 9:
+            case 12:
                 check("saved draft",false);discard=true;controller.openProjectFile(file);break;
-            case 10:
+            case 13:
                 expect(page.getStatus().contains(juce::String::fromUTF8("열기 완료")),"draft loaded");
                 check("restored draft",false);
                 session.editedMimoAuthoring();check("restored draft notification",false);
+                expectedOrder=session.configuration().directPcmSideSurround;
+                checkPlayback("prior playback retained",!expectedOrder);
+                session.apply();break;
+            case 14:
+                checkPlayback("manual draft installed",expectedOrder);
+                check("manual apply",true);
+                expectedOrder=!expectedOrder;
+                session.configuration().directPcmSideSurround=expectedOrder;
+                session.edited();
+                controller.saveProjectFile(file);break;
+            case 15:
+                expect(page.getStatus().contains(juce::String::fromUTF8("저장 완료")),"preparing draft saved");
+                check("save while preparing",false);
+                discard=true;controller.openProjectFile(file);
+                expect(prompts==0,"reopen preparing draft without prompt");break;
+            case 16:
+                expect(page.getStatus().contains(juce::String::fromUTF8("열기 완료")),"preparing draft loaded");
+                checkPlayback("automatic resume installed",expectedOrder);
+                check("automatic resume",false);
                 fresh();break;
-            case 11:
+            case 17:
                 check("before output",false);
                 outputs.setLevel(0,outputs.state().systemDb==-9.?-12.:-9.);
                 check("output",true);
                 controller.saveProjectFile(file);
                 expect(controller.isBusy(),"save dispatched");
                 outputs.setLevel(0,-3.);break;
-            case 12:
+            case 18:
                 expect(page.getStatus().contains(juce::String::fromUTF8("저장 완료")),"save completed");
                 check("newer edit survives save",true);fresh();break;
-            case 13:
+            case 19:
                 check("before device",false);
                 engine.setLoopbackTargetLatencyMs(31);check("audio device",true);fresh();break;
-            case 14:
+            case 20:
                 check("before routing",false);
                 expect(engine.setInputSourceVolumeDb(-7.,error),"change routing");
                 check("routing",true);fresh();break;
-            case 15:
+            case 21:
                 check("before XTC",false);
                 SystemPresetXtcTestAccess::toggleMute(xtc);check("XTC",true);fresh();break;
-            case 16:
+            case 22:
                 check("before room",false);
                 room.setMeasurementInputIdentity("review microphone");check("room",true);fresh();break;
-            case 17:
+            case 23:
                 check("before editor",false);
                 spatial::RendererFieldTestAccess::changePcmOrder(renderer);
                 expect(renderer.hasPendingControlEdits(),"renderer pending");

@@ -212,7 +212,8 @@ struct SpatialSession::Impl
     AudioEngine& engine;
     spatial::SpatialConfiguration state;
     double preparationStartedMs=0;
-    std::uint64_t projectEditRevision=0;
+    std::uint64_t projectEditRevision=0,appliedDraftRevision=0;
+    std::optional<std::uint64_t> manualDraftGeneration;
     juce::String projectEditOrigin;
     std::function<void(bool,juce::String)> projectPreparation;
     std::shared_ptr<spatial::SpatialGraph> preparedProjectGraph;
@@ -859,7 +860,14 @@ struct SpatialSession::Impl
         result.error = "This build does not include VST3 hosting."; return false;
        #endif
     }
-    void start (std::optional<juce::File> archive, bool forceEnableSpatializer=false,
+    enum class Request { automatic, apply, enable };
+    void recordAppliedDraft()
+    {
+        ++appliedDraftRevision;
+        ++projectEditRevision;
+        projectEditOrigin="Apply Renderer draft";
+    }
+    void start (std::optional<juce::File> archive, Request request=Request::automatic,
                 std::optional<spatial::SpatialConfiguration> projectOverride={},std::shared_ptr<void> sourceAssets={},
                 std::shared_ptr<const spatial::RmsFirBank> projectPhysicalXtc={})
     {
@@ -870,7 +878,12 @@ struct SpatialSession::Impl
         const juce::Component::SafePointer<SpatialSession> lifetime (&owner);
         auto snapshot = state;
         spatial::clearRetiredNativeInputProcessing(snapshot);
-        if(forceEnableSpatializer || (archive&&!projectOverride))snapshot.enabled=true;
+        // Only a successful user Apply changes the saved playback/draft pair.
+        // Startup and automatic resumption already belong to the document.
+        const bool manualDraft=!projectOverride && (request!=Request::automatic
+            ? (rendererDraftUnapplied || archive || (request==Request::enable && !state.enabled))
+            : manualDraftGeneration==originalGeneration);
+        if(request==Request::enable || (archive&&!projectOverride))snapshot.enabled=true;
         if(!snapshot.enabled)snapshot.upmixInstalled=true;
         snapshot.rawBrirPlayback = true;
         if(!archive){spatial::initialiseOutputRouting(snapshot,routing);spatial::updateRoleManagedOutputs(snapshot,routing);}
@@ -947,6 +960,7 @@ struct SpatialSession::Impl
                         snapshot.sourceMimoRecipe=state.sourceMimoRecipe;
                         state=std::move(snapshot);
                         state.upmixInstalled=true;
+                        if(manualDraft)recordAppliedDraft();
                         rendererDraftUnapplied=false;
                         startupPending=false;busy=false;autoApplyPending=false;autoRoutingApplyPending=false;
                         outputRoutingPreparing=false;
@@ -973,6 +987,7 @@ struct SpatialSession::Impl
         startupPending = false; busy = true;
         preparationStartedMs=juce::Time::getMillisecondCounterHiRes();work->preparationPhase=1;
         const auto token = work->generation.fetch_add (1)+1;
+        manualDraftGeneration=manualDraft?std::optional{token}:std::nullopt;
         measuredGraphGeneration=measuredPlayback?token:0;
         outputRoutingPreparing=false; // A newer complete graph supersedes a route-only candidate.
         report (archive ? "Loading exact spatial filters..." : "Generating spatial filters; existing playback remains active...");
@@ -1334,6 +1349,8 @@ struct SpatialSession::Impl
     void finishInstallation(const std::shared_ptr<Result>& result)
     {
         if(!current(result->generation))return;
+        if(manualDraftGeneration==result->generation)recordAppliedDraft();
+        manualDraftGeneration.reset();
         if(resumeSavedPreparation){++projectEditRevision;resumeSavedPreparation=false;}
         const SafeOwner safe(&owner);
         recordAcceptedRouting(result);
@@ -1779,7 +1796,7 @@ void SpatialSession::editedDraft()
     impl->defer();impl->report("Response draft changed. Generate & apply before saving exact playback.");
 }
 void SpatialSession::editedOutputRouting() { if (impl) impl->changed (true); }
-void SpatialSession::apply() { if (impl) impl->start ({}); }
+void SpatialSession::apply() { if (impl) impl->start ({},Impl::Request::apply); }
 void SpatialSession::analyseFilterLatency(const spatial::FilterLatencySettings& timing,const spatial::HeadphoneRoomSettings& room)
 {
     if(!impl)return;
@@ -1829,7 +1846,7 @@ juce::String SpatialSession::getFieldImpulsePreviewStatus(bool endpoint) const
 void SpatialSession::applySpatializer()
 {
     if(!impl)return;
-    impl->start({},true);
+    impl->start({},Impl::Request::enable);
 }
 void SpatialSession::applyOutputRouting()
 {
@@ -2031,7 +2048,8 @@ void SpatialSession::savePreset (const juce::File& file)
         shared->post (result);
     }), true);
 }
-void SpatialSession::openPreset (const juce::File& file) { if (impl) impl->start (file); }
+void SpatialSession::openPreset (const juce::File& file) { if (impl) impl->start (file,Impl::Request::apply); }
+std::uint64_t SpatialSession::appliedDraftRevision() const noexcept{return impl?impl->appliedDraftRevision:0;}
 std::uint64_t SpatialSession::editRevision() const noexcept{return impl?impl->projectEditRevision:0;}
 std::uint64_t SpatialSession::preparedBrirRevision() const noexcept{return impl?impl->preparedBrirRevision:0;}
 juce::String SpatialSession::editOrigin() const{return impl?impl->projectEditOrigin:juce::String{};}
@@ -2169,9 +2187,9 @@ void SpatialSession::prepareProjectGraph(const juce::File& file,const spatial::S
     {
         // Fresh projects have no exact graph; prepare their bypassed routing
         // using the same worker without publishing a draft to the running UI.
-        const auto prior=impl->state;impl->state=config;impl->start({},false,config,std::move(sourceAssets),std::move(projectPhysicalXtc));impl->state=prior;
+        const auto prior=impl->state;impl->state=config;impl->start({},Impl::Request::automatic,config,std::move(sourceAssets),std::move(projectPhysicalXtc));impl->state=prior;
     }
-    else impl->start(file,false,config,std::move(sourceAssets),std::move(projectPhysicalXtc));
+    else impl->start(file,Impl::Request::automatic,config,std::move(sourceAssets),std::move(projectPhysicalXtc));
     if(!impl->busy&&impl->projectPreparation)
     {auto callback=std::move(impl->projectPreparation);callback(false,"Spatial graph preparation could not start.");}
 }

@@ -1593,6 +1593,9 @@ AuxOutputDeviceDiagnostics AudioEngine::getAuxOutputDeviceDiagnostics (int index
 
 double AudioEngine::getCurrentOutputSampleRate() const noexcept
 {
+#if defined(SPARC_GUARD_REVIEW_APP)
+    if(reviewDeviceChannels>0)return 48000.;
+#endif
     if (auto* device = deviceManager.getCurrentAudioDevice())
         return device->getCurrentSampleRate();
 

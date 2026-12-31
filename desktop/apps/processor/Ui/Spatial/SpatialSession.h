@@ -66,6 +66,8 @@ public:
     void savePreset (const juce::File&);
     void openPreset (const juce::File&);
     std::uint64_t editRevision() const noexcept;
+    // Applying a saved draft can change playback without changing its fields.
+    std::uint64_t appliedDraftRevision() const noexcept;
     std::uint64_t preparedBrirRevision() const noexcept;
     juce::String editOrigin() const;
     struct PreparationStatus
