@@ -372,12 +372,14 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     }
     void markBaseline()
     {
-        observedPlayback=controller.readPlaybackOutputRevision?controller.readPlaybackOutputRevision():0;
+        observedPlayback=controller.readPlaybackOutputRevision();
         observedRouting=engine.getRoutingRevision();observedWorkspace=workspace->changeRevision();
         observedRoutingContent=persistence::serialiseRoutingState(engine.getRoutingState());
         observedInputVolumeDb=engine.getRoutingState().inputPreampDb;
         observedSpatial=spatialSession.editRevision();observedXtc=process.projectDocumentStateStamp();
-        observedSpatialContent=spatial::serialise(spatialSession.configuration());
+        // Nested authoring objects (e.g. MIMO recipes) may be edited in place.
+        observedSpatialContent=spatial::serialise(spatialSession.configuration()).clone();
+        observedMonoBudget=spatialSession.configuration().headphoneRoom.generator.monoLatencyBudgetMs;
         observedDevices=project_audio_devices::fingerprint(engine.captureAudioDeviceConfiguration());
     }
     void adoptPlaybackRuntimeRouting()
@@ -406,27 +408,39 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             observedRouting=routing;observedRoutingContent=std::move(content);
         }
         const bool devicesEdited=project_audio_devices::fingerprint(engine.captureAudioDeviceConfiguration())!=observedDevices;
-        if(devicesEdited||routingEdited||room!=observedWorkspace||spatial!=observedSpatial||xtc!=observedXtc
-            ||(controller.readPlaybackOutputRevision&&controller.readPlaybackOutputRevision()!=observedPlayback)
-            ||spatialSession.isPluginStateCapturePending()
-            ||(spatialSession.hasPendingEditorChanges&&spatialSession.hasPendingEditorChanges()))
+        juce::StringArray fields;
+        if(spatial!=observedSpatial)
+        {
+            // Renderer notifications also invalidate workers. A notification
+            // alone must not advance the document or consume other edits.
+            observedSpatial=spatial;
+            const auto& config=spatialSession.configuration();
+            const auto current=spatial::serialise(config);
+            for(const auto& property:current.getDynamicObject()->getProperties())
+                if(!observedSpatialContent.hasProperty(property.name)
+                    ||juce::JSON::toString(property.value)!=juce::JSON::toString(observedSpatialContent[property.name]))
+                    fields.add(property.name.toString());
+            for(const auto& property:observedSpatialContent.getDynamicObject()->getProperties())
+                if(!current.hasProperty(property.name))fields.add(property.name.toString());
+            // captureProjectDocument also checks the unrounded draft budget.
+            if(config.headphoneRoom.generator.monoLatencyBudgetMs!=observedMonoBudget)
+                fields.add("monoLatencyBudgetMs");
+        }
+        const bool playbackEdited=controller.readPlaybackOutputRevision()!=observedPlayback;
+        const bool pluginPending=spatialSession.isPluginStateCapturePending();
+        const bool editorPending=spatialSession.hasPendingEditorChanges&&spatialSession.hasPendingEditorChanges();
+        if(devicesEdited||routingEdited||room!=observedWorkspace||!fields.isEmpty()||xtc!=observedXtc
+            ||playbackEdited||pluginPending||editorPending)
         {
             juce::StringArray changes;
             if(devicesEdited)changes.add(juce::String::fromUTF8("오디오 장치"));
             if(routingEdited)changes.add(juce::String::fromUTF8("라우팅"));
             if(room!=observedWorkspace)changes.add(juce::String::fromUTF8("실내 보정"));
-            if(spatial!=observedSpatial)
-            {
-                juce::StringArray fields;
-                const auto current=spatial::serialise(spatialSession.configuration());
-                if(auto* object=current.getDynamicObject())for(const auto& property:object->getProperties())
-                    if(juce::JSON::toString(property.value)!=juce::JSON::toString(observedSpatialContent[property.name]))fields.add(property.name.toString());
-                changes.add(juce::String::fromUTF8("공간 처리 설정: ")+(fields.isEmpty()?juce::String(juce::String::fromUTF8("알림만")):fields.joinIntoString(", "))+" / "+spatialSession.editOrigin());
-            }
+            if(!fields.isEmpty())changes.add(juce::String::fromUTF8("공간 처리 설정: ")+fields.joinIntoString(", ")+" / "+spatialSession.editOrigin());
             if(xtc!=observedXtc)changes.add(juce::String::fromUTF8("XTC 설정"));
-            if(controller.readPlaybackOutputRevision&&controller.readPlaybackOutputRevision()!=observedPlayback)changes.add(juce::String::fromUTF8("출력 설정"));
-            if(spatialSession.isPluginStateCapturePending())changes.add(juce::String::fromUTF8("플러그인 상태"));
-            if(spatialSession.hasPendingEditorChanges&&spatialSession.hasPendingEditorChanges())changes.add(juce::String::fromUTF8("편집기 컨트롤"));
+            if(playbackEdited)changes.add(juce::String::fromUTF8("출력 설정"));
+            if(pluginPending)changes.add(juce::String::fromUTF8("플러그인 상태"));
+            if(editorPending)changes.add(juce::String::fromUTF8("편집기 컨트롤"));
             const bool wasClean=!projectState.dirty();
             projectState.markEdited();markBaseline();
             setStatus(projectStatus+(wasClean?juce::String::fromUTF8(" (수정됨: ")+changes.joinIntoString(", ")+")":juce::String{}));
@@ -800,12 +814,15 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
             else projectState.markLoaded(file.getFullPathName().toStdString());
             projectDevicesChanged=false;
             const bool savedDevices=persistCurrentDevices(file);
-            pending.reset();projectBusy=false;projectGraph.reset();projectMeasurement.reset();projectTracking.reset();rollbackState.reset();markBaseline();startTimer(500);
+            pending.reset();projectBusy=false;projectGraph.reset();projectMeasurement.reset();projectTracking.reset();rollbackState.reset();startTimer(500);
             auto status=file==juce::File()?juce::String::fromUTF8("새 프로젝트가 준비되었습니다."):juce::String::fromUTF8("프로젝트 열기 완료: ")+file.getFileName();
             if(!savedDevices)status+=juce::String::fromUTF8(" 장치 설정을 저장하지 못했습니다. 재시작 후 설정을 확인하세요.");
             setStatus(std::move(status));
 
             if(savedDraft)spatialSession.restoreProjectDraft(*savedDraft,resumePreparation);
+            // Unlocking synchronises the output controls. A saved draft is
+            // part of the loaded document too, even when playback differs.
+            markBaseline();
             continueCloseAfterOpening();
             return;
         }
@@ -913,7 +930,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
     const juce::File defaultSaveDirectory;
     juce::String projectStatus,observedXtc,observedRoutingContent,observedDevices,pendingRollbackStatus;
     juce::var observedSpatialContent;
-    double observedInputVolumeDb=0;
+    double observedInputVolumeDb=0,observedMonoBudget=0;
     std::uint64_t observedRouting=0,observedWorkspace=0,observedSpatial=0,expectedSpatialRevision=0,observedPlayback=0;
     std::shared_ptr<spatial::SpatialGraph> projectGraph;
     std::shared_ptr<BrirData> projectMeasurement;
@@ -937,8 +954,9 @@ ProjectController::ProjectController(AppStateStore& stateStore, AudioEngine& eng
                                      RoutingComponent& routing, MainComponent& process,
                                      SpatialSession& spatial,
                                      std::shared_ptr<measurements::RoomCorrectionWorkspace> workspace,
-                                     ProjectComponent& page)
-    : impl(std::make_unique<Impl>(*this,stateStore,engine,routing,process,spatial,std::move(workspace),page))
+                                     ProjectComponent& page, std::function<std::uint64_t()> playbackRevision)
+    : readPlaybackOutputRevision(std::move(playbackRevision)),
+      impl(std::make_unique<Impl>(*this,stateStore,engine,routing,process,spatial,std::move(workspace),page))
 {
 }
 

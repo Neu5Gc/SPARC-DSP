@@ -469,6 +469,9 @@ private:
     std::future<std::shared_ptr<const spatial::Fine32PackedBank>> fineBuild;
     std::atomic<bool> cancelFine{false};
     friend struct AudioEngineTestAccess;
+#if defined(SPARC_GUARD_REVIEW_APP)
+    int reviewDeviceChannels=0;
+#endif
     friend struct AsioInputTestAccess;
     friend struct SpatialEngineTestAccess;
 

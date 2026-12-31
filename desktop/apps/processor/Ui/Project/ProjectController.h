@@ -23,7 +23,7 @@ class ProjectController final : public juce::Component
 public:
     ProjectController(AppStateStore&, AudioEngine&, RoutingComponent&, MainComponent&,
                       SpatialSession&, std::shared_ptr<measurements::RoomCorrectionWorkspace>,
-                      ProjectComponent&);
+                      ProjectComponent&, std::function<std::uint64_t()> playbackRevision);
     ~ProjectController() override;
 
     void openRecentProject();
@@ -43,7 +43,6 @@ public:
     std::function<void()> onRoutingInstalled;
     std::function<bool(persistence::SystemPresetSnapshot&,juce::String&)> capturePlaybackOutputs;
     std::function<void(const persistence::SystemPresetSnapshot&)> restorePlaybackOutputs;
-    std::function<std::uint64_t()> readPlaybackOutputRevision;
 
 private:
     friend struct ProjectShutdownChecks;
@@ -56,6 +55,7 @@ private:
     };
     std::shared_ptr<JobShutdownState> jobShutdown = std::make_shared<JobShutdownState>();
     struct Impl;
+    const std::function<std::uint64_t()> readPlaybackOutputRevision;
     std::unique_ptr<Impl> impl;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProjectController)
 };

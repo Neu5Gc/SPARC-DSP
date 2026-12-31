@@ -4172,6 +4172,9 @@ void AudioEngine::renderPostXtcBus (const juce::AudioBuffer<float>& programBus,
 
 int AudioEngine::getActiveChannelCount (bool inputs) const noexcept
 {
+#if defined(SPARC_GUARD_REVIEW_APP)
+    if(reviewDeviceChannels>0)return reviewDeviceChannels;
+#endif
     if (inputs && isUsingExternalInput())
         return getActiveInputChannelCount();
 

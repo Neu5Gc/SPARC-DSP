@@ -58,6 +58,9 @@
 #include <cmath>
 #include <memory>
 #include <utility>
+#if defined(SPARC_GUARD_REVIEW_APP)
+#include "../../../../tests/ProjectDirtyReview.h"
+#endif
 
 namespace xtc
 {
@@ -1222,6 +1225,10 @@ public:
         const bool establishedSetup=appStateStore.loadAudioDeviceStateXml().isNotEmpty()
             ||appStateStore.recentProjectFile().existsAsFile()||appStateStore.loadWindowState().isNotEmpty();
         appStateStore.beginProjectSession();
+#if defined(SPARC_GUARD_REVIEW_APP)
+        if(ux_lab::isReviewMode() && juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--project-dirty-review"))
+            AudioEngineTestAccess::prepare(audioEngine);
+#endif
         auto mainViewState = appStateStore.loadMainViewState();
         audioEngine.setXtcInputGainDb (0);
         audioEngine.setBypassGainDb (0);
@@ -1465,23 +1472,6 @@ public:
         {return (projectRouting&&projectRouting->hasPendingLiveEdits())||(projectRenderer&&projectRenderer->hasPendingControlEdits());};
         spatialPage->spatialSession().flushPendingEditorChanges=[projectRouting,projectRenderer](juce::String& error)
         {return (!projectRouting||projectRouting->flushPendingLiveEdits(error))&&(!projectRenderer||projectRenderer->flushPendingControlEdits(error));};
-        projectController=std::make_unique<ProjectController>(appStateStore,audioEngine,mixPage->getContent(),
-            spatialPage->processComponent(),spatialPage->spatialSession(),roomCorrectionWorkspace,*projectPageToAdd);
-        projectController->onProjectLoadingChanged=[this](bool loading)
-        {
-            if(loading&&workbench)workbench->invalidateFeatureEditors();
-            if(playbackOutputs)playbackOutputs->setLocked(loading);
-            if(loading){windowsInput.cancelCommit();waitingForStereoInput=false;stopTimer();}
-            playbackEditingLock.setLocked (*mixPage, loading);
-            spatialPage->setProjectEditingLocked (loading);
-            roomCorrectionPage->setProjectEditingLocked (loading);
-            if(!loading&&playbackOutputs)playbackOutputs->syncEditDestination();
-        };
-        projectController->onRoutingInstalled=[this]
-        {
-            spatialPage->rendererRoutingSync.adoptInstalledRouting(audioEngine.getRoutingState());
-            roomCorrectionPage->routingInstalled();
-        };
         playbackOutputs=std::make_unique<PlaybackOutputController>(appStateStore,audioEngine,mixPage->getContent(),spatialPage->spatialSession(),roomCorrectionWorkspace);
         playbackOutputs->onEditDestination=[this](PlaybackOutputType type)
         {
@@ -1517,9 +1507,29 @@ public:
         spatialPage->rendererControls().setPlaybackManaged(true);
         spatialPage->rendererControls().setWorkbenchMode(true);
         playbackOutputs->syncEditDestination();
+        // Capture the effective Renderer selection before the first device
+        // notification can refresh the migrated output bank.
+        playbackOutputs->capture();
+        projectController=std::make_unique<ProjectController>(appStateStore,audioEngine,mixPage->getContent(),
+            spatialPage->processComponent(),spatialPage->spatialSession(),roomCorrectionWorkspace,*projectPageToAdd,
+            [this]{return playbackOutputs->revision();});
+        projectController->onProjectLoadingChanged=[this](bool loading)
+        {
+            if(loading&&workbench)workbench->invalidateFeatureEditors();
+            if(playbackOutputs)playbackOutputs->setLocked(loading);
+            if(loading){windowsInput.cancelCommit();waitingForStereoInput=false;stopTimer();}
+            playbackEditingLock.setLocked (*mixPage, loading);
+            spatialPage->setProjectEditingLocked (loading);
+            roomCorrectionPage->setProjectEditingLocked (loading);
+            if(!loading&&playbackOutputs)playbackOutputs->syncEditDestination();
+        };
+        projectController->onRoutingInstalled=[this]
+        {
+            spatialPage->rendererRoutingSync.adoptInstalledRouting(audioEngine.getRoutingState());
+            roomCorrectionPage->routingInstalled();
+        };
         projectController->capturePlaybackOutputs=[this](persistence::SystemPresetSnapshot& snapshot,juce::String& error){return playbackOutputs->captureProject(snapshot,error);};
         projectController->restorePlaybackOutputs=[this](const persistence::SystemPresetSnapshot& snapshot){playbackOutputs->restore(snapshot);};
-        projectController->readPlaybackOutputRevision=[this]{return playbackOutputs->revision();};
         projectToolbar.bind(*projectPageToAdd);
         addAndMakeVisible(projectToolbar);
         optionsPage = optionsPageToAdd.get();
@@ -1741,6 +1751,16 @@ public:
         const juce::Component::SafePointer<RootTabbedContent> safe(this);
         juce::MessageManager::callAsync([safe]{if(!ux_lab::isReviewMode()&&safe&&safe->projectController)safe->projectController->openRecentProject();});
         constructionComplete = true;
+#if defined(SPARC_GUARD_REVIEW_APP)
+        if(ux_lab::isReviewMode() && juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--project-dirty-review"))
+            dirtyReview=std::make_unique<ProjectPromptTestAccess>(*projectController,
+                *dynamic_cast<ProjectComponent*>(tabs.getTabContentComponent(4)),audioEngine,
+                spatialPage->spatialSession(),spatialPage->processComponent(),
+                spatialPage->rendererControls(),*playbackOutputs,
+                *roomCorrectionWorkspace,[this](bool away){
+                    workbench->go(away?ui::WorkbenchPage::preferences:ui::WorkbenchPage::playback);
+                });
+#endif
     }
 
     void configureMeasurementExports()
@@ -3084,6 +3104,9 @@ private:
     WindowsInputController windowsInput;
     bool waitingForStereoInput=false,readingPlaybackContext=false;
     std::unique_ptr<PlaybackOutputController> playbackOutputs;
+#if defined(SPARC_GUARD_REVIEW_APP)
+    std::unique_ptr<ProjectPromptTestAccess> dirtyReview;
+#endif
     PersistedTabbedComponent tabs;
     ScrollablePage<RoutingComponent>* mixPage = nullptr;
     SpatialProcessingTabbedContent* spatialPage = nullptr;

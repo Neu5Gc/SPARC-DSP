@@ -804,6 +804,10 @@ void ProcessorApplication::initialise (const juce::String& commandLine)
             }
         });
     }
+#if defined(SPARC_GUARD_REVIEW_APP)
+    else if(ux_lab::isReviewMode() && arguments.contains("--project-dirty-review"))
+        return; // The offscreen document fixture drives the message loop.
+#endif
     else if(ux_lab::isReviewMode())
         captureReview();
 }
