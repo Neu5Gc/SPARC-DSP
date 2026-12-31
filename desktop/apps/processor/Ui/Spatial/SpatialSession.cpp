@@ -878,7 +878,7 @@ struct SpatialSession::Impl
         const juce::Component::SafePointer<SpatialSession> lifetime (&owner);
         auto snapshot = state;
         spatial::clearRetiredNativeInputProcessing(snapshot);
-        // Only a successful user Apply changes the saved playback/draft pair.
+        // Track explicit Apply until installation or capture of its resume intent.
         // Startup and automatic resumption already belong to the document.
         const bool manualDraft=!projectOverride && (request!=Request::automatic
             ? (rendererDraftUnapplied || archive || (request==Request::enable && !state.enabled))
@@ -2049,6 +2049,15 @@ void SpatialSession::savePreset (const juce::File& file)
     }), true);
 }
 void SpatialSession::openPreset (const juce::File& file) { if (impl) impl->start (file,Impl::Request::apply); }
+void SpatialSession::includePendingApplyInSave()
+{
+    if(!impl||impl->manualDraftGeneration!=impl->work->generation.load())return;
+    // The archive now explicitly requests resuming this exact installation.
+    // Count its intent before captureSave so a failed write retains the edit.
+    // Completion, like automatic resume on reopen, is no longer a second edit.
+    impl->manualDraftGeneration.reset();
+    impl->recordAppliedDraft();
+}
 std::uint64_t SpatialSession::appliedDraftRevision() const noexcept{return impl?impl->appliedDraftRevision:0;}
 std::uint64_t SpatialSession::editRevision() const noexcept{return impl?impl->projectEditRevision:0;}
 std::uint64_t SpatialSession::preparedBrirRevision() const noexcept{return impl?impl->preparedBrirRevision:0;}

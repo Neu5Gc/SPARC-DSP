@@ -198,31 +198,41 @@ struct ProjectPromptTestAccess final : private juce::Timer
                 expect(page.getStatus().contains(juce::String::fromUTF8("열기 완료")),"preparing draft loaded");
                 checkPlayback("automatic resume installed",expectedOrder);
                 check("automatic resume",false);
-                fresh();break;
+                expectedOrder=!expectedOrder;
+                session.configuration().directPcmSideSurround=expectedOrder;
+                session.editedDraft();
+                session.apply();
+                expect(session.getPreparationStatus().preparing,"manual preparation running");
+                controller.saveProjectFile(file);break;
             case 17:
+                expect(page.getStatus().contains(juce::String::fromUTF8("저장 완료")),"manual preparation saved");
+                checkPlayback("saved manual installation",expectedOrder);
+                check("save during manual apply",false);
+                fresh();break;
+            case 18:
                 check("before output",false);
                 outputs.setLevel(0,outputs.state().systemDb==-9.?-12.:-9.);
                 check("output",true);
                 controller.saveProjectFile(file);
                 expect(controller.isBusy(),"save dispatched");
                 outputs.setLevel(0,-3.);break;
-            case 18:
+            case 19:
                 expect(page.getStatus().contains(juce::String::fromUTF8("저장 완료")),"save completed");
                 check("newer edit survives save",true);fresh();break;
-            case 19:
+            case 20:
                 check("before device",false);
                 engine.setLoopbackTargetLatencyMs(31);check("audio device",true);fresh();break;
-            case 20:
+            case 21:
                 check("before routing",false);
                 expect(engine.setInputSourceVolumeDb(-7.,error),"change routing");
                 check("routing",true);fresh();break;
-            case 21:
+            case 22:
                 check("before XTC",false);
                 SystemPresetXtcTestAccess::toggleMute(xtc);check("XTC",true);fresh();break;
-            case 22:
+            case 23:
                 check("before room",false);
                 room.setMeasurementInputIdentity("review microphone");check("room",true);fresh();break;
-            case 23:
+            case 24:
                 check("before editor",false);
                 spatial::RendererFieldTestAccess::changePcmOrder(renderer);
                 expect(renderer.hasPendingControlEdits(),"renderer pending");

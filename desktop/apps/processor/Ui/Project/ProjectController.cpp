@@ -598,6 +598,7 @@ struct ProjectController::Impl final : public juce::Component, private juce::Tim
                 snapshot.resumeSpatialPreparation,error)){waitForSaveOrFail(file,error);return;}
             if(engine.getRoutingRevision()!=capturedRouting||workspace->changeRevision()!=capturedRoom)
             {waitForSaveOrFail(file,"Wait for the current control change to finish before capturing the Project.");return;}
+            if(snapshot.resumeSpatialPreparation)spatialSession.includePendingApplyInSave();
             // Flushing a pending Renderer control is part of this snapshot,
             // rather than a newer edit made after it. Include its dirty revision
             // so Yes/Save/close does not ask again for already-saved settings.
