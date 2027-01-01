@@ -13,9 +13,9 @@ namespace
 {
 constexpr int headerHeight = 52;
 constexpr int minStripWidth = 196;
-constexpr int stripGap = 14;
+constexpr int stripGap = 10;
 constexpr int horizontalInset = 8;
-constexpr int bottomInset = 18;
+constexpr int bottomInset = 10;
 
 int columnCount (int width) noexcept
 {

@@ -9,7 +9,7 @@ namespace xtc
 {
 namespace
 {
-constexpr int outputPanelHeight = 274;
+constexpr int outputPanelHeight = 220;
 
 const auto panelBaseColour = juce::Colour (0xffd9d9d9);
 
@@ -217,22 +217,21 @@ void ChannelPanelComponent::paint (juce::Graphics& g)
 
 void ChannelPanelComponent::resized()
 {
-    auto area = getLocalBounds().reduced (10);
-    outputTargetLabel.setBounds(area.removeFromTop(24));
+    auto area = getLocalBounds().reduced (8, 6);
+    outputTargetLabel.setBounds(area.removeFromTop(22));
 
     if (layer == ChannelLayer::hardwareOutput)
     {
         outputPositionLabel.setBounds (area.removeFromTop (20));
-        area.removeFromTop (4);
-        outputProcessingLabel.setBounds(area.removeFromTop(24));
-        area.removeFromTop (10);
+        outputProcessingLabel.setBounds (area.removeFromTop (20));
+        area.removeFromTop (2);
     }
 
-    auto footerArea = area.removeFromBottom (42);
+    auto footerArea = area.removeFromBottom (44);
     auto gainArea=area.removeFromTop(area.getHeight()/2);
-    gainLabel.setBounds(gainArea.removeFromTop(21));
+    gainLabel.setBounds(gainArea.removeFromTop(18));
     gainSlider.setBounds(gainArea.reduced(2,1));
-    delayLabel.setBounds(area.removeFromTop(21));
+    delayLabel.setBounds(area.removeFromTop(18));
     delaySlider.setBounds(area.reduced(2,1));
 
     auto footerRow = footerArea.removeFromBottom (40);

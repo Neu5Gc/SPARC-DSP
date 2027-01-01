@@ -664,7 +664,7 @@ public:
         if(autoRoom.isVisible())
         {
             heading.removeFromRight(bodyViewport.getScrollBarThickness());
-            autoRoom.setBounds(heading.removeFromRight(192).withHeight(40));
+            correctionFlow.setBounds(heading.removeFromRight(254));
             autoRoom.setEnabled(!controller.editsLocked());
         }
         const bool xtcPage=selected==Menu::xtc;
@@ -716,8 +716,10 @@ public:
             auto row=editor.removeFromTop(measurementPage?46:44);
             if(menu==Menu::correction&&!headphones)
             {
-                external.setBounds(row.removeFromLeft(256).reduced(0,2));
+                autoRoom.setBounds(row.removeFromLeft(192).reduced(0,2));
                 row.removeFromLeft(10);
+                // External convolution and the matrix back action are mutually exclusive.
+                external.setBounds(row.withWidth(std::min(256,row.getWidth())).reduced(0,2));
                 methods[0].setBounds(row.removeFromLeft(160).reduced(0,2));
             }
             if((menu==Menu::correction&&headphones)||measurementPage)
@@ -749,7 +751,7 @@ public:
             {
                 if(menu==Menu::correction)
                 {
-                    correctionFlow.setBounds(row.removeFromRight(std::min(254,row.getWidth())));
+                    if(headphones)correctionFlow.setBounds(row.removeFromRight(std::min(254,row.getWidth())));
                     if(current.outputSection!=2)
                     {
                         editor.removeFromTop(4);
@@ -931,7 +933,7 @@ public:
                     "룸 보정·물리 XTC는 스피커 출력에서 사용합니다. 공간 구성은 BRIR WAV 저장 후 연결하세요.":
                     current.page==P::binauralMeasurement?
                     "양 귀 4채널은 XTC 초안으로 전달합니다. 공간 구성은 BRIR WAV 저장 후 연결하세요.":
-                    "방 실측은 룸 보정에서 확인하세요. 공간 구성·XTC는 호환 BRIR를 WAV로 저장 후 연결하세요."),juce::dontSendNotification);
+                    "룸 보정은 방 실측 사용 · XTC는 보정 후 양귀 BRIR 필요 · 공간 구성은 BRIR WAV 연결"),juce::dontSendNotification);
             }
             const auto materialText=juce::String::fromUTF8("BRIR/HRIR · ")+(health.spaceMaterial.isEmpty()
                 ?juce::String::fromUTF8("불러오기"):health.spaceMaterial);
@@ -969,7 +971,7 @@ public:
             flow[3].update(health.corrected?FlowStep::live:health.correctionReady?FlowStep::ready:FlowStep::missing,true,
                 !health.corrected&&!health.correctionReady?juce::String::fromUTF8(selection.headphones?"헤드폰 측정 응답 필요":health.roomMeasured?"실측 연결 · 보정 설계 대기":"스피커/방 실측 ORIR·BRIR 필요"):juce::String{});
             flow[4].update(health.xtcLive?FlowStep::live:health.xtcReady?FlowStep::ready:FlowStep::missing,xtc,
-                !health.xtcLive&&!health.xtcReady?juce::String::fromUTF8(selection.headphones?"가상 스피커 BRIR 필요":health.xtcMeasured?"XTC BRIR 연결 · 설계 대기":"보정 후 실측 2ch XTC BRIR 필요"):
+                !health.xtcLive&&!health.xtcReady?juce::String::fromUTF8(selection.headphones?"가상 스피커 BRIR 필요":health.xtcMeasured?"XTC BRIR 연결 · 설계 대기":"보정 후 양귀 BRIR 필요"):
                 mode==2&&tracking?juce::String::fromUTF8(health.xtcLive?"활성":"준비됨")
                     +juce::String::fromUTF8(health.tracking?" · 머리 추적 중":" · 머리 추적 대기"):juce::String{});
             railButtons[2].setTooltip(juce::String::fromUTF8(!tracking?"현재 재생 모드에서 머리 추적 제외":health.tracking?"머리 추적 중":"머리 추적 대기"));

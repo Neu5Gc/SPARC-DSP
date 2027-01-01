@@ -285,8 +285,9 @@ public:
         card(g,{0,70,w,322},shown?tr("설계 검토"):juce::String());
         if(!shown)
         {
-            text(g,tr("BRIR 소스를 준비하세요"),{0,82,w,36},22,true,juce::Justification::centred);
-            text(g,tr("두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다."),{10,118,w-20,30},16,false,juce::Justification::centred);
+            const bool headphones=renderer.listeningSelection().headphones;
+            text(g,tr(headphones?"가상 스피커 BRIR 필요":"보정 후 양귀 BRIR 필요"),{0,82,w,36},22,true,juce::Justification::centred);
+            text(g,tr(headphones?"두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다.":"보정된 FL·FR 스피커에서 양쪽 귀까지 측정한 4경로 BRIR를 연결하세요."),{10,118,w-20,30},16,false,juce::Justification::centred);
         }
         else
         {
