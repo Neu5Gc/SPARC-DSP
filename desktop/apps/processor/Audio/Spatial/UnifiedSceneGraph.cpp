@@ -666,6 +666,19 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         if(result.trackedField||result.trackedStereo)result.trackedEars=pair;
         std::vector<int> bass=subs;
         for(int out:speakers)if(routing.outputChannels[(size_t)out].endpoint.bassSupport)bass.push_back(out);
+        if(clean)
+        {
+            // Exclude silent or out-of-band endpoints before normalising.
+            // Otherwise the target HP could remove bass without a valid sink.
+            std::erase_if(bass,[&](int out)
+            {
+                const auto& e=routing.outputChannels[size_t(out)].endpoint;
+                return e.direct<=0||e.bassWeight<=0||e.lowHz>=c.scene.crossoverHz;
+            });
+            if(lfe>=0&&std::none_of(bass.begin(),bass.end(),[&](int out)
+                {return routing.outputChannels[size_t(out)].endpoint.lfe>0;}))
+                throw std::runtime_error("Assign a weighted SUB or bass-support output with direct and LFE gain.");
+        }
         const bool hasBassTargets=!bass.empty();
         if(bass.empty()&&subs.empty())bass=speakers; // LFE can use capable main speakers when no SUB exists.
         double bassNorm=0;for(int out:bass){const auto w=routing.outputChannels[(size_t)out].endpoint.bassWeight;bassNorm+=w*w;}bassNorm=std::sqrt(bassNorm);
@@ -683,6 +696,23 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             for(int path=0;path<4;++path){auto taps=physicalXtc->taps[(size_t)order[(size_t)path]];if(taps.empty())throw std::runtime_error("Incomplete physical XTC bank.");for(float& v:taps){v*=physicalXtc->trim;hash.writeFloat(v);}xtc.push_back({path%2,path/2,std::move(taps)});}
             result.physicalXtc=physicalXtc;result.physicalXtcHash=juce::SHA256(hash.getData(),hash.getDataSize()).toHexString();
             result.report+="Virtual-field XTC: "+juce::String(result.virtualChannels-1)+" virtual directions -> two target ears -> measured FL/FR actuator pair. Additional physical speakers are not jointly driven by this stereo bank. Physical XTC is compiled once.\n";
+        }
+        if(clean)
+        {
+            // Dry LF bypasses the physical matrix, but must retain its bulk
+            // delay. Use the strongest joint impulse energy across all paths.
+            // This estimates transport delay, not room or actuator phase.
+            std::vector<double> envelope;
+            for(const auto& path:xtc)
+            {
+                envelope.resize(std::max(envelope.size(),path.taps.size()));
+                for(size_t i=0;i<path.taps.size();++i)envelope[i]+=double(path.taps[i])*path.taps[i];
+            }
+            const auto peak=std::max_element(envelope.begin(),envelope.end());
+            if(peak==envelope.end()||!(*peak>0))throw std::runtime_error("Missing physical XTC timing reference.");
+            const size_t lag=size_t(peak-envelope.begin());
+            for(auto& path:dryBass)path.taps.insert(path.taps.begin(),lag,0.f);
+            result.report+="Clean LF common XTC peak delay estimate: "+juce::String(int(lag))+" samples.\n";
         }
         for(int part=0;part<3;++part)
         {

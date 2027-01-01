@@ -256,6 +256,29 @@ inline void roomGraphTest(ListeningPlan plan)
                 return std::vector<float>{};
             };
             CHECK(!sub(clean).empty());
+            auto muted=routes;
+            muted.outputChannels[2].endpoint.direct=0;
+            auto noSub=designUnifiedSceneGraph(b,muted,{},bank);
+            auto cross=b;cross.scene.crossoverHz=100;
+            auto delayedBank=std::make_shared<RmsFirBank>(*bank);
+            for(auto& taps:delayedBank->taps)taps.insert(taps.begin(),240,0.f);
+            auto sync=designUnifiedSceneGraph(cross,routes,{},bank);
+            auto delayed=designUnifiedSceneGraph(cross,routes,{},delayedBank);
+            CHECK(sync&&delayed);
+            auto combined=[](const auto& render)
+            {
+                std::complex<double> response{};
+                for(const auto& p:render.outputs)if(p.input==0&&(p.output==0||p.output==2))
+                    for(size_t n=0;n<p.taps.size();++n)
+                        response+=double(p.taps[n])*std::polar(1.,-juce::MathConstants<double>::twoPi*double(n)/480.);
+                return response;
+            };
+            const auto sumError=std::abs(combined(sync)+combined(delayed));
+            std::fprintf(stderr,"clean mutedAccepted=%d delay240 combined100Hz error=%.9g ref=%.9g\n",
+                         int(bool(noSub)),sumError,std::abs(combined(sync)));
+            CHECK(!noSub&&noSub.error.contains("weighted SUB"));
+            CHECK(std::abs(combined(sync))>.01&&sumError<1.e-5);
+            CHECK(sub(delayed).size()==sub(sync).size()+240);
             bank->trim=.5f;
             auto changed=designUnifiedSceneGraph(b,routes,{},bank);
             CHECK(changed&&sub(changed)==sub(clean));
