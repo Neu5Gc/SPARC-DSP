@@ -4,12 +4,57 @@
 #include "MimoTestWav.h"
 #include "Audio/Spatial/SpatialGraph.h"
 #include <random>
+#include "Spatialization/RmsFirBank.h"
+#include "Spatialization/SpatialPreparationAnalysis.h"
 
 namespace xtc::test
 {
 using namespace spatial;
+inline void impulseMetricsTest()
+{
+    std::vector<float> x(4096);
+    x[144]=1;x[1104]=float(std::pow(10.,-1.5));
+    auto a=analyseImpulse(x);
+    CHECK(a.guideMs==20&&a.guideDb==-30&&a.arrivalMs==3);
+    CHECK(std::abs(a.etc[1104]+30)<.001&&a.reflections==1&&a.strongestMs==20);
+    CHECK(a.etc[145]>-4.1&&a.etc[145]<-3.8); // Hilbert quadrature, zero real sample
+    x[1104]=0;
+    a=analyseImpulse(x);
+    for(auto ms:a.delay)CHECK(std::abs(ms-3)<.001);
+    for(const auto& curve:a.magnitude)for(auto db:curve)CHECK(std::abs(db)<.001);
+    // A two-tap comb is non-flat and separates smoothing kernels.
+    auto comb=x;comb[192]=.95f;
+    auto smoothed=analyseImpulse(comb);
+    for(int band=1;band<5;++band)
+        CHECK(smoothed.magnitude[band]!=smoothed.magnitude[band-1]);
+    auto preview=std::make_shared<SpatialImpulsePreview>(makeSpatialImpulsePreview({x,comb},"FL"));
+    preview->orir=a;preview->model=smoothed;
+    SpatialImpulsePreviewComponent panel;panel.setSize(440,panel.getPreferredHeight());
+    panel.setData(preview);
+    auto* views=dynamic_cast<juce::ComboBox*>(panel.findChildWithID("renderer.impulse.view"));
+    auto* sources=dynamic_cast<juce::ComboBox*>(panel.findChildWithID("renderer.impulse.source"));
+    auto* smoothing=dynamic_cast<juce::ComboBox*>(panel.findChildWithID("renderer.impulse.smoothing"));
+    CHECK(views&&sources&&smoothing&&views->getNumItems()==5&&smoothing->getNumItems()==5);
+    for(int v=2;v<=5;++v)
+    {
+        views->setSelectedId(v,juce::sendNotificationSync);
+        CHECK(smoothing->isVisible()==(v==3));
+        CHECK(sources->isItemEnabled(1)==(v==2||v==5));
+        for(int s=2;s<=5;++s)sources->setSelectedId(s,juce::sendNotificationSync);
+    }
+    auto opposite=x;opposite[144]=-1;
+    CHECK(analyseImpulse(x,&opposite).etc.at(144)==0);
+    CHECK(analyseImpulse(std::vector<float>(64)).etc.empty());
+    CHECK(a.t20==0&&a.t30==0);
+    x.resize(48000);
+    for(size_t i=0;i<x.size();++i)x[i]=float(std::pow(10.,-3.0*double(i)/24000.));
+    a=analyseImpulse(x);
+    std::printf("Impulse EDT=%.6f T20=%.6f T30=%.6f s\n",a.edt,a.t20,a.t30);
+    CHECK(std::abs(a.edt-.5)<.001&&std::abs(a.t20-.5)<.001&&std::abs(a.t30-.5)<.001);
+}
 inline void listeningTest()
 {
+    impulseMetricsTest();
     SpatialConfiguration config, restored;
     juce::String error;
     CHECK(deserialise(serialise(config),restored,error));
@@ -37,6 +82,20 @@ inline void listeningTest()
     CHECK(restored.listening.content==2&&restored.listening.omniDb[6]==3);
     menu->setSelectedId(3,juce::sendNotificationSync);
     CHECK(plan.output==ListeningPlan::xtcPair&&!ui.findChildWithID("listening.content")->isVisible());
+    auto* tab=dynamic_cast<juce::TextButton*>(ui.findChildWithID("listening.targetTab"));
+    CHECK(tab);tab->setToggleState(true,juce::dontSendNotification);ui.refresh();
+    auto* phone=dynamic_cast<juce::ComboBox*>(ui.findChildWithID("listening.phoneTarget"));
+    CHECK(phone&&phone->isVisible()&&phone->isEnabled());
+    phone->setSelectedId(3,juce::sendNotificationSync);
+    CHECK(plan.target(true)==ListeningPlan::replaceBass);ui.refresh();
+    auto* compare=dynamic_cast<juce::ToggleButton*>(ui.findChildWithID("listening.targetA"));
+    CHECK(compare&&compare->isEnabled());compare->setToggleState(true,juce::dontSendNotification);compare->onClick();
+    CHECK(plan.target(true)==ListeningPlan::keep&&plan.phoneTarget==ListeningPlan::replaceBass);
+    selection.headphones=false;selection.xtc=true;ui.refresh();
+    auto* clean=dynamic_cast<juce::ToggleButton*>(ui.findChildWithID("listening.cleanBass"));
+    CHECK(clean&&clean->isVisible()&&clean->isEnabled()&&!phone->isVisible());
+    clean->setToggleState(true,juce::dontSendNotification);clean->onClick();
+    CHECK(plan.cleanBass&&!plan.speakerRepair&&plan.target(true)==ListeningPlan::keep);
     SpatialConfiguration pair;
     pair.inputCount=2;
     pair.destination=RenderDestination::headphones;
@@ -97,6 +156,8 @@ inline void roomGraphTest(ListeningPlan plan)
         BrirAssignment assignment;
         assignment.channelId=i?"FR":"FL";
         assignment.stereoFile=file.getFullPathName();
+        assignment.omniFile=file.getFullPathName();
+        assignment.omniChannel=i;
         assignment.leftChannel=i;assignment.rightChannel=1-i;
         config.virtualBrirs.push_back(assignment);
     }
@@ -116,7 +177,127 @@ inline void roomGraphTest(ListeningPlan plan)
         auto design=designUnifiedSceneGraph(config,routing,{},{});
         if(!design)std::fprintf(stderr,"%s\n",design.error.toRawUTF8());
         CHECK(design);
-        if(mode==3)CHECK(design.sceneBasis.channels.size()==22);
+        if(mode==0)
+        {
+            CHECK(design.roomImpulsePreview&&!design.roomImpulsePreview->orir.etc.empty());
+            auto exercise=[](SpatialGraphDesign&& variant,const char* name,int output)
+            {
+                auto graph=std::make_unique<SpatialGraph>();juce::String reason;
+                const bool ok=graph->prepare(std::move(variant),137,nullptr,reason);
+                if(!ok)std::fprintf(stderr,"%s\n",reason.toRawUTF8());
+                CHECK(ok);
+                std::mt19937 random(12);
+                std::normal_distribution<float> sample(0,.035f);
+                juce::AudioBuffer<float> input(2,128),capture(2,96000);
+                std::array<double,750> elapsed{};
+                for(int block=0;block<750;++block)
+                {
+                    for(int n=0;n<128;++n)
+                    {
+                        const float common=sample(random);
+                        for(int c=0;c<2;++c)input.setSample(c,n,common+sample(random));
+                    }
+                    const auto start=std::chrono::steady_clock::now();
+                    counting=true;
+                    CHECK(graph->process(input,128));
+                    counting=false;
+                    elapsed[block]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+                    capture.copyFrom(0,block*128,graph->output(),0,0,128);
+                    capture.copyFrom(1,block*128,graph->output(),output,0,128);
+                }
+                CHECK(allocations==0&&capture.getMagnitude(1,0,96000)>0);
+                std::sort(elapsed.begin(),elapsed.end());
+                std::printf("%s_p99_us=%f new=%u\n",name,elapsed[742],allocations);
+                if(std::getenv("SPARC_PLAN_CAPTURE"))writeMimoWav(capture,(std::string(name)+".wav").c_str());
+            };
+            auto b=config;
+            b.listening.phoneTarget=ListeningPlan::replaceBass;
+            auto repaired=designUnifiedSceneGraph(b,routing,{},{});
+            CHECK(repaired&&repaired.outputs.front().taps!=design.outputs.front().taps);
+            exercise(std::move(repaired),"bassB",1);
+            b.listening.phoneCompareOriginal=true;
+            auto original=designUnifiedSceneGraph(b,routing,{},{});
+            CHECK(original&&original.outputs.size()==design.outputs.size());
+            for(size_t i=0;i<design.outputs.size();++i)CHECK(original.outputs[i].taps==design.outputs[i].taps);
+            exercise(std::move(original),"targetA",1);
+            b.listening.phoneCompareOriginal=false;
+            b.listening.phoneTarget=ListeningPlan::correctRoom;
+            b.listening.omniDb[3]=6;
+            auto eq=designUnifiedSceneGraph(b,routing,{},{});
+            CHECK(eq&&eq.outputs.front().taps!=design.outputs.front().taps);
+            exercise(std::move(eq),"roomB",1);
+            b.destination=RenderDestination::speakers;b.speakerXtcEnabled=true;
+            b.listening.output=ListeningPlan::xtcPair;b.listening.cleanBass=true;
+            auto routes=routing;
+            for(int i=0;i<2;++i)
+            {
+                auto& o=routes.outputChannels[i];o.role=OutputRole::speaker;o.speakerPosition=i?"FR":"FL";
+                o.endpoint.bassSupport=false;
+            }
+            auto bank=std::make_shared<RmsFirBank>();
+            bank->taps={std::vector<float>{1},{.01f},{.01f},{1}};
+            auto missing=designUnifiedSceneGraph(b,routes,{},bank);
+            CHECK(!missing&&missing.error.contains("weighted SUB"));
+            routes.outputChannels.resize(3);
+            routes.outputChannels[2].role=OutputRole::lfe;
+            routes.outputChannels[2].endpoint.bassWeight=1;
+            auto uncorrected=b;uncorrected.listening.cleanBass=false;
+            auto baseline=designUnifiedSceneGraph(uncorrected,routes,{},bank);
+            auto baselineSub=designUnifiedSceneGraph(uncorrected,routes,{},bank);
+            CHECK(baseline&&baselineSub);
+            exercise(std::move(baseline),"speakerA",1);
+            exercise(std::move(baselineSub),"subA",2);
+            auto clean=designUnifiedSceneGraph(b,routes,{},bank);
+            if(!clean)std::fprintf(stderr,"%s\n",clean.error.toRawUTF8());
+            CHECK(clean);
+            auto sub=[](const auto& graph)
+            {
+                for(const auto& path:graph.outputs)if(path.input==0&&path.output==2)return path.taps;
+                return std::vector<float>{};
+            };
+            CHECK(!sub(clean).empty());
+            auto muted=routes;
+            muted.outputChannels[2].endpoint.direct=0;
+            auto noSub=designUnifiedSceneGraph(b,muted,{},bank);
+            auto cross=b;cross.scene.crossoverHz=100;
+            auto delayedBank=std::make_shared<RmsFirBank>(*bank);
+            for(auto& taps:delayedBank->taps)taps.insert(taps.begin(),240,0.f);
+            auto sync=designUnifiedSceneGraph(cross,routes,{},bank);
+            auto delayed=designUnifiedSceneGraph(cross,routes,{},delayedBank);
+            CHECK(sync&&delayed);
+            auto combined=[](const auto& render)
+            {
+                std::complex<double> response{};
+                for(const auto& p:render.outputs)if(p.input==0&&(p.output==0||p.output==2))
+                    for(size_t n=0;n<p.taps.size();++n)
+                        response+=double(p.taps[n])*std::polar(1.,-juce::MathConstants<double>::twoPi*double(n)/480.);
+                return response;
+            };
+            const auto sumError=std::abs(combined(sync)+combined(delayed));
+            std::fprintf(stderr,"clean mutedAccepted=%d delay240 combined100Hz error=%.9g ref=%.9g\n",
+                         int(bool(noSub)),sumError,std::abs(combined(sync)));
+            CHECK(!noSub&&noSub.error.contains("weighted SUB"));
+            CHECK(std::abs(combined(sync))>.01&&sumError<1.e-5);
+            CHECK(sub(delayed).size()==sub(sync).size()+240);
+            bank->trim=.5f;
+            auto changed=designUnifiedSceneGraph(b,routes,{},bank);
+            CHECK(changed&&sub(changed)==sub(clean));
+            bank->trim=1;
+            b.listening.cleanBass=false;b.listening.speakerRepair=true;
+            auto repair=designUnifiedSceneGraph(b,routes,{},bank);
+            CHECK(repair&&sub(repair)!=sub(clean));
+            SpatialConfiguration saved;juce::String reason;
+            CHECK(deserialise(serialise(clean.configuration),saved,reason));
+            CHECK(saved.listening.cleanBass&&saved.listening.target(false)==ListeningPlan::replaceBass);
+            CHECK(saved.listening.target(true)==ListeningPlan::correctRoom);
+            exercise(std::move(clean),"cleanSub",2);
+            exercise(std::move(repair),"speakerB",1);
+        }
+        if(mode==3)
+        {
+            CHECK(design.sceneBasis.channels.size()==22);
+            CHECK(design.roomImpulsePreview&&!design.roomImpulsePreview->model.etc.empty());
+        }
         if(mode==1||mode==2)
         {
             auto transfer=[&](double d,double e,double l)

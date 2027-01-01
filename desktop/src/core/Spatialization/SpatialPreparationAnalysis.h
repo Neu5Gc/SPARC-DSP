@@ -4,12 +4,27 @@
 #include <functional>
 namespace xtc::spatial
 {
-// Display-only absolute peak pyramid of an actual prepared FL -> ear impulse.
-// Level0 retains at most 16384 peak bins; later levels take pairwise maxima.
-// Both ears retain one unit-amplitude dB reference; no peak/energy matching.
+// ETC and EDC use relative dB. Magnitude uses a unit impulse as 0 dB.
+// Delay and arrival are in ms, extrapolated decay times in seconds.
+struct ImpulseMetrics
+{
+    static constexpr double guideMs=20, guideDb=-30;
+    std::array<std::vector<float>,5> magnitude;
+    std::vector<float> hz,delay,etc,edc;
+    double edt=0,t20=0,t30=0,arrivalMs=0,strongestMs=0,strongestDb=-160,windowMs=0;
+    int reflections=0;
+    size_t stride=1;
+};
+// Sample rate is fixed at the renderer's 48 kHz. Optional second channel
+// combines analytic powers, never pressure or phase.
+ImpulseMetrics analyseImpulse(const std::vector<float>&,const std::vector<float>* second=nullptr,
+                               const std::function<bool()>& cancelled={});
+// Raw peak levels retain one common absolute reference for both ears.
 struct SpatialImpulsePreview
 {
     std::array<std::vector<std::vector<float>>,2> peakDb;
+    std::array<ImpulseMetrics,2> earMetrics;
+    ImpulseMetrics binaural,orir,model;
     size_t samples=0;
     size_t samplesPerBin=1;
     double sampleRate=48000,maximumDb=-160;

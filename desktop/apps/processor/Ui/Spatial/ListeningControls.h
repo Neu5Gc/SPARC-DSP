@@ -139,10 +139,26 @@ public:
             strength.setSelectedId(p.immersive?2:1,juce::dontSendNotification);
             tail.setToggleState(p.measuredTail,juce::dontSendNotification);
             if(!send.isMouseButtonDown())send.setValue(p.sendPercent,juce::dontSendNotification);
-            room.setVisible(true);room.setEnabled(s.editable&&roomActive);
-            preset.setVisible(true);preset.setEnabled(s.editable&&roomActive&&p.room);
+            const bool target=targetTab.getToggleState();
+            const bool available=roomActive||(!s.headphones&&s.xtc&&!s.stereo&&!s.spatialBypassed);
+            roomTab.setVisible(true);targetTab.setVisible(true);
+            phone.setVisible(target&&s.headphones);compare.setVisible(phone.isVisible());
+            repair.setVisible(target&&!s.headphones);clean.setVisible(repair.isVisible());
+            phone.setSelectedId(p.phoneTarget+1,juce::dontSendNotification);
+            compare.setToggleState(p.phoneCompareOriginal,juce::dontSendNotification);
+            repair.setToggleState(p.speakerRepair,juce::dontSendNotification);
+            clean.setToggleState(p.cleanBass,juce::dontSendNotification);
+            phone.setEnabled(s.editable&&available);
+            phone.setItemEnabled(2,p.room==Plan::original&&p.calibrated);
+            compare.setEnabled(s.editable&&available&&p.phoneTarget!=Plan::keep);
+            compare.setButtonText(juce::String::fromUTF8(p.phoneCompareOriginal?"A · 원본 듣는 중":"B · 선택값 듣는 중"));
+            repair.setEnabled(s.editable&&available&&!p.cleanBass);
+            clean.setEnabled(s.editable&&available);
+            room.setVisible(!target);room.setEnabled(s.editable&&roomActive);
+            preset.setVisible(!target);preset.setEnabled(s.editable&&roomActive&&p.room);
             omni.setButtonText(juce::String::fromUTF8(p.calibrated?"Omni 교체…":"1점 Omni 불러오기…"));
-            omni.setVisible(roomActive&&p.room);tail.setVisible(roomActive&&p.room==Plan::redesign);
+            omni.setVisible(roomActive&&(target?s.headphones:bool(p.room)));
+            tail.setVisible(!target&&roomActive&&p.room==Plan::redesign);
             for(auto* control:std::initializer_list<juce::Component*>{&content,&strength,&advanced,&send,&tail,&omni})
                 control->setEnabled(s.editable);
             content.setVisible(p.upmix());strength.setVisible(p.upmix());advanced.setVisible(p.upmix());
@@ -195,7 +211,14 @@ public:
                 first.setBounds(line.removeFromLeft(line.getWidth()/2-3));
                 line.removeFromLeft(6);second.setBounds(line);
             };
-            place(room,preset);
+            place(roomTab,targetTab);
+            if(phone.isVisible())place(phone,compare);
+            else if(repair.isVisible())
+            {
+                repair.setBounds(area.removeFromTop(36));
+                clean.setBounds(area.removeFromTop(36));
+            }
+            else place(room,preset);
             if(omni.isVisible())place(omni,tail);
         }
         auto row=area.removeFromTop(32);
@@ -227,14 +250,16 @@ public:
         if(windowsSound.isVisible()){windowsSound.setBounds(area.removeFromRight(145).withSizeKeepingCentre(145,28));area.removeFromRight(8);}status.setBounds(area);
     }
 private:
-    juce::ComboBox room,preset,content,strength;
+    juce::TextButton roomTab,targetTab;
+    juce::ToggleButton compare,repair,clean;
+    juce::ComboBox room,preset,content,strength,phone;
     juce::ToggleButton tail,advanced;
     juce::TextButton omni;
     juce::Slider send;
     std::unique_ptr<juce::FileChooser> chooser;
     int planHeight() const noexcept
     {
-        return editPlan?36+(omni.isVisible()?36:0)+(content.isVisible()?70:0)+(send.isVisible()?34:0):0;
+        return editPlan?72+(repair.isVisible()?36:0)+(omni.isVisible()?36:0)+(content.isVisible()?70:0)+(send.isVisible()?34:0):0;
     }
     void initPlan()
     {
@@ -244,6 +269,30 @@ private:
             int n=0;for(auto* item:labels)box.addItem(juce::String::fromUTF8(item),++n);
             box.onChange=[this]{commitPlan();};
         };
+        for(auto* tab:{&roomTab,&targetTab})
+        {
+            addChildComponent(tab);tab->setClickingTogglesState(true);
+            tab->setRadioGroupId(7724);tab->onClick=[this]{refresh();};
+        }
+        roomTab.setButtonText(juce::String::fromUTF8("공간 구성"));
+        roomTab.setToggleState(true,juce::dontSendNotification);
+        targetTab.setButtonText(juce::String::fromUTF8("목표 BRIR 교정"));
+        targetTab.setComponentID("listening.targetTab");
+        targetTab.setTooltip(juce::String::fromUTF8("고정 가상 공간용 · 스피커는 다채널 XTC에서 사용합니다. 파일과 로드 전처리는 유지됩니다."));
+        menu(phone,"listening.phoneTarget",{"원본 유지","원래 가상 방 교정","결손 저역 대체"});
+        phone.setTooltip(juce::String::fromUTF8("원래 가상 방 교정은 원본 공간과 1점 Omni가 필요합니다. 저역 대체는 100 Hz에서 두 귀 도달 차이를 유지합니다."));
+        phone.onChange=[this]{compare.setToggleState(false,juce::dontSendNotification);commitPlan();};
+        for(auto* button:{&compare,&repair,&clean})
+        {
+            addChildComponent(button);button->onClick=[this]{commitPlan();};
+            button->setColour(juce::ToggleButton::textColourId,ui::textColour());
+        }
+        compare.setComponentID("listening.targetA");repair.setComponentID("listening.speakerRepair");
+        clean.setComponentID("listening.cleanBass");
+        compare.setTooltip(juce::String::fromUTF8("A/B 전환 · 로드 전처리와 공간 구성은 유지하고 목표 교정만 우회합니다."));
+        repair.setButtonText(juce::String::fromUTF8("목표 BRIR 저역 결함 개선·교체"));
+        clean.setButtonText(juce::String::fromUTF8("현재 가능한 최대한 깨끗한 베이스 사용"));
+        clean.setTooltip(juce::String::fromUTF8("목표 저역과 XTC를 우회해 실방 저역 출력으로 보냅니다. SUB 또는 저역 지원 출력이 필요하며 Bass Control + ART는 설정된 필터만 적용됩니다."));
         menu(room,"listening.room",{"원본 그대로","원본 방 정돈","HRTF 새 방"});
         menu(preset,"listening.preset",{"A 스튜디오 모니터","B 균형 청취실","C 파필드·잔향 위주"});
         menu(content,"listening.content",{"2ch 음악","멀티채널 음악","영화"});
@@ -283,6 +332,10 @@ private:
     {
         if(!editPlan||!read||!read().editable)return;
         auto p=read().plan;
+        p.phoneTarget=phone.getSelectedId()-1;p.phoneCompareOriginal=compare.getToggleState();
+        p.speakerRepair=repair.getToggleState();p.cleanBass=clean.getToggleState();
+        if(room.getSelectedId()!=1&&p.phoneTarget==Plan::correctRoom)
+        {p.phoneTarget=Plan::keep;p.phoneCompareOriginal=false;}
         p.room=room.getSelectedId()-1;p.preset=preset.getSelectedId()-1;
         p.content=content.getSelectedId()-1;p.immersive=strength.getSelectedId()==2;
         p.measuredTail=tail.getToggleState();p.sendPercent=int(send.getValue());

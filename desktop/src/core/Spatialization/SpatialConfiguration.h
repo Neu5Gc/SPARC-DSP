@@ -320,7 +320,7 @@ inline juce::var serialise(const SpatialConfiguration& c)
     }
     if(c.secondaryListeningLayout)o->setProperty("secondaryListeningLayout",(int)*c.secondaryListeningLayout);
     const auto& plan=c.listening;
-    if(plan.output!=ListeningPlan::inherited || plan.room || plan.calibrated || plan.preset!=1 || plan.content || plan.immersive || !plan.measuredTail || plan.sendPercent!=100)
+    if(plan.output!=ListeningPlan::inherited || plan.room || plan.calibrated || plan.preset!=1 || plan.content || plan.immersive || !plan.measuredTail || plan.targetActive() || plan.sendPercent!=100)
     {
         auto* p=new juce::DynamicObject;
         o->setProperty("listeningPlan",juce::var(p));
@@ -330,6 +330,13 @@ inline juce::var serialise(const SpatialConfiguration& c)
         p->setProperty("output",plan.output);
         p->setProperty("content",plan.content);
         p->setProperty("sendPercent",plan.sendPercent);
+        if(plan.targetActive())
+        {
+            p->setProperty("phoneTarget",plan.phoneTarget);
+            p->setProperty("phoneCompareOriginal",plan.phoneCompareOriginal);
+            p->setProperty("speakerRepair",plan.speakerRepair);
+            p->setProperty("cleanBass",plan.cleanBass);
+        }
         p->setProperty("immersive",plan.immersive);
         p->setProperty("measuredTail",plan.measuredTail);
         if(plan.calibrated)
@@ -631,6 +638,10 @@ inline bool deserialise(const juce::var& v,SpatialConfiguration& result,juce::St
         plan.preset=(int)p.getProperty("preset",1);
         plan.output=(int)p["output"];
         plan.content=(int)p["content"];
+        plan.phoneTarget=(int)p.getProperty("phoneTarget",0);
+        plan.phoneCompareOriginal=(bool)p.getProperty("phoneCompareOriginal",false);
+        plan.speakerRepair=(bool)p.getProperty("speakerRepair",false);
+        plan.cleanBass=(bool)p.getProperty("cleanBass",false);
         plan.sendPercent=(int)p.getProperty("sendPercent",100);
         plan.immersive=(bool)p["immersive"];
         plan.measuredTail=(bool)p.getProperty("measuredTail",true);
