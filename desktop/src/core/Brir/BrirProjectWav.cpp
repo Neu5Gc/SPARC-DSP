@@ -110,7 +110,7 @@ bool saveBrirProjectWav (const juce::File& target, const BrirData& source,
         .withMetadata (juce::WavAudioFormat::riffInfoComment,
             juce::String ("SPARC DSP Project BRIR; FLL, FLR, FRL, FRR; Speaker L -> Ear L, Speaker L -> Ear R, "
                          "Speaker R -> Ear L, Speaker R -> Ear R; exact in-memory source samples, no gain or trim applied.")
-                + brirDesignTimingMetadata (source)));
+                + (source.isPreEq() ? " SPARC:pre-eq:v1" : "") + brirDesignTimingMetadata (source)));
     if (writer == nullptr || ! writer->isFloatingPoint())
     {
         error = "Could not create the float32 Project BRIR WAV writer; the previous target was preserved.";

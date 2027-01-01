@@ -40,6 +40,7 @@ class StudioXtc final:public juce::Component,private juce::Timer
         }
     };
     std::array<SeatCard,2> seats;
+    juce::ToggleButton preEq{studio::tr("보정 전 BRIR")};
     juce::ToggleButton tracking{studio::tr("머리 추적")};
     juce::ComboBox generator;
     bool master=false;
@@ -86,7 +87,8 @@ class StudioXtc final:public juce::Component,private juce::Timer
         // Staging a different WAV must not change the playing filter.
         const auto current=(selection.xtc||selection.stereoXtc)&&!engine.isXtcBypassed()
             &&engine.hasActiveFilters()&&expert.isPersonalizedStaticModeSelected()&&!expert.designJobInFlight
-            ?expert.getMeasurement():nullptr;
+            ?(expert.getMeasurement() && expert.getMeasurement()->isPreEq()
+                ? expert.getEffectiveMeasurementForAnalysis() : expert.getMeasurement()):nullptr;
         auto& controls=expert.generatorControls;
         generator.setEnabled(selection.editable&&!expert.designJobInFlight);
         generator.setSelectedId(controls.selectedGenerator(),juce::dontSendNotification);
@@ -126,7 +128,7 @@ class StudioXtc final:public juce::Component,private juce::Timer
             engine.setXtcInputGainDb(float(gain.getValue()));
             expert.startupBypassRestorePending=true;
             expert.startupBypassState=false;
-            expert.setMeasurement(shown,studio::tr("BRIR로 XTC 필터를 준비하고 있습니다."));
+            expert.setMeasurement(draft ? shown->taggedPreEq(preEq.getToggleState()) : shown,studio::tr("BRIR로 XTC 필터를 준비하고 있습니다."));
             if(expert.designJobInFlight)expert.studioApplyGeneration=expert.latestDesignGeneration.load();
             draft.reset();
             renderer.editListeningSelection(s.bedDirect||s.stereo,true);
@@ -192,6 +194,9 @@ public:
         generator.setScrollWheelEnabled(false);
         generator.onChange=[this]{expert.generatorControls.chooseGenerator(generator.getSelectedId());sync();};
         addAndMakeVisible(tracking);
+        addChildComponent(preEq);
+        preEq.setComponentID("studio.xtc.preEq");
+        preEq.setTooltip(studio::tr("보정 전 측정에만 선택하세요. 디지털 출력 EQ가 바뀌면 원본에서 XTC를 다시 설계합니다. 스피커나 청취 위치 등 물리 배치가 바뀔 때만 다시 측정하세요."));
         tracking.setComponentID("studio.xtc.tracking");
         tracking.onClick=[this]{engine.setSeatTracking(tracking.getToggleState());};
         tracking.setTooltip(studio::tr("두 음향 모드에서 독립적으로 켜고 끌 수 있습니다. 추적 입력은 장치 설정에서 연결하세요."));
@@ -238,6 +243,7 @@ public:
     void stage(std::shared_ptr<BrirData> source,const juce::String& label)
     {
         if(!source)return;
+        preEq.setToggleState(source->isPreEq(),juce::dontSendNotification);
         message.setText({},juce::dontSendNotification);draft=std::move(source);name=label;sync();
     }
     void visibilityChanged() override
@@ -259,6 +265,8 @@ public:
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
         generator.setBounds(128,218,juce::jmin(285,w/3),40);
         tracking.setBounds(w/2+16,218,135,40);
+        preEq.setVisible(bool(draft));
+        preEq.setBounds(22,198,w-44,20);
         const int stride=(w-44+12)/2;
         for(int i=0;i<2;++i)
         {
@@ -286,15 +294,17 @@ public:
         if(!shown)
         {
             const bool headphones=renderer.listeningSelection().headphones;
-            text(g,tr(headphones?"가상 스피커 BRIR 필요":"보정 후 양귀 BRIR 필요"),{0,82,w,36},22,true,juce::Justification::centred);
-            text(g,tr(headphones?"두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다.":"보정된 FL·FR 스피커에서 양쪽 귀까지 측정한 4경로 BRIR를 연결하세요."),{10,118,w-20,30},16,false,juce::Justification::centred);
+            text(g,tr(headphones?"가상 스피커 BRIR 필요":"양귀 BRIR 필요"),{0,82,w,36},22,true,juce::Justification::centred);
+            text(g,tr(headphones?"두 귀에서 측정한 실내 임펄스 응답으로 스피커 간 누화를 보정합니다.":"FL·FR에서 두 귀까지 측정한 4경로 BRIR를 연결하세요. 보정 전 측정은 가져온 뒤 표시하세요."),{10,118,w-20,30},16,false,juce::Justification::centred);
         }
         else
         {
             text(g,name,{22,116,w-180,30});
             text(g,tr("보정 이득"),{22,159,92,36});
         }
-        if(!modeReady&&shown)
+        if(!draft && shown && shown->isPreEq() && modeReady)
+            text(g,tr("원본 BRIR · 디지털 EQ 변경 시 자동 재설계 · 물리 배치 변경 시 재측정"),{22,196,w-44,22},14);
+        if(!draft&&!modeReady&&shown)
             text(g,tr("응답의 형식과 좌우 도착 순서를 확인하세요."),{22,196,w-44,22},15,false,juce::Justification::centred);
         text(g,tr("필터 생성기"),{22,218,102,40},15,true);
         text(g,tr(master?"두 모드에서 독립 설정":"아래 모드 선택 시 SPARC XTC 사용"),{w/2+144,218,w/2-164,40},14);

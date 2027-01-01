@@ -240,6 +240,9 @@ BrirLoadResult BrirData::loadFromFile (const juce::File& file, juce::AudioFormat
     measurement->sourceFile = file;
     measurement->sourceName = file.getFileName();
     measurement->sampleRate = reader->sampleRate;
+    const auto comment = reader->metadataValues.getValue(juce::WavAudioFormat::riffInfoComment, {});
+    measurement->preEq = comment == "SPARC:pre-eq:v1"
+        || (comment.startsWith("SPARC DSP Project BRIR;") && comment.contains(" SPARC:pre-eq:v1"));
     for (auto& channel : measurement->channels) channel.resize ((size_t) reader->lengthInSamples);
     // Bounded scratch regardless of recording length; unused source channels
     // never acquire full-length buffers. Declared exports are limited to 64ch.
@@ -406,7 +409,10 @@ bool BrirData::saveToWavFile (const juce::File& file,
                                                  juce::AudioFormatWriterOptions{}
                                                      .withSampleRate (sampleRate)
                                                      .withNumChannels (4)
-                                                     .withBitsPerSample (24));
+                                                     .withBitsPerSample (24)
+                                                     .withMetadataValues (preEq
+                                                         ? std::unordered_map<juce::String,juce::String>{{juce::WavAudioFormat::riffInfoComment,"SPARC:pre-eq:v1"}}
+                                                         : std::unordered_map<juce::String,juce::String>{}));
 
         if (writer == nullptr)
         {

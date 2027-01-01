@@ -382,8 +382,11 @@ void transitions(Rig& rig)
 }
 }
 
+#include "BrirBassChecks.h"
 int main(int argc,char** argv) try
 {
+    if (argc==2 && std::string(argv[1])=="--raw-brir") return checkRaw();
+    if (argc==2 && std::string(argv[1])=="--adaptive-bass") return checkBass();
     boundaryChecks();
     Rig rig;
     for (int mode=0;mode<3;++mode) compare(rig,mode);

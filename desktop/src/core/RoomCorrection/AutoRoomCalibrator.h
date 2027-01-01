@@ -2,6 +2,7 @@
 
 #include <array>
 #include "HybridRoom.h"
+#include "AdaptiveBass.h"
 #include <vector>
 
 namespace xtc::room
@@ -94,6 +95,15 @@ public:
         if(!hybridReady||!in||!out||in==out||frames<0)return false;
         hybridBank.process(in,out,frames);return true;
     }
+    // Separate high-resolution path for synchronized, repeated measurements.
+    // Does not silently change latency of the short hybrid / legacy paths.
+    bool prepareDirectional(const bass::Plan& plan,int block,std::string& error)
+    {return directional.prepare(plan,block,error);}
+    bool publishDirectional(const bass::Plan& plan,std::string& error)
+    {return directional.publish(plan,error);}
+    int directionalLatency() const noexcept {return directional.latency();}
+    bool processDirectional(const float* const* in,float* const* out,int frames) noexcept
+    {return directional.process(in,out,frames);}
     void reset () noexcept;
     // Interleaved floats, in-place supported. Redirection sums all inputs
     // (including LFE) before the sub filter. False leaves output untouched.
@@ -115,5 +125,6 @@ private:
     double history[capacity][ringSize]{};
     int count = 0, head = 0;
     bool redirect = true, configured = false;
+    bass::Stream directional;
 };
 } // namespace xtc::room

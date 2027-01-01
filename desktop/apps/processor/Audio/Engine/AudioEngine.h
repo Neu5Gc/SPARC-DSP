@@ -16,6 +16,7 @@
 #include "Audio/Spatial/OutputMatrixRuntime.h"
 #include "Audio/Routing/InputStageProcessor.h"
 #include "Audio/Routing/OutputChainProcessor.h"
+#include "Audio/Routing/BrirPlant.h"
 #include "Audio/Convolution/StaticStftProcessor.h"
 #include "Audio/Loopback/WasapiLoopbackCapture.h"
 #include "Audio/VirtualAvr/VirtualAvrInput.h"
@@ -396,6 +397,7 @@ public:
     bool isInputChannelMuted (int channel) const noexcept;
     int getActiveInputChannelCount() const noexcept;
     int getActiveOutputChannelCount() const noexcept;
+    BrirPlant captureBrirPlant();
     RoutingState getRoutingState() const;
     // Control-thread master volume; preserves filters and routing history.
     bool setInputSourceVolumeDb (double gainDb, juce::String& error);

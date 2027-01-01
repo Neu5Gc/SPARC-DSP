@@ -2227,6 +2227,14 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
     return true;
 }
 
+BrirPlant AudioEngine::captureBrirPlant()
+{
+    const juce::ScopedLock lock(deviceManager.getAudioCallbackLock());
+    if (outputChainProcessor.matrixCorrection()) return {};
+    return BrirPlant::capture(routingState.outputChannels,outputChainProcessor.rmsCoefficients(),
+                              outputChainProcessor.calibrationRmsCoefficients());
+}
+
 std::optional<InputConvolutionConfig> AudioEngine::getActiveHardwareOutputConvolution (int outputIndex)
 {
     const juce::ScopedLock lock (deviceManager.getAudioCallbackLock());

@@ -306,6 +306,7 @@ if(NOT SPARC_EIGEN_DIR)
     message(FATAL_ERROR "Set EIGEN3_INCLUDE_DIR to Eigen 3.4 or run cmake -P scripts/prepare-eigen.cmake from desktop.")
 endif()
 set(mimo_native_sources
+    RoomCorrection/AdaptiveBass.cpp
     Mimo/Native/Dataset.cpp Mimo/Native/Solve.cpp
     Mimo/Native/Filters.cpp Mimo/Native/Equalizer.cpp
     Mimo/Native/Optimizer.cpp Mimo/Native/Temporal.cpp Mimo/Native/Refinement.cpp

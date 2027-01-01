@@ -35,6 +35,21 @@ public:
                                                                 double sampleRate,
                                                                 std::array<std::vector<float>, 4> channels);
 
+    bool isPreEq() const noexcept { return preEq; }
+    std::shared_ptr<BrirData> taggedPreEq(bool raw) const
+    {
+        auto copy = std::make_shared<BrirData>(*this);
+        copy->preEq = raw;
+        return copy;
+    }
+    std::shared_ptr<BrirData> withOutputEq(std::array<std::vector<float>,4> paths) const
+    {
+        auto result=createFromChannels("BRIR + digital EQ",sampleRate,std::move(paths));
+        // The chain is causal. Keep the acquisition reference, never
+        // independently align ear peaks after filtering.
+        result->validatedDesignAdvanceSamples=validatedDesignAdvanceSamples;
+        return result;
+    }
     double getSampleRate() const noexcept;
     int getNumSamples() const noexcept;
     const juce::File& getSourceFile() const noexcept;
@@ -51,6 +66,7 @@ private:
     juce::String sourceName;
     double sampleRate = 0.0;
     std::array<std::vector<float>, 4> channels;
+    bool preEq = false;
     int validatedDesignAdvanceSamples = -1;
 };
 

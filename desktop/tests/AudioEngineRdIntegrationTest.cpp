@@ -350,6 +350,33 @@ struct AudioEngineTestAccess
             CHECK(master_xtc::renderCentre(StudioXtc::makeBank(*brir,false),centre));
             CHECK(centre.impulseResponses[0][2048]==1.f && centre.impulseResponses[1][2060]==-.30f);
             CHECK(!master_xtc::renderCentre({},centre));
+            {
+                // Exercise the control snapshot and the very same centre FIR
+                // renderer as the application, without opening any hardware.
+                auto control=std::make_unique<AudioEngine>();
+                control->routingState=state;
+                control->outputChainProcessor.prepare(48000,128,2);
+                const auto raw=brir->taggedPreEq(true);
+                const auto reconfigure=[&](double gain)
+                {
+                    auto& outputs=control->routingState.outputChannels;
+                    outputs[0].dsp.gainDb=gain;
+                    control->outputChainProcessor.setConfig(outputs);
+                    return control->captureBrirPlant();
+                };
+                const auto flat=reconfigure(0);
+                const auto changed=reconfigure(-12);
+                CHECK(flat.valid && changed.valid && !(flat==changed));
+                CHECK(changed.effective(brir)==brir);
+                const auto revised=changed.effective(raw);
+                CHECK(revised && master_xtc::renderCentre(StudioXtc::makeBank(*revised,false),centre));
+                const auto expected=-.6f*juce::Decibels::decibelsToGain(-12.f);
+                CHECK(std::abs(centre.impulseResponses[2][2060]-expected)<1.e-6f);
+                const auto restored=reconfigure(0).effective(raw);
+                CHECK(restored && master_xtc::renderCentre(StudioXtc::makeBank(*restored,false),centre));
+                CHECK(centre.impulseResponses[2][2060]==-.30f);
+                std::printf("pre-EQ centre -12 dB=%g restored=%g\n",expected,centre.impulseResponses[2][2060]);
+            }
             const auto seat=[&](Mode mode,bool tracking=false)
             {
                 auto bank=StudioXtc::makeBank(*brir,mode==Mode::livingRoom);

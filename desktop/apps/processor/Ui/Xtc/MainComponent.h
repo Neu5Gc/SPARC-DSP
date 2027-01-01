@@ -290,6 +290,8 @@ private:
     };
     std::optional<SavedTrackingMetadata> savedTrackingMetadata;
     bool restoredSystemPresetArtifacts = false;
+    BrirPlant lastBrirPlant;
+    std::uint64_t brirRoutingRevision = 0;
     bool roomCorrectionPlantNeedsXtcUpdate = false;
     bool roomCorrectionSourceUpdatedSinceChange = false;
     std::array<std::shared_ptr<BrirData>, headTrackedBankSize> headTrackedMeasurements;

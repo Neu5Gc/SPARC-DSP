@@ -214,6 +214,8 @@ if(BUILD_TESTING)
     target_link_libraries(desktop_mimo_siso_test PRIVATE sparc_spatial_runtime sparc_virtual_avr ole32 uuid)
     xtc_apply_common_definitions(desktop_mimo_siso_test)
     add_test(NAME desktop_mimo_siso COMMAND desktop_mimo_siso_test)
+    add_test(NAME raw_brir_output_eq COMMAND desktop_mimo_siso_test --raw-brir)
+    add_test(NAME adaptive_bass_banks COMMAND desktop_mimo_siso_test --adaptive-bass)
     add_test(NAME workbench-route-context-check COMMAND ${CMAKE_COMMAND}
         "-Dapp=$<TARGET_FILE:SPARCDSP>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/WorkbenchRoute.cmake")
     set_tests_properties(workbench-route-context-check PROPERTIES RUN_SERIAL TRUE TIMEOUT 450)

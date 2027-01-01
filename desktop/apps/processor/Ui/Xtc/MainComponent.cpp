@@ -165,13 +165,19 @@ public:
           geometry (std::move (geometryToUse)),
           settings (std::move (settingsToUse))
     {
+        if (measurement && measurement->isPreEq())
+        {
+            owner->brirRoutingRevision=audioEngine->getRoutingRevision();
+            plant=owner->lastBrirPlant=audioEngine->captureBrirPlant();
+        }
         master=owner->generatorControls.masterSelected;
         protectRoom=owner->generatorControls.protectRoom;
     }
 
     JobStatus runJob() override
     {
-        std::shared_ptr<BrirData> effectiveMeasurement = measurement;
+        std::shared_ptr<BrirData> effectiveMeasurement = plant.effective(measurement);
+        const auto masterMeasurement = effectiveMeasurement;
         juce::String inputSummary;
         juce::String error;
 
@@ -190,7 +196,9 @@ public:
         }
 
         if (error.isEmpty() && effectiveMeasurement == nullptr)
-            error = "Load a 4-channel BRIR before generating XTC.";
+            error = measurement && measurement->isPreEq()
+                ? "Pre-EQ BRIR requires one independent 48 kHz speaker path per side with installed mono EQ."
+                : "Load a 4-channel BRIR before generating XTC.";
 
         if (request.inputKind == DesignInputKind::personalized && settings.headModelItdCorrection && error.isEmpty())
         {
@@ -230,8 +238,8 @@ public:
                 else error=generated.error;
             }
             if(renderedFilters==nullptr) renderedFilters=std::make_shared<DesignedFilterSet>();
-            if(master && error.isEmpty() && (!measurement || !master_xtc::renderCentre(
-                    master_xtc::makeBank(*measurement,protectRoom),*renderedFilters)))
+            if(master && error.isEmpty() && (!masterMeasurement || !master_xtc::renderCentre(
+                    master_xtc::makeBank(*masterMeasurement,protectRoom),*renderedFilters)))
                 error=juce::String::fromUTF8("SPARC XTC 설계에는 직접음과 반대쪽 귀의 도착 순서가 유효한 48 kHz 개인 BRIR가 필요합니다.");
             if (renderedFilters->isValid() && error.isEmpty())
                 preparedStaticInstall =
@@ -242,6 +250,7 @@ public:
                 error = "Static XTC convolution staging failed.";
         }
 
+        if (measurement && measurement->isPreEq()) effectiveMeasurement=masterMeasurement;
         juce::MessageManager::callAsync ([owner = owner,
                                           request = request,
                                           effectiveMeasurement = std::move (effectiveMeasurement),
@@ -273,6 +282,7 @@ private:
     shared_dummy_head::Settings sharedDummyHeadSettings;
     shared_dummy_head::TrackingSettings geometry;
     adaptive::Settings settings;
+    BrirPlant plant;
     bool master=false,protectRoom=false;
 };
 
@@ -1341,7 +1351,9 @@ XtcSessionStatus MainComponent::getSessionStatus() const
             ? "XTC work is pending; the installed filter is retained until a replacement is accepted."
             : "XTC work is pending; no filter has been committed yet.";
     else if (roomCorrectionPlantNeedsXtcUpdate)
-        result.detail = "The speaker response changed. Update the measured BRIR and XTC when ready.";
+        result.detail = measurement && measurement->isPreEq() && isPersonalizedStaticModeSelected()
+            ? "Check digital output EQ and XTC design. Remeasure only if the physical arrangement changes."
+            : "The speaker response changed. Update the measured BRIR and XTC when ready.";
     else if (result.needsUpdate)
         result.detail = "The tracking bank needs updating; its last committed filter is retained.";
     else
@@ -1858,6 +1870,21 @@ juce::String MainComponent::projectDocumentStateStamp() const
 void MainComponent::notifyRoomCorrectionPlantChanged()
 {
     if (!isPersonalizedStaticModeSelected() && (!isHeadTrackingModeSelected() || isSharedTrackingModeSelected())) return;
+    if (isPersonalizedStaticModeSelected() && measurement && measurement->isPreEq())
+    {
+        brirRoutingRevision=audioEngine.getRoutingRevision();
+        const auto next=audioEngine.captureBrirPlant();
+        if (next==lastBrirPlant) return;
+        lastBrirPlant=next;
+        ++designInputRevision;
+        invalidateInFlightDesignJob();
+        roomCorrectionPlantNeedsXtcUpdate=true;
+        roomCorrectionSourceUpdatedSinceChange=true;
+        autoDesignRefreshPending=true;
+        lastDesignSettingsChangeMs=juce::Time::getMillisecondCounter();
+        updateStatus("Digital EQ changed. Redesigning XTC from the original BRIR. Remeasure only after physical changes.");
+        return;
+    }
     if (!activeStaticFilters) return;
     roomCorrectionPlantNeedsXtcUpdate = true;
     roomCorrectionSourceUpdatedSinceChange = false;
@@ -2008,6 +2035,12 @@ void MainComponent::restoreProjectMeasurement(std::shared_ptr<BrirData> source,s
 {
     invalidateFeatureEditors();
     measurement=std::move(source);activePersonalizedMeasurement=measurement;
+    if (measurement && measurement->isPreEq())
+    {
+        activePersonalizedMeasurement.reset();
+        lastBrirPlant={};
+        brirRoutingRevision=~std::uint64_t{};
+    }
     headTrackedBundle=std::move(bundle);
     if(headTrackedBundle&&!headTrackedBundle->anchors.empty())
     {
@@ -2323,6 +2356,10 @@ void MainComponent::handleDesignResult (xtc_mode::DesignRequestToken request,
                                         juce::String inputSummary,
                                         juce::String error)
 {
+    // A routing edit may precede the next control timer tick.
+    if (measurement && measurement->isPreEq() && isPersonalizedStaticModeSelected()
+        && brirRoutingRevision!=audioEngine.getRoutingRevision())
+        notifyRoomCorrectionPlantChanged();
     if (! xtc_mode::acceptsDesignResult (
             request, getCurrentDesignRequestToken()))
     {
@@ -2640,7 +2677,7 @@ void MainComponent::commitPendingStaticDesignInstall (
 
     activeDesign = std::move (completed->design);
     activeStaticFilters = std::move (completed->renderedFilters);
-    if (roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
+    if (completedRequestIsCurrent && roomCorrectionSourceUpdatedSinceChange) roomCorrectionPlantNeedsXtcUpdate = false;
     if (completedRequestIsCurrent)
     {
         audioEngine.setSpeakerOutputSuppressed (false);
@@ -3975,7 +4012,9 @@ void MainComponent::refreshDisplayedStatusText()
     }
     statusText << baseStatusText;
     if (roomCorrectionPlantNeedsXtcUpdate && (isPersonalizedStaticModeSelected() || (isHeadTrackingModeSelected() && !isSharedTrackingModeSelected())))
-        statusText << "\nRoom Correction changed the measured speaker response. Update the measured BRIR and XTC when ready; the saved filters remain active.";
+        statusText << (measurement && measurement->isPreEq() && isPersonalizedStaticModeSelected()
+            ? "\nDigital EQ changed. Check the new XTC design. Remeasure only after physical changes."
+            : "\nRoom Correction changed the measured speaker response. Update the measured BRIR and XTC when ready; the saved filters remain active.");
 
 
     if (statusEditor.getText() != statusText)
@@ -4650,6 +4689,9 @@ void MainComponent::timerCallback()
     // Existing control timer also repairs a missed native visibility notification.
     // The meter does no polling/repaint here while this page is hidden.
     if (isShowing()) runtimePeakMeter->activatePage();
+    if (measurement && measurement->isPreEq() && isPersonalizedStaticModeSelected()
+        && brirRoutingRevision!=audioEngine.getRoutingRevision())
+        notifyRoomCorrectionPlantChanged();
     updatePendingStaticDesignInstall();
 
     updateHeadTrackedRuntime();
