@@ -18,6 +18,7 @@ namespace xtc::ui {class InlineFeatureHost;}
 namespace xtc::spatial
 {
 class SceneInputEditor;
+class LiveSourcePort;
 // One native Scene/field/output workspace. All filter preparation remains on
 // SpatialSession's worker; this editor owns neither audio devices nor DSP state.
 class SpatialRendererComponent final : public juce::Component, public ui::InlineFeaturePresenter, private juce::Timer
@@ -25,6 +26,7 @@ class SpatialRendererComponent final : public juce::Component, public ui::Inline
 public:
     void openProcessingReport(){if(reportButton.onClick)reportButton.onClick();}
     void setupStudioControls();
+    void attachLiveSources(LiveSourcePort&);
     bool reviewRoomAngle(int view);
     // The offscreen route tests exercise the selection without installing a graph.
     void keepReviewSelectionAsDraft() noexcept { applyDue=0; }

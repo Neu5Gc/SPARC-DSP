@@ -1,4 +1,5 @@
 #pragma once
+#include "Audio/Spatial/LiveSources.h"
 #include "JuceIncludes.h"
 #include "UiTheme.h"
 #include <cmath>
@@ -12,6 +13,46 @@ class ListeningRoomProjection
 {
 public:
     struct Position { double x, y, z; };
+    struct Trail
+    {
+        std::array<Position,10> history{};
+        unsigned count=0;
+        float opacity=0,level=0;
+        bool object=false;
+
+        void advance(const LiveSources::Source& source) noexcept
+        {
+            if(source.rms>0.0001f)
+            {
+                if(object!=source.object)count=0;
+                object=source.object;
+                count=std::min(count+1,unsigned(history.size()));
+                for(unsigned i=count-1;i>0;--i)history[i]=history[i-1];
+                history[0]=fromPose(source.azimuth,source.elevation,source.distance);
+                opacity=1;
+                level=std::clamp(std::sqrt(source.rms),0.f,1.f);
+            }
+            else if((opacity=std::max(0.f,opacity-.1f))==0)count=0;
+        }
+    };
+    void drawTrail(juce::Graphics& g,const Trail& trail) const
+    {
+        if(!trail.count)return;
+        const auto colour=trail.object?ui::signalColour():ui::accentColour();
+        for(unsigned i=1;i<trail.count;++i)
+        {
+            g.setColour(colour.withAlpha(trail.opacity*(1.f-.1f*i)));
+            g.drawLine(juce::Line<float>(project(trail.history[i-1]),project(trail.history[i])),2.f);
+        }
+        const auto p=project(trail.history[0]);
+        const float r=7.f+18.f*trail.level;
+        g.setColour(colour.withAlpha(trail.opacity*.8f));
+        g.drawEllipse(p.x-r,p.y-r,2*r,2*r,2.f);
+        g.setColour(colour.withAlpha(trail.opacity));
+        g.fillEllipse(p.x-4,p.y-4,8,8);
+        g.setColour(juce::Colours::white.withAlpha(trail.opacity));
+        g.drawEllipse(p.x-4,p.y-4,8,8,1.f);
+    }
     static constexpr double initialYaw = .56, initialPitch = .81;
     double yaw = initialYaw, pitch = initialPitch, extent = 1., halfRoomHeight = .76;
     double zoom=1.;

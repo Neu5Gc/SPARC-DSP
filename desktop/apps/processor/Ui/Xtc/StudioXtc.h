@@ -9,10 +9,11 @@ namespace xtc
 class StudioXtc final:public juce::Component,private juce::Timer
 {
     friend struct AudioEngineTestAccess;
+    friend struct ProjectPromptTestAccess;
     MainComponent& expert;
     AudioEngine& engine;
     spatial::SpatialRendererComponent& renderer;
-    studio::Button load{"BRIR WAV 가져오기",true},result{"측정 결과에서 선택"},remove{"소스 제거"},apply{"재생에 반영",true};
+    studio::Button load{"BRIR WAV 가져오기",true},result{"측정 결과에서 선택"},measure{"음향 측정으로 이동"},remove{"소스 제거"},apply{"재생에 반영",true};
     using Mode=AudioEngine::ListeningMode;
     using Beat=AudioEngine::StereoPipeline::Beat;
     struct SeatCard final : juce::TextButton
@@ -60,7 +61,7 @@ class StudioXtc final:public juce::Component,private juce::Timer
         repaint();
     }
     studio::Button reset{"피크 초기화"},clear{"기록 초기화"};
-    studio::Fold advanced{"전문 XTC 설정"};
+    studio::Fold advanced{"고급 XTC 설정"};
     studio::Meters meters;
     juce::Slider gain;
     juce::Label message;
@@ -148,15 +149,15 @@ public:
         }
         return {};
     }
-    std::function<void()> chooseResult;
+    std::function<void()> chooseResult,openMeasurement;
     std::function<void(juce::String)> onLoadError;
     void chooseWav(){if(!expert.designJobInFlight)load.onClick();}
     StudioXtc(MainComponent& component,spatial::SpatialRendererComponent& space)
         :expert(component),engine(component.audioEngine),renderer(space)
     {
-        for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&remove,&apply,&gain,&meters,&reset,&clear,&advanced,&message})
+        for(auto* c:std::initializer_list<juce::Component*>{&load,&result,&measure,&remove,&apply,&gain,&meters,&reset,&clear,&advanced,&message})
             addAndMakeVisible(c);
-        const char* titles[]={"정면 집중 (분리 우선)","거실 균형 (음색 우선)"};
+        const char* titles[]={"분리 우선","음색 우선"};
         const char* descriptions[]={"정면에 앉아 들을 때 좌우 소리를 가장 또렷하게 분리",
                                     "거실 울림이 있어도 원래 음색을 자연스럽게 유지"};
         for(int i=0;i<2;++i)
@@ -215,6 +216,8 @@ public:
                     safe->stage(read.data,file.getFileName());
                 });
         };
+        measure.setComponentID("studio.xtc.measure");
+        measure.onClick=[this]{if(openMeasurement)openMeasurement();};
         result.onClick=[this]{if(chooseResult)chooseResult();};
         remove.onClick=[this]
         {
@@ -252,7 +255,7 @@ public:
     {
         const int w=getWidth(),centre=w/2;
         const bool ready=bool(shown);
-        load.setVisible(!ready);result.setVisible(!ready);message.setVisible(!ready);
+        load.setVisible(!ready);result.setVisible(!ready);measure.setVisible(!ready);message.setVisible(!ready);
         apply.setVisible(ready);remove.setVisible(ready);gain.setVisible(ready);
         generator.setBounds(128,218,juce::jmin(285,w/3),40);
         tracking.setBounds(w/2+16,218,135,40);
@@ -262,7 +265,10 @@ public:
             const int x=22+i*stride;
             seats[i].setBounds(x,276,i==1?w-22-x:stride-12,90);
         }
-        load.setBounds(centre-200,158,190,40);result.setBounds(centre+4,158,196,40);
+        const int slot=juce::jmin(200,(w-20)/3);
+        load.setBounds(centre-slot*3/2,158,slot-6,40);
+        measure.setBounds(load.getRight()+6,158,slot-6,40);
+        result.setBounds(measure.getRight()+6,158,slot-6,40);
         message.setBounds(20,194,w-40,22);
         remove.setBounds(w-140,104,120,40);gain.setBounds(116,158,w-336,40);apply.setBounds(w-200,158,178,40);
         reset.setBounds(w-152,416,130,40);meters.setBounds(22,460,w-44,88);

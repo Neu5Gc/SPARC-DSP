@@ -1,4 +1,5 @@
 #pragma once
+#include "LiveSources.h"
 #include "NextGenSpatial.h"
 #include "Spatialization/Scene.h"
 #include "Spatialization/MimoConvolver.h"
@@ -15,6 +16,7 @@ namespace xtc::spatial
 class SceneRuntime
 {
 public:
+    LiveSources liveSources; // audio thread only
     // Non-owning, lifetime bounded by the parent graph.
     NextGenSpatial* nextGen=nullptr;
     bool prepare(const std::vector<SceneSource>&,const SpatialLayout&,int inputs,int outputs,int block,
@@ -61,9 +63,12 @@ private:
     {
         int input=0;SceneSourceKind kind=SceneSourceKind::bed;float maximumGain=1;
         ScenePanner::Gains initial{},current{},target{},step{};
+        ScenePose initialPose{},pose{};
+        float displayGain=1;
         int remaining=0;
     };
-    struct Event {int voice=0;std::int64_t sample=-1;ScenePanner::Gains gains{};};
+    struct Event {int voice=0;std::int64_t sample=-1;ScenePanner::Gains gains{};ScenePose pose{};float gain=1;};
+    std::array<ScenePose,32> pcmPose{},matPose{};
     ScenePanner panner;
     std::array<ScenePanner::Gains,avr::sceneChannels> externalGains{};
     std::array<ScenePanner::Gains,avr::matStaticChannels> matStaticGains{};

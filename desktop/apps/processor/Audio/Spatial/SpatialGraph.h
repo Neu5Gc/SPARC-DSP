@@ -122,6 +122,7 @@ public:
     }
     bool prepare(SpatialGraphDesign,int blockSize,std::unique_ptr<MimoPluginHost>,juce::String& error);
     bool process(const juce::AudioBuffer<float>& inputs,int samples,const avr::Frame* external=nullptr) noexcept;
+    const LiveSources* liveSources() const noexcept {return sceneRuntime?&sceneRuntime->liveSources:nullptr;}
     bool enqueueScenePose(const ScenePoseEvent& event) noexcept {return sceneRuntime&&sceneRuntime->enqueue(event);}
     bool enqueuePhysicalListener(const ListenerRotation& r,std::shared_ptr<const RmsFirBank> cell) noexcept
     {return sceneRuntime&&sceneRuntime->enqueuePhysicalListener(r,std::move(cell));}

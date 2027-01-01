@@ -777,8 +777,9 @@ MainComponent::MainComponent (AppStateStore& stateStore, AudioEngine& engineToUs
     filterLengthLabel.setVisible(false);
     addAndMakeVisible(autoWindow);
     autoWindow.setToggleState(true,juce::dontSendNotification);
+    refreshManualWindow();
     autoWindow.onClick=[this]{
-        designTimeWindowSlider.setEnabled(!autoWindow.getToggleState() && !generation::isResearchXtc(generatorControls.getSettings().kind));
+        refreshManualWindow();
         if(designTimeWindowSlider.onValueChange)designTimeWindowSlider.onValueChange();
     };
     addAndMakeVisible (designConditioningModeBox);
@@ -1366,6 +1367,14 @@ void MainComponent::paint (juce::Graphics& g)
     heading (settingsCard, juce::String::fromUTF8("XTC 생성"));
     heading (latencyCard, juce::String::fromUTF8("필터 지연"));
     heading (actionsCard, juce::String::fromUTF8("재생·필터 파일"));
+}
+
+void MainComponent::refreshManualWindow()
+{
+    const bool manual=!autoWindow.getToggleState() && !generation::isResearchXtc(generatorControls.getSettings().kind);
+    // JUCE's value editor is a child of the slider. Dim the whole control.
+    designTimeWindowSlider.setEnabled(manual);
+    designTimeWindowSlider.setAlpha(manual?1.f:.45f);
 }
 
 void MainComponent::resized()
@@ -4205,6 +4214,7 @@ void MainComponent::restoreStateFromStore()
     designConditioningModeBox.setSelectedId (state.designMeasurementConditioningModeIndex, juce::dontSendNotification);
     designFdwCyclesSlider.setValue (state.designFdwCycles, juce::dontSendNotification);
     autoWindow.setToggleState(state.designTimeWindowMs==10.,juce::dontSendNotification);
+    refreshManualWindow();
     designTimeWindowSlider.setValue (state.designTimeWindowMs, juce::dontSendNotification);
     headModelItdToggle.setToggleState (state.headModelItdCorrection, juce::dontSendNotification);
     persistedSpeakerResponseCeilingDb = state.speakerResponseCeilingDb;
@@ -4583,6 +4593,7 @@ void MainComponent::restorePresetSettings (const XtcPreset& preset)
         designConditioningModeBox.setSelectedId (preset.designMeasurementConditioningModeIndex, juce::dontSendNotification);
         designFdwCyclesSlider.setValue (preset.designFdwCycles, juce::dontSendNotification);
         autoWindow.setToggleState(preset.designTimeWindowMs==10.,juce::dontSendNotification);
+        refreshManualWindow();
         designTimeWindowSlider.setValue (preset.designTimeWindowMs, juce::dontSendNotification);
         headModelItdToggle.setToggleState (preset.headModelItdCorrection, juce::dontSendNotification);
         persistedSpeakerResponseCeilingDb = preset.speakerResponseCeilingDb;
@@ -4735,7 +4746,7 @@ void MainComponent::refreshModeUi()
     designFdwCyclesSlider.setVisible (false);
     designTimeWindowLabel.setVisible (true);
     designTimeWindowSlider.setVisible (true);
-    designTimeWindowSlider.setEnabled(!researchGenerator && !autoWindow.getToggleState());
+    refreshManualWindow();
     designTimeWindowSlider.setTooltip(researchGenerator
         ? juce::String::fromUTF8("연구 XTC는 전체 BRIR에서 자체 시간 창을 계산합니다. 이 시간 창 값은 다른 생성기를 위해 유지됩니다.") : juce::String());
     publicStaticMaximumColorationLabel.setVisible (false);

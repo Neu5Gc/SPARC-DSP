@@ -1,4 +1,5 @@
 #pragma once
+#include "Audio/Spatial/LiveSources.h"
 
 #include "JuceIncludes.h"
 #include "Audio/FileInput/BuiltinMultichannelPlayer.h"
@@ -318,6 +319,7 @@ public:
     void serviceFixedRmsCalibration();
     void setXtcInputGainDb (float gainDb);
     void setOutputGainDb (float gainDb);
+    spatial::LiveSourcePort& liveSourcePort() noexcept {return livePort;}
     RuntimePeakSnapshot getRuntimeInputPeak (int channel) const noexcept;
     bool inputMetersMatch (std::uint64_t source) const noexcept { return inputPeaks.matchesReceiver (source); }
     float studioGainDb() const noexcept {return xtcInputGainDb.load(std::memory_order_relaxed);}
@@ -450,6 +452,8 @@ public:
     void audioDeviceError (const juce::String&) override;
 
 private:
+    spatial::LiveSourcePort livePort;
+    const std::vector<spatial::SceneSource> displayLayout=spatial::pcmScene(16,false);
     static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
     PersonalStereo personal;

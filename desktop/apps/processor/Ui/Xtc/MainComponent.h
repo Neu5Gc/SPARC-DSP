@@ -400,6 +400,7 @@ private:
     juce::Label designFdwCyclesLabel;
     juce::Slider designFdwCyclesSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::Label designTimeWindowLabel;
+    void refreshManualWindow();
     juce::Slider designTimeWindowSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::Label publicStaticMaximumColorationLabel;
     juce::Slider publicStaticMaximumColorationSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

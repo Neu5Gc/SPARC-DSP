@@ -84,11 +84,11 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
     if(onlyStereo)for(const auto& source:stereoFrontSources(sources))
     {const size_t ear=source.id=="FL"?0:1;stereoInputs[ear]=source.input;stereoInputGains[ear]=source.gain;}
     voiceCount=(int)sources.size();inputCount=inputs;outputCount=outputs;basisCount=(int)basis.channels.size();capacity=block;
-    for(int i=0;i<voiceCount;++i){auto& v=voices[(size_t)i];v.input=sources[(size_t)i].input;v.kind=sources[(size_t)i].kind;v.maximumGain=sources[(size_t)i].gain;v.initial=gainsFor(sources[(size_t)i]);}
+    for(int i=0;i<voiceCount;++i){auto& v=voices[(size_t)i];v.input=sources[(size_t)i].input;v.kind=sources[(size_t)i].kind;v.maximumGain=sources[(size_t)i].gain;v.initialPose=sources[(size_t)i].pose;v.initial=gainsFor(sources[(size_t)i]);}
     auto canonical=pcmScene(8,false);
     canonical.push_back({"BC",8,SceneSourceKind::bed,{180,0,1},1,0});
     directBedMask=0;
-    for(size_t i=0;i<canonical.size();++i){auto source=canonical[i];
+    for(size_t i=0;i<canonical.size();++i){auto source=canonical[i];pcmPose[i]=source.pose;
         if(source.kind==SceneSourceKind::lfe){if(lfe>=0)directBedMask|=avr::bedSpeakerBits[i];}
         if(source.kind==SceneSourceKind::bed){const int port=findChannel(basis,source.id.toStdString());if(port>=0){source.directPort=port;directBedMask|=avr::bedSpeakerBits[i];}
             else if(onlyPcm||onlyStereo){pcmGains[i]={};continue;}}
@@ -117,7 +117,7 @@ bool SceneRuntime::prepare(const std::vector<SceneSource>& sources,const Spatial
         SceneSource source;source.kind=c==0?SceneSourceKind::lfe:SceneSourceKind::bed;
         source.pose={direction.azimuthDegrees,direction.elevationDegrees,1};
         if(c)source.directPort=findChannel(basis,id);
-        matStaticGains[c]=gainsFor(source);
+        matPose[c]=source.pose;matStaticGains[c]=gainsFor(source);
     }
     metadataTarget=target;pcmOnly=onlyPcm;stereoOnly=onlyStereo;basisBuffer.setSize(basisCount,block);reset();error.clear();return true;
 }
@@ -131,10 +131,11 @@ bool SceneRuntime::enqueue(const ScenePoseEvent& event) noexcept
     const unsigned w=write.load(std::memory_order_relaxed),next=(w+1)%queue.size();
     if(next==read.load(std::memory_order_acquire))return false;
     SceneSource source;source.kind=SceneSourceKind::object;source.pose=event.pose;source.gain=event.gain;source.spread=event.spread;
-    queue[w]={event.source,timestamp,gainsFor(source)};lastQueued=timestamp;write.store(next,std::memory_order_release);return true;
+    queue[w]={event.source,timestamp,gainsFor(source),event.pose,event.gain};lastQueued=timestamp;write.store(next,std::memory_order_release);return true;
 }
 bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuffer<float>& output,int samples,const avr::Frame* external) noexcept
 {
+    liveSources={};
     if(samples<0||samples>capacity||input.getNumSamples()<samples||output.getNumChannels()<outputCount||output.getNumSamples()<samples)return false;
     if(samples==0)return true;
     if(external)for(int n=1;n<samples;++n)if(external[n].epoch!=external[0].epoch||external[n].mat.version!=external[0].mat.version)return false;
@@ -179,6 +180,8 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
     if(monoEnabled&&!mono.process(selectedInput.getReadPointer(0),selectedInput.getReadPointer(1),
                                   monoSource.getWritePointer(0),monoSource.getWritePointer(1),samples))
     {for(int c=0;c<outputCount;++c)output.clear(c,0,samples);return false;}
+    liveSources.epoch=epochRevision;
+    std::array<double,32> power{};
     const auto& sourceInput=monoEnabled?monoSource:selectedInput;
     for(int c=0;c<basisCount;++c)basisBuffer.clear(c,0,samples);
     if(stereoOnly)
@@ -186,15 +189,19 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
         for(int ear=0;ear<2;++ear)for(int n=0;n<samples;++n)
         {
             const float value=sourceInput.getSample(ear,n);if(!std::isfinite(value))return false;
+            power[(size_t)ear]+=double(value)*value;
             if(stereoPorts[(size_t)ear]>=0)basisBuffer.setSample(stereoPorts[(size_t)ear],n,value);
         }
 
+        for(unsigned i=0;i<2;++i)
+            liveSources.set(i,pcmPose[i].azimuth,0,1,power[i],samples);
         if(nextGen&&!external)nextGen->upmix(sourceInput,basisBuffer,samples);
         position+=samples;publishedSample.store(position,std::memory_order_release);
         return render(output,samples);
     }
     if(external)
     {
+        std::array<avr::Frame const*,32> last{};
         if(sourceInput.getNumChannels()<16)return false;
         for(int n=0;n<samples;++n)
         {
@@ -270,12 +277,28 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
                 const float gain=mat?(c<int(avr::matStaticChannels)?1.f:frame.points[(size_t)c].gain):
                     frame.objects?frame.points[(size_t)c].gain*externalTrimGains[(size_t)c]:1.f;
                 const float value=sourceInput.getSample(c,n)*gain;if(!std::isfinite(value))return false;
+                power[(size_t)c]+=double(value)*value;
+                last[(size_t)c]=&frame;
                 const auto& gains=mat&&c<int(avr::matStaticChannels)?matStaticGains[(size_t)c]:
                     frame.objects?externalGains[(size_t)c]:pcmGains[(size_t)c];
                 for(int out=0;out<basisCount;++out)if(gains[(size_t)out]!=0)basisBuffer.addSample(out,n,value*gains[(size_t)out]);
             }
         }
 
+        for(unsigned c=0;c<last.size();++c)
+        {
+            if(!last[c])continue;
+            const auto& frame=*last[c];
+            const bool mat=frame.mat.version!=0;
+            const bool object=mat?c>=avr::matStaticChannels:frame.objects&&c!=0;
+            auto pose=mat?matPose[c]:pcmPose[c];
+            if(object)
+            {
+                const auto polar=avr::roomPolar(frame.points[c]);
+                pose={polar[0],polar[1],polar[2]};
+            }
+            liveSources.set(c,pose.azimuth,pose.elevation,pose.distance,power[c],samples,object);
+        }
         if(nextGen&&nextGen->expandsBed())nextGen->upmix(sourceInput,basisBuffer,samples);
         position+=samples;publishedSample.store(position,std::memory_order_release);
         return render(output,samples);
@@ -286,7 +309,7 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
         unsigned r=read.load(std::memory_order_relaxed);
         while(r!=boundary&&queue[r].sample<=position+n)
         {
-            const auto& event=queue[r];auto& v=voices[(size_t)event.voice];v.target=event.gains;v.remaining=720;
+            const auto& event=queue[r];auto& v=voices[(size_t)event.voice];v.pose=event.pose;v.displayGain=event.gain;v.target=event.gains;v.remaining=720;
             for(int c=0;c<basisCount;++c)v.step[(size_t)c]=(v.target[(size_t)c]-v.current[(size_t)c])/720.f;
             r=(r+1)%queue.size();read.store(r,std::memory_order_release);
         }
@@ -296,8 +319,16 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
             if(v.remaining>0){for(int c=0;c<basisCount;++c)v.current[(size_t)c]+=v.step[(size_t)c];if(--v.remaining==0)v.current=v.target;}
             const float sample=v.input<sourceInput.getNumChannels()?sourceInput.getSample(v.input,n):0;
             if(!std::isfinite(sample))return false;
+            const double value=double(sample)*v.displayGain;
+            power[(size_t)i]+=value*value;
             for(int c=0;c<basisCount;++c)if(v.current[(size_t)c]!=0)basisBuffer.addSample(c,n,sample*v.current[(size_t)c]);
         }
+    }
+    for(int i=0;i<voiceCount;++i)
+    {
+        const auto& v=voices[(size_t)i];
+        liveSources.set(unsigned(i),v.pose.azimuth,v.pose.elevation,v.pose.distance,
+                        power[(size_t)i],samples,v.kind==SceneSourceKind::object);
     }
     if(nextGen&&(inputCount==2||nextGen->expandsBed()))nextGen->upmix(sourceInput,basisBuffer,samples);
     position+=samples;publishedSample.store(position,std::memory_order_release);
@@ -333,6 +364,6 @@ void SceneRuntime::reset() noexcept
     externalStream=false;externalEpoch=0;++epochRevision;inputTransition=0;lastOutput.fill(0);transitionStart.fill(0);mono.reset();monoSource.clear();stereoSource.clear();
     externalKnown=false;externalMat=false;externalMatKnown=0;convolver.reset();if(tracked)tracked->reset();if(trackedStereo)trackedStereo->reset();basisBuffer.clear();write.store(0);read.store(0);position=0;lastQueued=-1;publishedSample.store(0);
     if(measuredYaw)measuredYaw->reset();
-    for(int i=0;i<voiceCount;++i){auto& v=voices[(size_t)i];v.current=v.target=v.initial;v.step.fill(0);v.remaining=0;}
+    for(int i=0;i<voiceCount;++i){auto& v=voices[(size_t)i];v.pose=v.initialPose;v.displayGain=v.maximumGain;v.current=v.target=v.initial;v.step.fill(0);v.remaining=0;}
 }
 }

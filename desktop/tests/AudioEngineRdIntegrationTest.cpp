@@ -22,6 +22,7 @@
 #include "Ui/MainWindow/StudioTheme.h"
 #include "Ui/Xtc/StudioXtc.h"
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -39,6 +40,38 @@ struct AudioEngineTestAccess
     static void run(AudioEngine& e)
     {
         using namespace spatial;
+        LiveSourcePort port;
+        LiveSources inputFrame,received;
+        CHECK(!port.take(received));
+        counting=true;
+        for(int i=0;i<1000;++i)
+        {
+            inputFrame.set(31,i%180,15,2,32,128,true);
+            port.publish(inputFrame);
+        }
+        const bool copied=port.take(received);
+        counting=false;
+        CHECK(copied&&!port.take(received)&&allocations==0);
+        CHECK(received.slots[31].azimuth==99&&received.slots[31].rms==.5f);
+        std::printf("LiveSourcePort latest object new=%u\n",allocations);
+        std::thread producer([&]
+        {
+            for(unsigned i=1;i<=10000;++i)
+            {
+                inputFrame.epoch=i;
+                for(auto& item:inputFrame.slots)item.distance=i;
+                port.publish(inputFrame);
+            }
+        });
+        unsigned previous=0;
+        while(previous<10000)
+        {
+            if(!port.take(received)){std::this_thread::yield();continue;}
+            CHECK(received.epoch>previous);
+            for(const auto& item:received.slots)CHECK(item.distance==received.epoch);
+            previous=unsigned(received.epoch);
+        }
+        producer.join();
         constexpr int cap=257;
         RoutingState state;
         state.inputChannels.resize(2);
@@ -105,6 +138,9 @@ struct AudioEngineTestAccess
         const float base=cycle();
         std::printf("base=%g\n",base);
         CHECK(std::abs(base-.125f)<1.e-5f);
+        CHECK(e.liveSourcePort().take(received));
+        CHECK(received.slots[0].rms==.125f&&received.slots[1].rms==.0625f);
+        CHECK(received.slots[0].azimuth>0&&received.slots[1].azimuth<0);
         PlaybackOutputState output;
         counting=true;
         for (double db : {-60., -100., -30., 0.})

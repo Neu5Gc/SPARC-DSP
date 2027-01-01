@@ -25,7 +25,7 @@ enum class WorkbenchPage { playback, setup, input, inputTone, renderer, source, 
     roomMeasurement, wornMeasurement, layoutMeasurement, binauralMeasurement, headphoneMeasurement,
     project, exportIr, preferences, audioStatus, debug, xtc, sourceMimo, omniLayoutMeasurement, speakerResponse, trResponse, customMix, peaks };
 struct WorkbenchDockStatus { bool trackerEnabled=false,trackerReceiving=false,connected=false,running=false,spatialReady=false,spatialLive=false,tracking=false,trackingXtc=false,
-    corrected=false,correctionReady=false,xtcReady=false,xtcLive=false,stereoXtc=false; juce::String material,rate;float peak=-160.f; juce::String headline, detail; PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none; juce::String outputMeter; PlaybackInputPresentation input; };
+    roomMeasured=false,xtcMeasured=false,corrected=false,correctionReady=false,xtcReady=false,xtcLive=false,stereoXtc=false; juce::String material,spaceMaterial,rate;float peak=-160.f; juce::String headline, detail; PlaybackRecoveryAction recovery=PlaybackRecoveryAction::none; juce::String outputMeter; PlaybackInputPresentation input; };
 struct WorkbenchDestination { WorkbenchSpace space; WorkbenchPage page; int stage; juce::String title; juce::String detail; bool preparationPrefix=false; int outputSection=-1; int playbackSection=0; bool advancedDiagnostics=false; };
 inline const std::vector<WorkbenchDestination>& workbenchDestinations()
 {
@@ -94,7 +94,7 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
         bool currentStep=false;
         void update(State value,bool participating,const juce::String& hint={})
         {
-            const auto status=juce::String::fromUTF8(value==live?"활성":value==ready?"준비됨":"미설정");
+            const auto status=juce::String::fromUTF8(value==live?"활성":value==ready?"준비됨":"장치 연결 필요");
             auto next=hint.isNotEmpty()?hint:status;
             if(state==value&&inPath==participating&&detail==next)return;
             state=value;inPath=participating;detail=next;
@@ -128,7 +128,7 @@ class SignalWorkbench final : public juce::Component, private juce::Timer
             {
                 auto caption=detail;
                 if(getWidth()<212&&caption.startsWith("BRIR/"))caption=juce::String::fromUTF8("준비 필요 · 가져오기 / 측정");
-                g.drawText(caption,row,juce::Justification::centredLeft,true);
+                g.drawFittedText(caption,row,juce::Justification::centredLeft,1,.72f);
             }
         }
     private:
@@ -239,7 +239,7 @@ public:
             auto& b=railButtons[i];functionContent.addAndMakeVisible(b);b.icon=icons[i];b.indentedLeaf=true;
             b.setComponentID("workbench.menu."+juce::String(i));
             b.onClick=[this,i]{
-                const P pages[]={P::preferences,P::renderer,P::tracking,correctionHome(),P::xtc,measurementChoice[lastMeasurementFamily==1?1:0]};
+                const P pages[]={P::preferences,P::renderer,P::tracking,correctionHome(),P::xtc,measurementDestination()};
                 go(pages[i]);
             };
         }
@@ -263,6 +263,17 @@ public:
         channelTab.setButtonText(juce::String::fromUTF8("채널 배정"));
         channelTab.setComponentID("workbench.channels");
         channelTab.onClick=[this]{go(P::playback);};
+        for(auto* action:{&spaceMaterial,&toRoom,&toXtc,&toSpace})
+        {addChildComponent(action);styleSecondaryButton(*action);}
+        spaceMaterial.setComponentID("workbench.space.material");
+        spaceMaterial.onClick=[this]{if(openMaterials)openMaterials();};
+        toRoom.setButtonText(juce::String::fromUTF8("룸·스피커 보정"));
+        toXtc.setButtonText(juce::String::fromUTF8("물리 스피커 XTC"));
+        toSpace.setButtonText(juce::String::fromUTF8("공간 구성"));
+        toRoom.onClick=[this]{go(P::correction);};
+        toXtc.onClick=[this]{if(openMeasuredXtc)openMeasuredXtc(current.page);};
+        toSpace.onClick=[this]{go(P::renderer);};
+        addChildComponent(resultGuide);
         trackingChip.setComponentID("workbench.tracker");
         trackingChip.onClick=[this]{go(P::tracking);};
         xtcMode.setComponentID("workbench.xtc.mode");
@@ -426,6 +437,14 @@ public:
     {shortcuts.setLookAndFeel(nullptr);stopTimer();sharedEditors.reset();bodyViewport.setViewedComponent(nullptr,false);functionViewport.setViewedComponent(nullptr,false);body.removeChildComponent(&host);if(outputAssignments)body.removeChildComponent(outputAssignments.getComponent());}
     void chooseHeadphones(){selectOutputExplicit(PlaybackOutputType::headphones);}
     std::function<void()> openMaterials,openRoom;
+    std::function<void(WorkbenchPage)> openMeasuredXtc;
+    std::function<bool(WorkbenchPage)> resultAvailable;
+    WorkbenchPage measurementDestination() const noexcept
+    {
+        return measurementChoice[lastMeasurementFamily==1?1:0];
+    }
+    bool spaceSelected() const {return menuFor(current.page)==Menu::space;}
+    void openMeasurement(){go(measurementDestination());}
     void showMaterialStep(bool open)
     {
         materialStep=open;
@@ -649,20 +668,28 @@ public:
             autoRoom.setEnabled(!controller.editsLocked());
         }
         const bool xtcPage=selected==Menu::xtc;
-        const bool withTracker=xtcPage||selected==Menu::space;
+        const bool withTracker=current.page==P::preferences;
+        spaceMaterial.setVisible(selected==Menu::space);
+        if(spaceMaterial.isVisible())spaceMaterial.setBounds(heading.removeFromRight(std::clamp(heading.getWidth()-140,0,360)).reduced(0,2));
+        if(withTracker)trackingChip.setBounds(heading.removeFromRight(216).reduced(0,2));
+        const bool showResults=measuring&&hasResult;
+        for(auto* b:{&toRoom,&toXtc,&toSpace})b->setVisible(showResults);
+        resultGuide.setVisible(showResults);
+        if(showResults)
+        {
+            auto actions=editor.removeFromTop(42);
+            for(auto* b:{&toRoom,&toXtc,&toSpace})b->setBounds(actions.removeFromLeft(std::min(176,editor.getWidth()/3)).reduced(3,1));
+            resultGuide.setBounds(editor.removeFromTop(28));
+        }
         trackingChip.setVisible(withTracker);xtcMode.setVisible(xtcPage);
         xtcBadge.setVisible(xtcPage&&!compact);
-        if(withTracker)
+        if(xtcPage)
         {
-            auto chips=heading.withTrimmedLeft(xtcPage?189:112).reduced(0,1);
-            trackingChip.setBounds(chips.removeFromLeft(184));chips.removeFromLeft(8);
-            if(xtcPage)
-            {
-                xtcMode.setBounds(chips.removeFromLeft(178));
-                chips.removeFromRight(bodyViewport.getScrollBarThickness());
-                xtcBadge.setBounds(chips.removeFromRight(xtcLive?154:94));
-            }
-            heading.setWidth(xtcPage?186:110);
+            auto chips=heading.withTrimmedLeft(189).reduced(0,1);
+            xtcMode.setBounds(chips.removeFromLeft(178));
+            chips.removeFromRight(bodyViewport.getScrollBarThickness());
+            xtcBadge.setBounds(chips.removeFromRight(xtcLive?154:94));
+            heading.setWidth(186);
         }
         details.setVisible(current.page==P::playback);
         if(stateToggle.isVisible())
@@ -892,6 +919,24 @@ public:
         if(readDockStatus)
         {
             auto health=readDockStatus();
+            const bool completed=measurementFamily(current.page)>=0&&resultAvailable&&resultAvailable(current.page);
+            if(hasResult!=completed){hasResult=completed;resized();}
+            if(completed)
+            {
+                const bool speakers=!headphonesSelected();
+                toRoom.setEnabled(speakers&&!locked);
+                toXtc.setEnabled(speakers&&!locked);
+                toSpace.setEnabled(!locked);
+                resultGuide.setText(juce::String::fromUTF8(!speakers?
+                    "룸 보정·물리 XTC는 스피커 출력에서 사용합니다. 공간 구성은 BRIR WAV 저장 후 연결하세요.":
+                    current.page==P::binauralMeasurement?
+                    "양 귀 4채널은 XTC 초안으로 전달합니다. 공간 구성은 BRIR WAV 저장 후 연결하세요.":
+                    "방 실측은 룸 보정에서 확인하세요. 공간 구성·XTC는 호환 BRIR를 WAV로 저장 후 연결하세요."),juce::dontSendNotification);
+            }
+            const auto materialText=juce::String::fromUTF8("BRIR/HRIR · ")+(health.spaceMaterial.isEmpty()
+                ?juce::String::fromUTF8("불러오기"):health.spaceMaterial);
+            spaceMaterial.setButtonText(materialText.length()>32?materialText.substring(0,29)+"...":materialText);
+            spaceMaterial.setTooltip(materialText);
             if(xtcLive!=health.xtcLive)
             {
                 xtcLive=health.xtcLive;
@@ -918,11 +963,14 @@ public:
                 attached?juce::String::fromUTF8("✓ ")+health.material+juce::String::fromUTF8(" · 변경"):
                          juce::String::fromUTF8("BRIR/HRIR 준비 필요 · 가져오기 / 측정"));
             flow[2].update(health.spatialLive&&space?FlowStep::live:health.spatialReady?FlowStep::ready:FlowStep::missing,space,
-                space?juce::String::fromUTF8(health.spatialLive?"활성":health.spatialReady?"준비됨":"미설정")+juce::String::fromUTF8(health.tracking?" · 머리 추적 중":" · 머리 추적 대기"):juce::String{});
+                !health.spatialLive&&!health.spatialReady?juce::String::fromUTF8(health.spaceMaterial.isEmpty()?"가상 공간용 BRIR/HRIR 필요":"공간 응답 연결 · 적용 대기"):
+                space?juce::String::fromUTF8(health.spatialLive?"활성":"준비됨")+juce::String::fromUTF8(health.tracking?" · 머리 추적 중":" · 머리 추적 대기"):juce::String{});
             flow[3].setButtonText(juce::String::fromUTF8(selection.headphones?"④ 헤드폰 보정":"④ 룸·스피커 보정"));
-            flow[3].update(health.corrected?FlowStep::live:health.correctionReady?FlowStep::ready:FlowStep::missing,true);
+            flow[3].update(health.corrected?FlowStep::live:health.correctionReady?FlowStep::ready:FlowStep::missing,true,
+                !health.corrected&&!health.correctionReady?juce::String::fromUTF8(selection.headphones?"헤드폰 측정 응답 필요":health.roomMeasured?"실측 연결 · 보정 설계 대기":"스피커/방 실측 ORIR·BRIR 필요"):juce::String{});
             flow[4].update(health.xtcLive?FlowStep::live:health.xtcReady?FlowStep::ready:FlowStep::missing,xtc,
-                mode==2&&tracking?juce::String::fromUTF8(health.xtcLive?"활성":health.xtcReady?"준비됨":"미설정")
+                !health.xtcLive&&!health.xtcReady?juce::String::fromUTF8(selection.headphones?"가상 스피커 BRIR 필요":health.xtcMeasured?"XTC BRIR 연결 · 설계 대기":"보정 후 실측 2ch XTC BRIR 필요"):
+                mode==2&&tracking?juce::String::fromUTF8(health.xtcLive?"활성":"준비됨")
                     +juce::String::fromUTF8(health.tracking?" · 머리 추적 중":" · 머리 추적 대기"):juce::String{});
             railButtons[2].setTooltip(juce::String::fromUTF8(!tracking?"현재 재생 모드에서 머리 추적 제외":health.tracking?"머리 추적 중":"머리 추적 대기"));
             for(int i=0;i<2;++i){outputButtons[i].setToggleState((int)state.selected==i,juce::dontSendNotification);outputButtons[i].setEnabled(!locked);}
@@ -1396,6 +1444,9 @@ private:
     juce::TextButton mute;
     double lastAudibleDb=-30.;
     std::array<FunctionButton,6> railButtons;
+    bool hasResult=false;
+    juce::TextButton spaceMaterial,toRoom,toXtc,toSpace;
+    juce::Label resultGuide;
     bool materialStep=false;
     std::array<FlowStep,5> flow;
     std::array<juce::TextButton,2> methods,outputButtons;

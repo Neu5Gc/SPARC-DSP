@@ -97,6 +97,25 @@ void snapshot(const Room& room, const char* directory, const char* name)
 
 void checkListeningRoom(const char* directory)
 {
+    Room::Trail trail;
+    xtc::spatial::LiveSources frame;
+    for(int i=0;i<16;++i)
+    {
+        frame.set(31,i*5.,15.,2.,32.,128,true);
+        trail.advance(frame.slots[31]);
+    }
+    require(trail.count==10&&trail.object&&trail.level>.7f,"Bounded RMS object history");
+    require(trail.history[0].x<trail.history[9].x,"Motion in world coordinates");
+    Room display;
+    display.bounds={0,0,600,600};
+    display.extent=2.;
+    juce::Image overlay(juce::Image::ARGB,600,600,true,juce::SoftwareImageType{});
+    juce::Graphics graphics(overlay);
+    display.drawTrail(graphics,trail);
+    auto marker=display.project(trail.history[0]).roundToInt();
+    require(overlay.getPixelAt(marker.x,marker.y).getAlpha()>0,"Missing live dot");
+    for(int i=0;i<11;++i)trail.advance({});
+    require(!trail.count&&trail.opacity==0,"Stale source must fade");
     Room room;
     room.bounds = {0,0,800,800};
     room.extent = 2.4;

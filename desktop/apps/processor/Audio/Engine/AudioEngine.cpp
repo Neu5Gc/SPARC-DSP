@@ -2741,6 +2741,8 @@ void AudioEngine::renderSpatialGraph(const juce::AudioBuffer<float>& source,int 
     if (!topologyMatches) { spatialFault.store(2); return; }
     const auto* decodedScene=decodedInput&&isUsingVirtualAvrInput()?virtualAvrInput.sceneSamples():nullptr;
     const bool currentOk = spatialGraph->process(source,samples,decodedScene);
+    if(currentOk)
+        if(const auto* frame=spatialGraph->liveSources())livePort.publish(*frame);
     const bool objectInput=decodedScene && std::any_of(decodedScene,decodedScene+samples,[](const auto& f){return f.objects;});
     const bool oldOk = previousSpatialGraph && (!objectInput || previousSpatialGraph->design().sceneGraph)
                     && previousSpatialGraph->matchesOutputs(compiledRoutingPlan.outputChannels)
@@ -3393,7 +3395,21 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         if (!rawSpatial && !unifiedScene && isSpeakerModeActive()) spatialInputView.applyGain(xtcInputGainLinear.load());
     }
     const float spatialStart = spatialEnableMix;
-    if (spatialGraph && (unifiedScene || spatialEnabled.load() || spatialEnableMix>0.0f || rawSpatial)) renderSpatialGraph(matScene?programBusBuffer:spatialInputView,numSamples,!syntheticInput);
+    const bool rendering=spatialGraph && (unifiedScene || spatialEnabled.load() || spatialEnableMix>0.0f || rawSpatial);
+    if(rendering)renderSpatialGraph(matScene?programBusBuffer:spatialInputView,numSamples,!syntheticInput);
+    if(!measurementActive && (!rendering || !spatialGraph->liveSources()))
+    {
+        spatial::LiveSources frame;
+        for(int c=0;c<std::min(sourceChannels,16);++c)
+        {
+            const auto* data=programBusBlock.getReadPointer(c);
+            double power=0;
+            for(int n=0;n<numSamples;++n)power+=double(data[n])*data[n];
+            const auto& pose=displayLayout[(size_t)c].pose;
+            frame.set(unsigned(c),sourceChannels==1?0:pose.azimuth,pose.elevation,pose.distance,power,numSamples);
+        }
+        livePort.publish(frame);
+    }
     if(rawSpatial && spatialGraph && (spatialFault.load()==0 || previousSpatialGraph
         || (spatialFault.load()==1 && !spatialGraph->hasFault())))
         for(int c=0;c<juce::jmin(2,spatialUpmixBuffer.getNumChannels());++c)

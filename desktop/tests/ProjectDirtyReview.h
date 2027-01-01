@@ -44,6 +44,21 @@ struct RendererFieldTestAccess
 
 struct SystemPresetXtcTestAccess
 {
+    static bool checkManualWindow(MainComponent& xtc)
+    {
+        const auto original=xtc.autoWindow.getToggleState();
+        const auto check=[&](bool automatic)
+        {
+            xtc.autoWindow.setToggleState(automatic,juce::dontSendNotification);
+            xtc.refreshManualWindow();
+            return xtc.designTimeWindowSlider.isEnabled()!=automatic
+                && (xtc.designTimeWindowSlider.getAlpha()<.6f)==automatic;
+        };
+        const bool ok=check(true)&&check(false);
+        xtc.autoWindow.setToggleState(original,juce::dontSendNotification);
+        xtc.refreshManualWindow();
+        return ok;
+    }
     static void toggleMute(MainComponent& xtc)
     {xtc.muteLeftToggle.setToggleState(!xtc.muteLeftToggle.getToggleState(),juce::dontSendNotification);}
 };
@@ -65,6 +80,23 @@ struct ProjectPromptTestAccess final : private juce::Timer
     juce::String routeBefore;
     juce::var outputBefore;
     bool expectedOrder=false;
+    void checkPolish(ui::SignalWorkbench& shell,StudioXtc& overview,juce::TextButton& measureRoom)
+    {
+        using P=ui::WorkbenchPage;
+        expect(SystemPresetXtcTestAccess::checkManualWindow(xtc),"automatic window dims slider and editor");
+        expect(overview.seats[0].getButtonText()==studio::tr("분리 우선")
+            &&overview.seats[1].getButtonText()==studio::tr("음색 우선")
+            &&overview.advanced.getButtonText()==studio::tr("고급 XTC 설정"),"XTC labels");
+        const auto initial=shell.measurementDestination();
+        measureRoom.onClick();
+        expect(shell.currentPage()==initial,"room preserves measurement default");
+        shell.go(P::roomMeasurement);
+        shell.go(P::xtc);
+        overview.measure.onClick();
+        expect(shell.currentPage()==P::roomMeasurement,"XTC retains last measurement");
+        shell.go(initial);
+        shell.go(P::playback);
+    }
     void checkPlayback(const char* name,bool order)
     {
         const auto accepted=engine.getAcceptedSpatialState();

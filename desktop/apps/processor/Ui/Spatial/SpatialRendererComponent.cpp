@@ -77,9 +77,43 @@ void SpatialRendererComponent::setupStudioControls()
     studioPlayback=std::move(controls);
     panel.addChildComponent(*studioPlayback);
 }
-class SpatialRendererComponent::SceneView final : public juce::Component, public juce::SettableTooltipClient
+class SpatialRendererComponent::SceneView final : private juce::Timer, public juce::Component, public juce::SettableTooltipClient
 {
 public:
+    LiveSourcePort* livePort=nullptr;
+    std::array<ListeningRoomProjection::Trail,32> trails{};
+    std::uint64_t epoch=0;
+    ~SceneView() override {stopTimer();}
+    void visibilityChanged() override {updateTimer();}
+    void parentHierarchyChanged() override {updateTimer();}
+    void updateTimer()
+    {
+        if(isShowing()&&livePort)
+        {
+            if(!isTimerRunning())
+            {
+                LiveSources stale;
+                livePort->take(stale);
+                startTimerHz(30);
+            }
+        }
+        else {stopTimer();trails={};}
+    }
+    void timerCallback() override
+    {
+        LiveSources frame;
+        const bool received=livePort->take(frame);
+        bool dirty=false;
+        if(received&&epoch!=frame.epoch){epoch=frame.epoch;trails={};dirty=true;}
+        for(size_t i=0;i<trails.size();++i)
+        {
+            auto& trail=trails[i];
+            dirty|=trail.count>0;
+            trail.advance(frame.slots[i]);
+            dirty|=trail.count>0;
+        }
+        if(dirty)repaint();
+    }
     int activeAngle=0;
     std::function<void(bool)> topChanged;
     void highlight(int index)
@@ -364,6 +398,7 @@ public:
 
             }
         }
+        for(const auto& trail:trails)room.drawTrail(g,trail);
     }
 private:
     juce::String selectedId;
@@ -452,6 +487,12 @@ struct SpatialRendererComponent::Load
     RendererInput input=RendererInput::existing;std::string direction;bool retainEq=false, useXtc=true;
     RenderDestination destination=RenderDestination::headphones;
 };
+void SpatialRendererComponent::attachLiveSources(LiveSourcePort& port)
+{
+    scene->livePort=&port;
+    scene->updateTimer();
+}
+
 SpatialRendererComponent::SpatialRendererComponent(SpatialConfiguration& c):configuration(c),scene(std::make_unique<SceneView>())
 {
     setComponentID("spatial.renderer");
@@ -1743,7 +1784,7 @@ void SpatialRendererComponent::resized()
     const int contentHeight=16+topHeight+16+fieldHeight+(tools?tools+42:0)+workbenchHeight+(workbenchMode?208:0);
     if(!workbenchMode)panel.setSize(width,std::max(contentHeight,viewport.getHeight()));
     if(inputMonitor)inputMonitor->setBounds(16,16,leftWidth,254);
-    subtitle.setVisible(false);scene->setVisible(false);
+    subtitle.setVisible(false);scene->setVisible(workbenchMode);
     details.setVisible(false); // Full provenance remains available in the report.
     const auto sourceCard=juce::Rectangle<int>(16,16+monitorAllowance,leftWidth,leftHeight-monitorAllowance);
     auto left=sourceCard.reduced(18,12);
@@ -1894,7 +1935,6 @@ void SpatialRendererComponent::resized()
         const int monitorX=16+inner-monitorWidth,top=6+presetHeight;
         const int roomWidth=stackRoom?inner:inner-monitorWidth-14;
         const int inspectorY=stackRoom?top+sceneHeight+12:top;
-        scene->setVisible(true);
         scene->setBounds(16,top,roomWidth,sceneHeight);
         if(sceneEditor)
         {
