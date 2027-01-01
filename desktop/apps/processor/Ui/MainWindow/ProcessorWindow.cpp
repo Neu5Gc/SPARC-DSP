@@ -1796,7 +1796,7 @@ public:
                 *roomCorrectionWorkspace,[this](bool away){
                     workbench->go(away?ui::WorkbenchPage::preferences:ui::WorkbenchPage::playback);
                 });
-            dirtyReview->checkPolish(*workbench,spatialPage->xtcOverview(),roomCorrectionPage->measureRoom);
+            if(!AudioEngineTestAccess::deviceReview())dirtyReview->checkPolish(*workbench,spatialPage->xtcOverview(),roomCorrectionPage->measureRoom);
         }
 #endif
     }

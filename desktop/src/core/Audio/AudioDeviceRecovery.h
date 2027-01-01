@@ -19,7 +19,12 @@ public:
         stableSinceMs = -1.0;
         observedChoice.clear();
         refreshChosenSetup();
-        allowed.store (matchesChosenSetup(), std::memory_order_release);
+        // Publish the same resolved channels, rate and buffer that service()
+        // will persist, before the Project takes its first device snapshot.
+        // Keep the requested setup intact if the driver has not accepted it.
+        const bool ready = matchesChosenSetup();
+        if (ready) freezeResolvedSetup();
+        allowed.store (ready, std::memory_order_release);
         lastActivityMs = juce::Time::getMillisecondCounterHiRes();
         status = allowed.load() ? "Connected" : "Waiting for selected device";
     }

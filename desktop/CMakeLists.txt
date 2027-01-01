@@ -221,7 +221,9 @@ if(BUILD_TESTING)
             target_sources(SPARCDSP PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/WindowsTestErrorMode.cpp")
             add_test(NAME project-dirty-review COMMAND ${CMAKE_COMMAND}
                 "-Dapp=$<TARGET_FILE:SPARCDSP>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ProjectDirtyReview.cmake")
-            set_tests_properties(project-dirty-review PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
+            add_test(NAME project-device-startup COMMAND ${CMAKE_COMMAND}
+                "-Dapp=$<TARGET_FILE:SPARCDSP>" -DdeviceReview=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ProjectDirtyReview.cmake")
+            set_tests_properties(project-dirty-review project-device-startup PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
         endif()
     endif()
     add_custom_target(sparc_public_check DEPENDS PcmBoundaryTest SPARCDSP desktop_receiver_test desktop_mimo_siso_test ${rd_tests})
