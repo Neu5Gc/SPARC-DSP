@@ -48,6 +48,7 @@ static void advance(SparcPacketHeader& h)
 
 void checkInputMonitor (const char* directory);
 void exerciseInputMonitor (int seconds);
+void checkDecodedMotion();
 void checkRender(const std::vector<avr::Frame>&);
 
 void checkLoaderBoundaries();
@@ -178,6 +179,7 @@ int main(int argc, char** argv) try
           pcm[783].points[12].x == .5f && pcm[1023].points[12].x == 1,
           "Object ramp not sample-aligned");
     checkRender(pcm);
+    checkDecodedMotion();
 
     pcm.clear();
     h = packet();

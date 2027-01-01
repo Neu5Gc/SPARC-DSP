@@ -213,6 +213,9 @@ void VirtualAvrInput::run(bool authorize)
                     state.dynamicMask=decoder.decodedDynamicMask();state.receiving=!failedGeneration;
                     if(!failedGeneration){
                         if(h.format.transport==SparcPcm)state.message="PCM -> renderer | "+std::to_string(state.channels)+" named channels";
+                        else if(h.format.transport==SparcMat10)state.message="TrueHD / MAT 1.0 experimental";
+                        else if(h.format.transport==SparcDdp||h.format.transport==SparcDdpAtmos)
+                            state.message=state.channels==16?"DD+ JOC experimental":"DD+";
                         else if(matSegment)state.message=state.channels==sceneChannels?"MAT 2.1 experimental: 7.1.4 + moving objects / 48 kHz."
                             :state.channels?"MAT 2.1 experimental: 7.1.4 / 48 kHz."
                             :"MAT 2.1 experimental: synchronizing.";

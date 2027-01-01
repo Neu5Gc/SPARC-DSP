@@ -31,6 +31,12 @@ def notices(juce):
     files = {}
     for name in ("libmysofa_minimal", "libear-coordinate-reference"):
         files[f"licenses/{name}/LICENSE"] = (desktop / "third_party" / name / "LICENSE").read_bytes()
+    for name in ("openjoc", "truehd"):
+        base = desktop / "third_party" / name
+        for pattern in ("LICENSE", "NOTICE", "SPARC_NOTES.md", "THIRD_PARTY_NOTICES.md",
+                        "vendor/*/LICENSE*", "licenses/*/LICENSE*"):
+            for path in sorted(base.glob(pattern)):
+                files[f"licenses/{name}/{path.relative_to(base).as_posix()}"] = path.read_bytes()
     sources = desktop / "third_party/libmysofa_minimal/src"
     for path in [sources / "hrtf/kdtree.c", *sorted((sources / "resampler").glob("*"))]:
         header = re.match(r"(?:\s*/\*.*?\*/)+", path.read_text(encoding="utf-8"), re.S)

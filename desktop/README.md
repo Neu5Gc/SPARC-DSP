@@ -4,6 +4,15 @@ Build from the **complete repository**. This directory contains the desktop appl
 
 ## Build
 
+Install Rust 1.90 or newer for x86_64-pc-windows-msvc and put Cargo on
+PATH. Before the first desktop or ACX test build, prepare the locked JOC
+registry cache from this directory. Subsequent CMake builds run Cargo
+offline. TrueHD uses the included vendor tree.
+
+```powershell
+cargo fetch --locked --manifest-path apps/processor/Audio/VirtualAvr/JocDecoder/Cargo.toml
+```
+
 Use Windows x64, Visual Studio 2026 with C++ desktop tools and Windows SDK, CMake 4.2 or newer, PowerShell and [JUCE 8.0.12](https://github.com/juce-framework/JUCE/archive/29396c22c93392d6738e021b83196283d6e4d850.zip). Extract JUCE separately. From this desktop directory, point JUCE_DIR to its top-level CMakeLists.txt directory. The offline designer uses Eigen 3.4.0 headers at build time. The explicit preparation command below downloads and verifies them. For offline builds, skip that command and set EIGEN3_INCLUDE_DIR to a local directory containing Eigen/Core before configuring.
 
 ```powershell
@@ -16,6 +25,23 @@ $exe = 'build/apps/processor/SPARCDSP_artefacts/Release/SPARC DSP.exe'
 ```
 
 The same executable accepts `--capture` for the measurement window. Keep AizuEleWOF@48000.sofa beside it. See START.ko.txt for setup. New installations keep data under SPARC DSP/Desktop. Existing profiles are reused in place to preserve project paths. ASIO is disabled. Neither opening the app nor selecting an input installs a driver or changes boot policy. The optional boot panel requires explicit confirmation and administrator approval.
+
+## Experimental Virtual AVR object input
+
+Use an endpoint built with the new encoded format policy. Select Virtual
+AVR input and a full spatial scene with downmix enabled. Send unprotected
+IEC 61937 DD+ JOC or TrueHD (MAT 1.0) from a compatible passthrough player.
+The Windows PCM / MAT 2.1 game-format selector does not enable passthrough.
+The 3D room follows post-trim object RMS and the current decoded pose.
+LFE has no directional trail. A silent object fades. A new stream clears
+the old trails. Meters are pre-render and can lead the audible position.
+
+Only supported 48 kHz home profiles are admitted. JOC reconstructs 15
+object lanes. TrueHD uses presentation 3 with one LFE and up to 15 points.
+Unsupported metadata or layouts can mute the stream. The separate TrueHD
+lossless diagnostic sink is never an automatic playback fallback.
+These unofficial clean-room decoders have no Dolby certification or keys.
+See [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Input monitor
 

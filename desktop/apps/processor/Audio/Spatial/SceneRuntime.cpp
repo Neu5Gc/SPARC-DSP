@@ -231,7 +231,8 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
                 for(unsigned c=0;c<16;++c)
                 {
                     const auto& point=frame.points[c];
-                    if(!std::isfinite(point.gain)||point.gain<0||!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(point.z))return false;
+                    if(!std::isfinite(point.gain)||point.gain<0||!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(point.z)
+                        ||point.x<0||point.x>1||point.y<0||point.y>1||point.z< -1||point.z>1)return false;
                     const auto& old=externalPoints[c];
                     if(trimChanged||point.x!=old.x||point.y!=old.y||point.z!=old.z)
                         if(!speakerTrim.gain(frame.trim,metadataTarget,point,c,externalTrimGains[c]))return false;
@@ -278,7 +279,11 @@ bool SceneRuntime::process(const juce::AudioBuffer<float>& input,juce::AudioBuff
                     frame.objects?frame.points[(size_t)c].gain*externalTrimGains[(size_t)c]:1.f;
                 const float value=sourceInput.getSample(c,n)*gain;if(!std::isfinite(value))return false;
                 power[(size_t)c]+=double(value)*value;
-                last[(size_t)c]=&frame;
+                // JOC and TrueHD share LFE + 15 object lanes. LFE has no
+                // position (in particular it is not PCM lane 0 / front left).
+                // Keep the last audible pose if metadata moves after mute.
+                if(mat || !frame.objects || (c>0 && value!=0.f))
+                    last[(size_t)c]=&frame;
                 const auto& gains=mat&&c<int(avr::matStaticChannels)?matStaticGains[(size_t)c]:
                     frame.objects?externalGains[(size_t)c]:pcmGains[(size_t)c];
                 for(int out=0;out<basisCount;++out)if(gains[(size_t)out]!=0)basisBuffer.addSample(out,n,value*gains[(size_t)out]);

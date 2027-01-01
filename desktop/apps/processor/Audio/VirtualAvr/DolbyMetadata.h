@@ -1,15 +1,20 @@
 #pragma once
 #include <array>
 #include <cstdint>
-
+#include "TrueHdDecoder.h"
 
 namespace xtc::avr {
-// Keep the frame discriminator. No TrueHD decoder is built.
 struct TrueHdMetadata {
-    std::uint8_t version=0;
+    std::uint8_t version=0,dialnorm=0,policy=0,hmacUnverified=0;
+    std::uint8_t codecData=255; // Absent=255. Code8 is an explicitly selected experimental diagnostic profile.
+    std::array<std::uint8_t,16> channelMeaning{};
+    TrueHdProgramme programme{};
     bool operator==(const TrueHdMetadata&)const=default;
 };
-inline bool validTrueHdMetadata(const TrueHdMetadata&) noexcept { return false; }
+inline bool validTrueHdMetadata(const TrueHdMetadata& m)noexcept {
+    return m.version==1&&m.dialnorm>=1&&m.dialnorm<=31&&m.policy==3&&m.hmacUnverified<=1&&(m.codecData==255||m.codecData==0||m.codecData==8)
+        &&m.channelMeaning[1]==m.dialnorm&&m.channelMeaning[3]>=1&&m.channelMeaning[3]<=15&&m.channelMeaning[4]==1&&m.channelMeaning[5]==1;
+}
 // Channel-programme metadata is separate from object trims and user volume.
 // policy bits: 1 dialnorm applied, 2 DRC disabled, 4 compr present.
 struct BedMetadata {

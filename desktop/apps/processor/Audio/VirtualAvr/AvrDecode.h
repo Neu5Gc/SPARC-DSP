@@ -1,7 +1,7 @@
 #pragma once
 #include "Protocol.h"
 #include "SceneFrames.h"
-
+#include "TrueHdDecoder.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -13,16 +13,32 @@
 namespace xtc::avr
 {
 // Control/receiver-thread decoder. Never called by an audio callback.
-// PCM uses FL FR FC LFE BL BR SL SR and optional BC. MAT preserves object lanes.
+// PCM/BED uses FL FR FC LFE BL BR SL SR and optional BC; JOC uses LFE then15 bound objects.
 using PcmSink = std::function<void (std::span<const Frame>)>;
 using EpochSink = std::function<void ()>;
 Frame mapFrame (const float* source, unsigned channels, unsigned mask);
 bool validatePacket (const SparcPacketHeader&, std::size_t receivedBytes) noexcept;
 
+class DdpBursts
+{
+public:
+    using Sink = std::function<void (std::span<const std::uint8_t>)>;
+    explicit DdpBursts(bool ac3=false):ac3(ac3){}
+    void reset() { buffered.clear(); synced = false; }
+    void push (std::span<const std::uint8_t>, const Sink&);
+    std::size_t pending() const noexcept { return buffered.size(); }
+private:
+    std::vector<std::uint8_t> buffered;
+    bool synced = false;
+    bool ac3=false;
+};
+
 class Decoder
 {
 public:
-    explicit Decoder(PcmSink, EpochSink = {});
+    // TrueHdSink explicitly opts into lossless reference diagnostics. It never
+    // converts TrueHD programme/object metadata to an audible BED/Scene Frame.
+    explicit Decoder (PcmSink, EpochSink = {}, TrueHdDecoder::Sink = {});
     ~Decoder();
     Decoder (const Decoder&) = delete;
     Decoder& operator= (const Decoder&) = delete;
@@ -39,6 +55,7 @@ public:
     std::uint32_t decodedDynamicMask() const noexcept;
     std::uint64_t discontinuities() const noexcept;
     std::size_t pendingCarrierBytes() const noexcept;
+    std::size_t pendingAccessUnitBytes() const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

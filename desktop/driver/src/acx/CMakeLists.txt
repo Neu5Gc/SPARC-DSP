@@ -120,7 +120,15 @@ add_test(NAME acx_actual_prepare_diagnostic_epoch COMMAND sparc_acx_prepare_test
 
 # Pass driver-negotiated formats through the application's real decoder.
 set(AVR "${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/processor/Audio/VirtualAvr")
-add_executable(sparc_acx_receiver_tests receiver_tests.cpp "${AVR}/AvrDecode.cpp")
+add_subdirectory("${AVR}" avr)
+add_executable(sparc_acx_receiver_tests receiver_tests.cpp)
+target_link_libraries(sparc_acx_receiver_tests PRIVATE sparc_virtual_avr)
+if(MSVC)
+  get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(test IN LISTS targets)
+    target_sources(${test} PRIVATE "../../../tests/WindowsTestErrorMode.cpp")
+  endforeach()
+endif()
 target_compile_features(sparc_acx_receiver_tests PRIVATE cxx_std_20)
 target_include_directories(sparc_acx_receiver_tests PRIVATE "${AVR}" ../../../../src/core ../../../../tests)
 add_test(NAME acx_to_desktop COMMAND sparc_acx_receiver_tests)

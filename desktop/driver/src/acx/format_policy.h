@@ -23,6 +23,15 @@ inline bool acceptWave(const uint8_t* w,uint32_t available,const SparcGuid& ks,S
      bits!=(subtype==1?16u:32u)||valid!=bits||align!=channels*(bits/8)||
      mask!=(channels==2?3u:channels==6?0x60fu:0x63fu))return false;
   transport=SparcPcm;contentRate=rate;
+ }else if(space==0xcea&&(subtype==0xa||subtype==0x10a||subtype==0xc)){
+  const bool mat1=subtype==0xc;
+  if(rate!=192000||bits!=16||valid!=16||align!=channels*2||
+     (mat1?(channels!=8||(mask!=0x63f&&mask!=0xff)):(channels!=2||mask!=3)))return false;
+  transport=mat1?SparcMat10:(subtype==0xa?SparcDdp:SparcDdpAtmos);
+  if(extra==34){
+   contentRate=read32(w+40);const auto decodedChannels=read32(w+44);
+   if(!decodedChannels||decodedChannels>16||contentRate!=48000)return false;
+  }
  }else if(space==0xcea&&subtype==0x30c){
   if(rate!=192000||channels!=8||bits!=16||valid!=16||align!=16||
      mask!=0x63f)return false;

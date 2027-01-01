@@ -1,3 +1,9 @@
 * text=auto eol=lf
 *.wav binary
 assets/ResponseDefaults/** -text !eol
+
+# Preserve Cargo registry checksums and binary regression vectors.
+desktop/third_party/truehd/vendor/** -text !eol
+desktop/tools/virtual_avr_input_smoke/fixtures/*.ac3 binary
+desktop/tools/virtual_avr_input_smoke/fixtures/*.eac3 binary
+desktop/tools/virtual_avr_input_smoke/fixtures/*.thd binary

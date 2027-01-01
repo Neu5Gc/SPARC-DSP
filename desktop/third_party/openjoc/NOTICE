@@ -1,0 +1,6 @@
+SPARC DSP redistribution notice (prepared by SPARC DSP)
+OpenJOC 0.20.0, OpenJOC contributors, Apache License 2.0
+https://github.com/chyinan/OpenJOC/tree/d6a247641a5b56dae219afcca7bca491a70f9548
+Includes a modified decoder subset. See SPARC_NOTES.md for changes.
+The original THIRD_PARTY_NOTICES.md describes additional upstream
+distributions. SPARC does not bundle that player, mpv or SADIE data.
