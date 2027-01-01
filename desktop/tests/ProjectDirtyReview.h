@@ -11,8 +11,69 @@ namespace xtc
 // Supply silent blocks for real routing crossfades and Project warmup.
 struct AudioEngineTestAccess
 {
+    // A connected JUCE output whose saved setup omits both default masks.
+    // Never use the system device or start a hardware callback in CTest.
+    struct Output final : juce::AudioIODevice
+    {
+        Output() : AudioIODevice("Review stereo","Review device") {}
+        juce::StringArray getOutputChannelNames() override { return {"L","R"}; }
+        juce::StringArray getInputChannelNames() override { return {}; }
+        juce::Array<double> getAvailableSampleRates() override { return {48000.0}; }
+        juce::Array<int> getAvailableBufferSizes() override { return {512}; }
+        int getDefaultBufferSize() override { return 512; }
+        juce::String open(const juce::BigInteger&,const juce::BigInteger& out,double,int) override
+        { outputs=out; opened=true; return {}; }
+        void close() override { stop(); opened=false; }
+        bool isOpen() override { return opened; }
+        void start(juce::AudioIODeviceCallback* callback) override { playing=callback!=nullptr; }
+        void stop() override { playing=false; }
+        bool isPlaying() override { return playing; }
+        juce::String getLastError() override { return {}; }
+        int getCurrentBufferSizeSamples() override { return 512; }
+        double getCurrentSampleRate() override { return 48000.0; }
+        int getCurrentBitDepth() override { return 24; }
+        juce::BigInteger getActiveOutputChannels() const override { return outputs; }
+        juce::BigInteger getActiveInputChannels() const override { return {}; }
+        int getOutputLatencyInSamples() override { return 0; }
+        int getInputLatencyInSamples() override { return 0; }
+        juce::BigInteger outputs;
+        bool opened=false,playing=false;
+    };
+    struct OutputType final : juce::AudioIODeviceType
+    {
+        OutputType() : AudioIODeviceType("Review device") {}
+        void scanForDevices() override {}
+        juce::StringArray getDeviceNames(bool input) const override
+        { return input ? juce::StringArray{} : juce::StringArray{"Review stereo"}; }
+        int getDefaultDeviceIndex(bool input) const override { return input?-1:0; }
+        int getIndexOfDevice(juce::AudioIODevice*,bool input) const override { return input?-1:0; }
+        bool hasSeparateInputsAndOutputs() const override { return true; }
+        juce::AudioIODevice* createDevice(const juce::String&,const juce::String&) override { return new Output; }
+    };
+    static bool deviceReview()
+    { return juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--default-device-review"); }
+    static bool connected(AudioEngine& e)
+    {
+        const auto saved=e.deviceManager.createStateXml();
+        const auto actual=e.deviceRecovery.createStateXml();
+        return e.deviceRecovery.isAudioAllowed() && e.deviceRecovery.getStatus()=="Connected: Review stereo" && saved && actual
+            && !saved->hasAttribute("audioDeviceOutChans")
+            && actual->getStringAttribute("audioDeviceInChans")=="0"
+            && actual->getStringAttribute("audioDeviceOutChans")=="11";
+    }
     static void prepare(AudioEngine& e)
     {
+        if(deviceReview())
+        {
+            e.deviceManager.addAudioDeviceType(std::make_unique<OutputType>());
+            juce::XmlElement setup("DEVICESETUP");
+            setup.setAttribute("deviceType","Review device");
+            setup.setAttribute("audioOutputDeviceName","Review stereo");
+            const auto error=e.deviceManager.initialise(0,2,&setup,false);
+            if(error.isNotEmpty())std::cerr<<error<<std::endl;
+            e.deviceRecovery.start();
+            e.startTimer(500);
+        }
         e.reviewDeviceChannels=2;
         e.requiredOutputSampleRateActive=true;
         e.staticStftProcessor->prepare(48000,512);
@@ -144,6 +205,18 @@ struct ProjectPromptTestAccess final : private juce::Timer
         if(controller.isBusy()){ticks=0;return;}
         if(++ticks<16)return;
         ticks=0;
+        if(AudioEngineTestAccess::deviceReview())
+        {
+            stopTimer();
+            expect(AudioEngineTestAccess::connected(engine),"default stereo device resolved");
+            check("settled device startup",false);
+            engine.setLoopbackTargetLatencyMs(31);
+            check("device edit after startup",true);
+            auto* app=juce::JUCEApplication::getInstance();
+            app->setApplicationReturnValue(failures?1:0);
+            app->quit();
+            return;
+        }
         juce::String error;
         switch(step++)
         {

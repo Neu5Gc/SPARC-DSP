@@ -8,11 +8,16 @@ file(SHA256 "${dir}/review.exe" copy)
 if(NOT original STREQUAL copy)
     message(FATAL_ERROR "Guarded review copy differs from app")
 endif()
+set(expected "PASS unapplied editor")
+if(deviceReview)
+    set(extra --default-device-review)
+    set(expected "PASS device edit after startup")
+endif()
 execute_process(COMMAND "${dir}/review.exe" --ux-lab-review
-    "${dir}/TestProfile/Review/Screens/Desktop/processor/dirty" --project-dirty-review
+    "${dir}/TestProfile/Review/Screens/Desktop/processor/dirty" --project-dirty-review ${extra}
     RESULT_VARIABLE result OUTPUT_VARIABLE log TIMEOUT 80 ENCODING UTF-8)
 message("${log}")
 file(REMOVE_RECURSE "${dir}")
-if(NOT result STREQUAL "0" OR NOT log MATCHES "PASS unapplied editor")
+if(NOT result STREQUAL "0" OR NOT log MATCHES "${expected}")
     message(FATAL_ERROR "Project dirty review failed (${result})")
 endif()
