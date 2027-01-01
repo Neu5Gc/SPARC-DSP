@@ -93,7 +93,7 @@ public:
     bool isInlineFeatureMode() const noexcept override { return workbenchMode; }
     void loadPackage(const juce::File&);
     void removeHrtfModel(); // unassigns the asset, never deletes the source file
-    void refreshFromConfiguration();
+    void refreshFromConfiguration(bool replacingProject=false);
     void setStatus(const juce::String&, bool retryAvailable = false);
     void selectCandidate(int index);
     bool openHeadphoneCorrection(const juce::File& measurement = {}); // Draft window opened, not applied.

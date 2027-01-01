@@ -95,6 +95,11 @@ namespace spatial
 {
 struct RendererFieldTestAccess
 {
+    static void desynchroniseDestination(SpatialRendererComponent& renderer)
+    {
+        auto& selector=renderer.destination;
+        selector.setSelectedId(selector.getSelectedId()==1?2:1,juce::dontSendNotification);
+    }
     static void changePcmOrder(SpatialRendererComponent& renderer)
     {
         auto& order=renderer.pcmOrder;
@@ -136,7 +141,7 @@ struct ProjectPromptTestAccess final : private juce::Timer
     spatial::SpatialRendererComponent& renderer;
     PlaybackOutputController& outputs;
     measurements::RoomCorrectionWorkspace& room;
-    std::function<void(bool)> navigate;
+    std::function<ui::WorkbenchPage(ui::WorkbenchPage)> navigate;
     juce::File file;
     juce::String routeBefore;
     juce::var outputBefore;
@@ -172,12 +177,20 @@ struct ProjectPromptTestAccess final : private juce::Timer
     ProjectPromptTestAccess(ProjectController& c,ProjectComponent& p,AudioEngine& e,SpatialSession& s,
                             MainComponent& x,spatial::SpatialRendererComponent& controls,
                             PlaybackOutputController& o,measurements::RoomCorrectionWorkspace& w,
-                            std::function<void(bool)> go)
+                            std::function<ui::WorkbenchPage(ui::WorkbenchPage)> go)
         :controller(c),page(p),engine(e),session(s),xtc(x),renderer(controls),outputs(o),room(w),navigate(std::move(go))
     {
         file=page.getProjectDirectory().getNonexistentChildFile("dirty-review",".sparcproject");
         page.unsavedPromptOverride=[this](auto answer){++prompts;answer(discard?2:0);};
-        check("startup",false);
+        checkCleanRenderer("startup");
+        const auto revision=session.editRevision();
+        renderer.onBrirPreparationDraft(session.configuration());
+        spatial::RendererFieldTestAccess::desynchroniseDestination(renderer);
+        outputs.syncEditDestination();
+        expect(session.editRevision()==revision,"unchanged renderer revision");
+        expect(renderer.listeningSelection().headphones==(outputs.state().selected==PlaybackOutputType::headphones),
+               "destination selector restored");
+        checkCleanRenderer("startup destination sync");
         startTimer(40);
     }
     void expect(bool ok,const char* name)
@@ -193,6 +206,12 @@ struct ProjectPromptTestAccess final : private juce::Timer
         prompts=0;continued=false;discard=false;
         controller.requestClose([this]{continued=true;});
         expect(page.isModified()==edited&&continued!=edited&&prompts==int(edited),name);
+    }
+    void checkCleanRenderer(const char* name)
+    {
+        const auto status=session.getPreparationStatus();
+        expect(!status.unappliedSettings&&!status.detail.contains("Response draft changed"),"no pending response");
+        check(name,false);
     }
     void fresh()
     {
@@ -220,8 +239,13 @@ struct ProjectPromptTestAccess final : private juce::Timer
         juce::String error;
         switch(step++)
         {
-            case 0: check("settled startup",false);navigate(true);break;
-            case 1: navigate(false);outputs.syncEditDestination();break;
+            case 0:
+                checkCleanRenderer("settled startup");
+                navigate(ui::WorkbenchPage::preferences);
+                expect(navigate(ui::WorkbenchPage::renderer)==ui::WorkbenchPage::renderer,"enter renderer page");break;
+            case 1:
+                checkCleanRenderer("renderer page without edits");
+                navigate(ui::WorkbenchPage::playback);outputs.syncEditDestination();break;
             case 2:
                 check("navigation and destination sync",false);
                 routeBefore=persistence::serialiseRoutingState(engine.getRoutingState());
@@ -342,11 +366,21 @@ struct ProjectPromptTestAccess final : private juce::Timer
                 spatial::RendererFieldTestAccess::changePcmOrder(renderer);
                 expect(renderer.hasPendingControlEdits(),"renderer pending");
                 check("unapplied editor",true);
+                fresh();break;
+            case 25:
+            {
+                checkCleanRenderer("before destination edit");
+                const bool phones=session.configuration().destination!=spatial::RenderDestination::headphones;
+                expect(renderer.stagePlaybackDestination(phones),"change renderer destination");
+                const auto status=session.getPreparationStatus();
+                expect(status.unappliedSettings&&status.detail.contains("Response draft changed"),"response draft status");
+                check("renderer destination edit",true);
                 stopTimer();
                 if(file.existsAsFile())expect(file.deleteFile(),"cleanup");
                 juce::JUCEApplication::getInstance()->setApplicationReturnValue(failures?1:0);
                 juce::JUCEApplication::getInstance()->quit();
                 break;
+            }
         }
     }
 };

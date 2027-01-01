@@ -1242,7 +1242,16 @@ ListeningSelection SpatialRendererComponent::listeningSelection() const
 bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool speakerXtcChoice)
 {
     const auto target=headphones?RenderDestination::headphones:RenderDestination::speakers;
-    if(configuration.destination==target&&destination.getSelectedId()==(headphones?1:2))return true;
+    if(configuration.destination==target)
+    {
+        // Repair a stale selector without deriving a new listening mode from the widgets.
+        if(destination.getSelectedId()!=(headphones?1:2))
+        {
+            destination.setSelectedId(headphones?1:2,juce::dontSendNotification);
+            updateEnabled();updatePreview();resized();
+        }
+        return true;
+    }
     auto next=decoderReferenceDraft();
     // Keep invalid, uncommitted field controls in the UI for explicit repair;
     // only a valid field snapshot may enter the selected-output draft.
@@ -1268,7 +1277,12 @@ bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool spe
     next.field.enabled=next.rendererMode==RendererMode::spatial&&!next.stereoListening;
     applyDue=0;
     if(pending){pending->cancelled.store(true);pending.reset();}
-    configuration=next;
+    // The session owns the same configuration by reference. Let it compare
+    // against the previous value before the editor refreshes its controls.
+    const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
+    if(onBrirPreparationDraft)onBrirPreparationDraft(next);
+    else configuration=next;
+    if(!safe||configuration.destination!=target)return false;
     // Explicit output selection owns this control even if the source-value
     // cache already matches the target while a pending combo edit differs.
     destination.setSelectedId(headphones?1:2,juce::dontSendNotification);
@@ -1277,9 +1291,6 @@ bool SpatialRendererComponent::stagePlaybackDestination(bool headphones,bool spe
     // underlying source boolean happens to equal the previous bank's value.
     if(speakerXtc.isEnabled())speakerXtc.setToggleState(xtc,juce::dontSendNotification);
     else speakerXtc.getToggleStateValue()=xtc;
-    const juce::Component::SafePointer<SpatialRendererComponent> safe(this);
-    if(onBrirPreparationDraft)onBrirPreparationDraft(next);
-    if(!safe)return false;
     updateEnabled();updatePreview();resized();return true;
 }
 bool SpatialRendererComponent::selectPlaybackDestination(bool headphones,juce::String& error,bool speakerXtcChoice)
@@ -1493,10 +1504,13 @@ void SpatialRendererComponent::updateStatusDisplay()
         if(brirPreparationSummary.getText()!=source){brirPreparationSummary.setText(source,juce::dontSendNotification);resized();}
     }
 }
-void SpatialRendererComponent::refreshFromConfiguration()
+void SpatialRendererComponent::refreshFromConfiguration(bool replacingProject)
 {
+    // The project lock leaves the viewport enabled. A discarded editor timer
+    // must not submit its old controls after a different document is installed.
+    if(replacingProject){applyDue=0;controlEditsPending=false;}
     if(hasFeatureEditor()&&inlineEditorContext!=featureEditorContext())inlineEditors->invalidateSoon();
-    syncFieldControls();scene->refresh(configuration);refreshSceneEditor();updatePreview();updateEnabled();resized();
+    syncFieldControls(replacingProject);scene->refresh(configuration);refreshSceneEditor();updatePreview();updateEnabled();resized();
     if(fieldImpulseOpen&&requestFieldImpulsePreview)requestFieldImpulsePreview(fieldImpulseEndpoint);
 }
 bool SpatialRendererComponent::fieldParameterVisible(size_t i) const

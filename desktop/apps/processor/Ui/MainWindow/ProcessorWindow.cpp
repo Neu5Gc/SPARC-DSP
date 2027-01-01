@@ -457,7 +457,13 @@ public:
         spatializer->spatializer.onAnalyseLatency=[this](const auto& timing,const auto& room){session->analyseFilterLatency(timing,room);};
         spatializer->spatializer.onLegacyRequested=[this]{session->useLegacy();};
         session->onLegacyRequested=[this]{renderer->refreshFromConfiguration();};
-        session->onConfigurationChanged=[this]{spatializer->spatializer.refreshPreparationPanel();processPage->getContent().setProjectBypassGainDisplay(session->configuration().spatialBypassGainDb);renderer->refreshFromConfiguration();if(onMixMatricesChanged)onMixMatricesChanged();};
+        session->onConfigurationChanged=[this]
+        {
+            spatializer->spatializer.refreshPreparationPanel();
+            processPage->getContent().setProjectBypassGainDisplay(session->configuration().spatialBypassGainDb);
+            renderer->refreshFromConfiguration(editingLock.isLocked());
+            if(onMixMatricesChanged)onMixMatricesChanged();
+        };
         renderer->readPreparationRetryAvailable=[this]{return session->getPreparationStatus().retryAvailable;};
         session->onStatus=[this](juce::String status){renderer->setStatus(status);spatializer->spatializer.setStatus(status, true);refreshSpatialAnalysis();};
         session->onAnalysisChanged=[this]
@@ -591,13 +597,18 @@ public:
         juce::ignoreUnused(stage,bypassed); // Playback mode belongs to Renderer.
     }
     ui::RendererRoutingSync rendererRoutingSync;
-    void synchroniseInputCount()
+    void synchroniseInputCount(bool initialBinding=false)
     {
         const auto routing=engine->getRoutingState();
         const auto accepted=engine->getAcceptedSpatialState();
         if(rendererRoutingSync.synchronise(session->configuration(),routing,engine->getActiveInputChannelCount(),
             accepted.graph&&accepted.graph->matchesOutputs(routing.outputChannels)))
-            session->edited("Input/output synchronization");
+        {
+            // Startup already prepares the graph from this configuration.
+            // Its first endpoint snapshot is part of the document baseline.
+            if(!initialBinding)session->edited("Input/output synchronization");
+            else if(session->onConfigurationChanged)session->onConfigurationChanged();
+        }
     }
     std::array<BusMatrixStageSnapshot, 3> getMixMatrices() const
     {
@@ -1311,7 +1322,7 @@ public:
         auto mixPageToAdd = std::make_unique<ScrollablePage<RoutingComponent>> (1, appStateStore, audioEngine);
         auto spatialPageToAdd = std::make_unique<SpatialProcessingTabbedContent> (
             appStateStore, audioEngine, headTrackingService, terminalHandler);
-        spatialPageToAdd->synchroniseInputCount();
+        spatialPageToAdd->synchroniseInputCount(true);
         auto projectPageToAdd=std::make_unique<ProjectComponent>();
         auto roomCorrectionWorkspace =
             std::make_shared<measurements::RoomCorrectionWorkspace>();
@@ -1793,8 +1804,9 @@ public:
                 *dynamic_cast<ProjectComponent*>(tabs.getTabContentComponent(4)),audioEngine,
                 spatialPage->spatialSession(),spatialPage->processComponent(),
                 spatialPage->rendererControls(),*playbackOutputs,
-                *roomCorrectionWorkspace,[this](bool away){
-                    workbench->go(away?ui::WorkbenchPage::preferences:ui::WorkbenchPage::playback);
+                *roomCorrectionWorkspace,[this](ui::WorkbenchPage page){
+                    workbench->go(page);
+                    return workbench->currentPage();
                 });
             if(!AudioEngineTestAccess::deviceReview())dirtyReview->checkPolish(*workbench,spatialPage->xtcOverview(),roomCorrectionPage->measureRoom);
         }

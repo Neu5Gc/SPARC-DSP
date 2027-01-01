@@ -1711,9 +1711,13 @@ void SpatialSession::editedBrirSource()
 void SpatialSession::stageRendererDraft(const spatial::SpatialConfiguration& draft)
 {
     if(!impl||!isEnabled()||impl->projectLoading)return;
+    const bool sameRecipe=impl->preparedBrirRecipe==spatial::brirSourceRecipe(draft);
+    if((!impl->rendererDraftUnapplied||sameRecipe)
+        &&juce::JSON::toString(spatial::serialise(draft))==juce::JSON::toString(spatial::serialise(impl->state)))
+        return;
     const Impl::SafeOwner safe(this);
     impl->state=draft;
-    if(impl->preparedBrirRecipe!=spatial::brirSourceRecipe(draft))
+    if(!sameRecipe)
     {
         impl->retainCurrentReceipt();
         ++impl->work->sourceGeneration;impl->brirSourcePreparing=impl->brirSourceFailed=false;
