@@ -2194,14 +2194,14 @@ bool AudioEngine::setRoutingState (const RoutingState& newState,
                 outputMatrixRuntime.restore(retainedMatrices?retainedMatrices:projectGraph->preparedOutputMatrices(),
                     retiredProjectMatrices,retiredProjectPreviousMatrices);
                 retiredProjectGraph=std::move(spatialGraph);retiredProjectPrevious=std::move(previousSpatialGraph);
-                spatialGraph=std::move(projectGraph);
+                adoptSpatialGraph(std::move(projectGraph));
             }
             else
             {
                 const bool matricesInstalled=outputMatrixRuntime.install(projectGraph->preparedOutputMatrices(),spatialOutputRouter,
                     audioDeviceRunning.load(),retiredProjectMatrices,error);
                 jassert(matricesInstalled);juce::ignoreUnused(matricesInstalled);
-                previousSpatialGraph=std::move(spatialGraph);spatialGraph=std::move(projectGraph);
+                previousSpatialGraph=std::move(spatialGraph);adoptSpatialGraph(std::move(projectGraph));
             }
             previousSpatialOutputRouter=spatialOutputRouter;previousSpatialOutputRoutingValid=true;
             spatialOutputRoutingPending=false;spatialOutputRouter.disable();
@@ -2325,7 +2325,7 @@ bool AudioEngine::publishSpatialGraph(std::shared_ptr<spatial::SpatialGraph> pre
         retiredDisabledGraph=std::move(spatialGraph);
     previousSpatialEnabled=spatialEnabled.load();
     previousSpatialGraph = std::move(spatialGraph);
-    spatialGraph = std::move(prepared);
+    adoptSpatialGraph(std::move(prepared));
     previousSpatialOutputRouter=spatialOutputRouter;
     previousSpatialOutputRoutingValid=true;
     spatialOutputRoutingPending=false;
@@ -2408,7 +2408,7 @@ void AudioEngine::serviceSpatialModeTransition()
             // Graph and C/D are one acceptance unit while the mode gate is zero.
             // Keep this origin even after their individual fades have finished.
             rejectedGraph=std::move(spatialGraph); rejectedPrevious=std::move(previousSpatialGraph);
-            spatialGraph=spatialModeOrigin.graph;
+            adoptSpatialGraph(spatialModeOrigin.graph);
             outputMatrixRuntime.restore(spatialModeOrigin.matrices,rejectedMatrices,rejectedPreviousMatrices);
             if(previousSpatialOutputRoutingValid) spatialOutputRouter=previousSpatialOutputRouter;
             previousSpatialOutputRoutingValid=false;
@@ -2499,7 +2499,7 @@ void AudioEngine::cancelSpatialModeForDevice()
     if (spatialModePhase != SpatialModePhase::idle && origin.graph)
     {
         rejected=std::move(spatialGraph);previous=std::move(previousSpatialGraph);
-        spatialGraph=origin.graph;
+        adoptSpatialGraph(origin.graph);
         outputMatrixRuntime.restore(origin.matrices,currentMatrices,previousMatrices);
         if(previousSpatialOutputRoutingValid)spatialOutputRouter=previousSpatialOutputRouter;
         previousSpatialOutputRoutingValid=false;spatialOutputRoutingPending=false;
@@ -2690,7 +2690,7 @@ void AudioEngine::reclaimSpatialTransition()
         if (spatialModePhase != SpatialModePhase::idle) return;
         if (spatialFault.load()==1 && spatialGraphMix < 1.0f)
         {
-            retired=std::move(spatialGraph);spatialGraph=std::move(previousSpatialGraph);
+            retired=std::move(spatialGraph);adoptSpatialGraph(std::move(previousSpatialGraph));
             if(previousSpatialOutputRoutingValid)spatialOutputRouter=previousSpatialOutputRouter;
             retiredMatrices=outputMatrixRuntime.rollback(spatialOutputRouter,false);
             previousSpatialOutputRoutingValid=false;spatialOutputRoutingPending=false;
@@ -2742,7 +2742,7 @@ void AudioEngine::renderSpatialGraph(const juce::AudioBuffer<float>& source,int 
     const auto* decodedScene=decodedInput&&isUsingVirtualAvrInput()?virtualAvrInput.sceneSamples():nullptr;
     const bool currentOk = spatialGraph->process(source,samples,decodedScene);
     if(currentOk)
-        if(const auto* frame=spatialGraph->liveSources())livePort.publish(*frame);
+        if(const auto* frame=spatialGraph->liveSources())publishLiveSources(*frame,true);
     const bool objectInput=decodedScene && std::any_of(decodedScene,decodedScene+samples,[](const auto& f){return f.objects;});
     const bool oldOk = previousSpatialGraph && (!objectInput || previousSpatialGraph->design().sceneGraph)
                     && previousSpatialGraph->matchesOutputs(compiledRoutingPlan.outputChannels)
@@ -3399,6 +3399,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if(rendering)renderSpatialGraph(matScene?programBusBuffer:spatialInputView,numSamples,!syntheticInput);
     if(!measurementActive && (!rendering || !spatialGraph->liveSources()))
     {
+        // Display routed program lanes (at least FL/FR), even for a mono device.
         spatial::LiveSources frame;
         for(int c=0;c<std::min(sourceChannels,16);++c)
         {
@@ -3406,9 +3407,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
             double power=0;
             for(int n=0;n<numSamples;++n)power+=double(data[n])*data[n];
             const auto& pose=displayLayout[(size_t)c].pose;
-            frame.set(unsigned(c),sourceChannels==1?0:pose.azimuth,pose.elevation,pose.distance,power,numSamples);
+            frame.set(unsigned(c),pose.azimuth,pose.elevation,pose.distance,power,numSamples);
         }
-        livePort.publish(frame);
+        publishLiveSources(frame,false);
     }
     if(rawSpatial && spatialGraph && (spatialFault.load()==0 || previousSpatialGraph
         || (spatialFault.load()==1 && !spatialGraph->hasFault())))

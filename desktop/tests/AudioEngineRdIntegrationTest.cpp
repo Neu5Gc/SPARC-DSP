@@ -72,6 +72,34 @@ struct AudioEngineTestAccess
             previous=unsigned(received.epoch);
         }
         producer.join();
+        {
+            // Replacing a graph with an equal local epoch must break the
+            // trail, including when the rejected graph rolls back to A.
+            auto fixture=std::make_unique<AudioEngine>();
+            auto first=std::make_shared<SpatialGraph>();
+            auto second=std::make_shared<SpatialGraph>();
+            fixture->adoptSpatialGraph(first);
+            const auto sample=[&](double az)
+            {
+                LiveSources point;
+                point.epoch=1;
+                point.set(0,az,0,1,32,128,true);
+                fixture->publishLiveSources(point,true);
+                CHECK(fixture->liveSourcePort().take(received));
+                return received.epoch;
+            };
+            const auto a=sample(-45);
+            CHECK(sample(-40)==a);
+            fixture->previousSpatialGraph=first;
+            fixture->adoptSpatialGraph(second);
+            const auto b=sample(45);
+            CHECK(b>a);
+            fixture->spatialFault.store(1);
+            fixture->spatialGraphMix=.25f;
+            fixture->reclaimSpatialTransition();
+            CHECK(fixture->spatialGraph==first&&sample(-45)>b);
+            std::printf("Live source generation install + rollback PASS\n");
+        }
         constexpr int cap=257;
         RoutingState state;
         state.inputChannels.resize(2);

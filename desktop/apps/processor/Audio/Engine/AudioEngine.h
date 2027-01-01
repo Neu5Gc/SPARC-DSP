@@ -453,6 +453,23 @@ public:
 
 private:
     spatial::LiveSourcePort livePort;
+    // Graph installs and rollback already exclude the callback. Only the
+    // producer accesses these counters, never the message-thread consumer.
+    std::uint64_t liveGeneration=0, lastLocalEpoch=0;
+    bool lastWasScene=false;
+    void adoptSpatialGraph(std::shared_ptr<spatial::SpatialGraph> graph) noexcept
+    {
+        spatialGraph=std::move(graph);
+        ++liveGeneration;
+    }
+    void publishLiveSources(spatial::LiveSources frame,bool scene) noexcept
+    {
+        if(lastWasScene!=scene||lastLocalEpoch!=frame.epoch)++liveGeneration;
+        lastWasScene=scene;
+        lastLocalEpoch=frame.epoch;
+        frame.epoch=liveGeneration;
+        livePort.publish(frame);
+    }
     const std::vector<spatial::SceneSource> displayLayout=spatial::pcmScene(16,false);
     static_assert(std::atomic<unsigned>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<StereoPipeline> stereoPipeline = std::make_unique<StereoPipeline>();
