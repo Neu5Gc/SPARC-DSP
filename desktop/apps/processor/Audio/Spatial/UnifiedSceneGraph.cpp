@@ -196,6 +196,21 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             if(o.role==OutputRole::tr)tr.push_back(i);
             if(o.role==OutputRole::headphone){if(o.speakerPosition=="HPL")phoneLeft.push_back(i);if(o.speakerPosition=="HPR")phoneRight.push_back(i);}
         }
+        const bool phones=c.destination==RenderDestination::headphones;
+        const auto targetMode=ears&&!plainStereo?c.listening.target(phones):ListeningPlan::keep;
+        const bool clean=!phones&&targetMode==ListeningPlan::replaceBass&&c.listening.cleanBass;
+        std::vector<float> modelPressure;
+        auto collectPressure=[&](const auto& field)
+        {
+            // Unity omnidirectional decoder, before HRTF, room EQ or measured tail.
+            const int fl=findChannel(result.sceneBasis,"FL");
+            modelPressure.clear();
+            for(const auto& part:field.components)for(const auto& path:part)if(path.input==fl)
+            {
+                modelPressure.resize(std::max(modelPressure.size(),path.taps.size()));
+                for(size_t i=0;i<path.taps.size();++i)modelPressure[i]+=path.taps[i];
+            }
+        };
         std::array<Paths,3> parts;
         if(!ears)
         {
@@ -284,6 +299,7 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 {const int in=findChannel(result.sceneBasis,h.direction.id.toStdString());if(in>=0&&!result.sceneBasis.channels[(size_t)in].isLfe)for(int ear=0;ear<2;++ear)decode.push_back({in,ear,h.ears[(size_t)ear]});}
             }
             auto field=prepareDirectionalField(result.sceneBasis,c.field,cancel);if(!field)throw std::runtime_error(field.error.toStdString());
+            collectPressure(field);
             if(!decode.empty())
                 for(int part=0;part<3;++part)parts[(size_t)part]=compose(field.components[(size_t)part],decode,cancel);
             result.report+="Built-in SOFA HRTF; fully parametric directional field.\n"+field.report;
@@ -353,6 +369,7 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 recipe.lateDb=-14+3*plan.preset;
                 auto field=prepareDirectionalField(result.sceneBasis,recipe,cancel);
                 if(!field)throw std::runtime_error(field.error.toStdString());
+                collectPressure(field);
                 for(size_t i=0;i<components.size();++i)
                     for(auto& path:compose(field.components[i],decode,cancel))
                     {
@@ -430,6 +447,61 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
             for(size_t i=0;i<parts.size();++i)parts[i]=flatten(std::move(components[i]));
             result.report+="One-point Omni EQ / room preset "+juce::String(plan.preset+1)+"\n";
         }
+        if(targetMode!=ListeningPlan::keep&&result.trackedField)
+            throw std::runtime_error("Target BRIR correction requires a fixed field. Disable tracking first.");
+        if(targetMode==ListeningPlan::correctRoom)
+        {
+            if(!c.listening.calibrated||!c.listening.valid())
+                throw std::runtime_error("Target room correction requires a gated Omni measurement.");
+            if(c.listening.room!=ListeningPlan::original)
+                throw std::runtime_error("Choose Original space before correcting the original target room.");
+            for(auto& bank:parts)for(auto& path:bank)OmniRoom::equalise(path.taps,c.listening,0);
+            result.report+="Target BRIR B: common gated Omni EQ, original room.\n";
+        }
+        Paths dryBass;
+        if(targetMode==ListeningPlan::replaceBass)
+        {
+            // Matched LR4 split. Estimate one shared level from the first
+            // direct-sound neighbourhood, preserving each ear's arrival.
+            const double hz=clean?c.scene.crossoverHz:100.;
+            const auto hp=cascadeImpulse(hz,true),lp=cascadeImpulse(hz,false);
+            Matrix full;
+            for(const auto& bank:parts)for(const auto& p:bank)add(full,p.input,p.output,p.taps,1);
+            for(auto& bank:parts)
+            {
+                check();
+                bank=compose(bank,{{0,0,hp},{1,1,hp}},cancel);
+            }
+            for(int in=0;in<int(result.sceneBasis.channels.size());++in)
+            {
+                if(result.sceneBasis.channels[in].isLfe)continue;
+                std::array<size_t,2> arrival{};
+                double level=0;
+                for(int ear=0;ear<2;++ear)
+                {
+                    const auto& h=full[{ear,in}];
+                    if(h.empty())continue;
+                    auto peak=std::max_element(h.begin(),h.end(),[](float a,float b){return std::abs(a)<std::abs(b);});
+                    auto start=std::find_if(h.begin(),h.end(),[&](float a){return std::abs(a)>=.2*std::abs(*peak);});
+                    if(start==h.end())continue;
+                    const auto end=start+std::min<std::ptrdiff_t>(240,h.end()-start);
+                    auto direct=std::max_element(start,end,[](float a,float b){return std::abs(a)<std::abs(b);});
+                    arrival[ear]=size_t(direct-h.begin());
+                    level+=.5*std::abs(*direct);
+                }
+                if(level==0)continue;
+                for(int ear=0;ear<(clean?1:2);++ear)
+                {
+                    const size_t delay=clean?(arrival[0]+arrival[1])/2:arrival[ear];
+                    std::vector<float> taps(delay+lp.size());
+                    for(size_t n=0;n<lp.size();++n)taps[delay+n]=float(level*lp[n]);
+                    if(clean)dryBass.push_back({in,0,std::move(taps)});
+                    else parts[0].push_back({in,ear,std::move(taps)});
+                }
+            }
+            result.report+=clean?"Clean bass: dry scene LF bypasses target and XTC, routed to weighted bass outputs before configured room processing. Bass Control / ART require active output filters.\n"
+                                :"Target BRIR: 100 Hz LR4 replacement, common peak level and per-ear timing.\n";
+        }
         // Preserve the actual authored ear field here, before either XTC path
         // and before endpoint component/band gains, headphone EQ or makeup.
         {
@@ -455,6 +527,17 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                         :juce::String::fromUTF8("준비된 정적 공간. "))
                         +juce::String::fromUTF8("FL → 현재 공간의 직접음·초기 반사·후기 잔향 선택 → 양 귀. BRIR 소스 전처리 포함. XTC·출력 EQ/DSP·공통 게인·장치 제외. 준비 응답의 시간 원점 유지.");
                     *preview=makeSpatialImpulsePreview(response,scope,cancel);
+                    if(!modelPressure.empty())preview->model=analyseImpulse(modelPressure,nullptr,cancel);
+                    for(const auto& entry:c.virtualBrirs)if(entry.channelId=="FL"&&entry.omniFile.isNotEmpty())
+                    {
+                        juce::AudioFormatManager formats;formats.registerBasicFormats();
+                        StereoBrir measured;measured.sampleRate=48000;
+                        juce::String reason;
+                        if(loadOmnidirectionalImpulse(measured,juce::File(entry.omniFile),formats,reason,entry.omniChannel))
+                            preview->orir=analyseImpulse(measured.omnidirectionalImpulse,nullptr,cancel);
+                        else result.report+="FL ORIR preview: "+reason+"\n";
+                        break;
+                    }
                 }
             }
             result.roomImpulsePreview=std::move(preview);
@@ -544,6 +627,12 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 part.insert(part.end(),std::make_move_iterator(centre.begin()),std::make_move_iterator(centre.end()));
             }
         }
+        if(clean&&lfe>=0)
+        {
+            // Route discrete LFE once, without the target HP or a second crossover.
+            for(auto& part:parts)std::erase_if(part,[&](const auto& p){return p.input==lfe;});
+            dryBass.push_back({lfe,0,cascadeImpulse(c.scene.lfeLowpassHz,false)});
+        }
         // Filter every transfer from the original LFE identity once, including
         // reflections/reverb that have already moved to directional ports.
         if(lfe>=0&&!result.trackedField)for(auto& part:parts)
@@ -581,6 +670,8 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
         if(bass.empty()&&subs.empty())bass=speakers; // LFE can use capable main speakers when no SUB exists.
         double bassNorm=0;for(int out:bass){const auto w=routing.outputChannels[(size_t)out].endpoint.bassWeight;bassNorm+=w*w;}bassNorm=std::sqrt(bassNorm);
         const auto low=cascadeImpulse(c.scene.crossoverHz,false),high=cascadeImpulse(c.scene.crossoverHz,true);
+        if(clean&&(!hasBassTargets||bassNorm<=0||dryBass.empty()))
+            throw std::runtime_error("Assign a weighted SUB or bass-support output before enabling clean bass.");
         Matrix endpoints;
         Paths xtc=stereoIdentity();
         if(rendererUsesXtc(c))
@@ -611,8 +702,8 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                 {
                     const int ear=out==pair[0]?0:out==pair[1]?1:-1;
                     if(ear>=0)for(const auto& x:xtc)if(x.output==ear)projection.push_back({x.input,out,x.taps});
-                    if(ear>=0&&redirect)projection=compose(projection,{{out,out,high}},cancel);
-                    if(tactile||sub||(redistribute&&e.bassSupport))
+                    if(ear>=0&&redirect&&!clean)projection=compose(projection,{{out,out,high}},cancel);
+                    if(tactile||(!clean&&(sub||(redistribute&&e.bassSupport))))
                     {
                         const double level=tactile?.5:.5*bassGain*(c.destination==RenderDestination::headphones?c.scene.headphoneBassMix:1);
                         for(int input=0;input<2;++input)
@@ -650,6 +741,13 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                     auto lfeRendered=compose(lfeField,lfeProjection,cancel);
                     rendered.insert(rendered.end(),std::make_move_iterator(lfeRendered.begin()),std::make_move_iterator(lfeRendered.end()));
                 }
+                if(clean&&part==0&&bassTarget)
+                    for(const auto& source:dryBass)
+                    {
+                        auto taps=source.taps;
+                        for(float& v:taps)v*=float(bassGain);
+                        rendered.push_back({source.input,out,std::move(taps)});
+                    }
                 if(e.lowHz!=20||e.highHz!=20000)
                 {
                     Paths band{{out,out,{1}}};
@@ -658,7 +756,7 @@ SpatialGraphDesign designUnifiedSceneGraph(const SpatialConfiguration& request,c
                     rendered=compose(rendered,band,cancel);
                 }
                 for(const auto& p:rendered)
-                    if(!(ears&&sub&&!redistribute&&p.input!=lfe))
+                    if(!(ears&&sub&&!redistribute&&!clean&&p.input!=lfe))
                         add(endpoints,p.input,out,p.taps,component*(p.input==lfe?e.lfe:1));
             }
         }

@@ -2002,7 +2002,10 @@ void SpatialRendererComponent::resized()
 }
 int SpatialRendererComponent::layoutFieldImpulsePreview(int y,int width)
 {
-    if(destination.getSelectedId()!=1||processing.getSelectedId()!=2||listeningBypass)return y;
+    const bool phones=destination.getSelectedId()==1;
+    if((!phones&&!speakerXtc.getToggleState())||processing.getSelectedId()!=2||listeningBypass)return y;
+    if(!phones)fieldImpulseEndpoint=false;
+    if(fieldImpulsePlot)fieldImpulsePlot->allowEndpoint(phones);
     fieldImpulseButton.setVisible(true);fieldImpulseButton.setEnabled(isEnabled());
     fieldImpulseButton.setButtonText(fieldImpulseOpen?juce::String::fromUTF8("FL 임펄스 닫기"):juce::String::fromUTF8("FL 임펄스 보기"));
     fieldImpulseButton.setBounds(16,y,std::min(240,width),36);y+=44;

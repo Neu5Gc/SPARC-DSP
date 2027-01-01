@@ -686,7 +686,7 @@ struct SpatialSession::Impl
                 ||result.graph!=engine.getAcceptedSpatialState().graph)continue;
             fieldImpulseGraph=result.graph;fieldImpulseCache=std::move(result.data);
             fieldImpulseStatus=fieldImpulseCache&&*fieldImpulseCache
-                ?juce::String::fromUTF8("양 귀 공통 dB 척도 · 귀별 정규화 없음 · 구간 최대 진폭")
+                ?juce::String::fromUTF8("임펄스는 공통 절대 레벨 · ETC는 피크 기준")
                 :juce::String::fromUTF8("FL 응답을 표시할 수 없습니다: ")+(fieldImpulseCache?fieldImpulseCache->error:juce::String());
         }
         std::vector<WorkState::AnalysisCompletion> ready;
@@ -1809,7 +1809,7 @@ juce::String SpatialSession::getPreparationAnalysisStatus() const{return impl?im
 void SpatialSession::requestFieldImpulsePreview(bool endpoint){if(impl)impl->requestFieldImpulsePreview(endpoint);}
 std::shared_ptr<const spatial::SpatialImpulsePreview> SpatialSession::getFieldImpulsePreview(bool endpoint) const
 {
-    if(!impl||impl->projectLoading||impl->state.destination!=spatial::RenderDestination::headphones)return {};
+    if(!impl||impl->projectLoading||(endpoint&&impl->state.destination!=spatial::RenderDestination::headphones))return {};
     const auto graph=impl->engine.getAcceptedSpatialState().graph;
     if(!endpoint)return graph?graph->design().roomImpulsePreview:nullptr;
     if(impl->fieldImpulseGraph.lock()!=graph)return {};
@@ -1819,7 +1819,7 @@ juce::String SpatialSession::getFieldImpulsePreviewStatus(bool endpoint) const
 {
     if(!impl)return {};
     if(impl->projectLoading)return juce::String::fromUTF8("프로젝트를 불러오는 중입니다. 이전 응답은 표시하지 않습니다.");
-    if(impl->state.destination!=spatial::RenderDestination::headphones)return juce::String::fromUTF8("헤드폰 출력에서 사용할 수 있습니다.");
+    if(endpoint&&impl->state.destination!=spatial::RenderDestination::headphones)return juce::String::fromUTF8("헤드폰 출력에서 사용할 수 있습니다.");
     const auto accepted=impl->engine.getAcceptedSpatialState();
     if(!endpoint)
     {
@@ -1834,7 +1834,7 @@ juce::String SpatialSession::getFieldImpulsePreviewStatus(bool endpoint) const
         return (!accepted.spatialEnabled?juce::String::fromUTF8("현재 우회 중 · 저장 공간의 예측. "):juce::String())
             +(draft?juce::String::fromUTF8("이전 적용 공간 · 아직 적용하지 않은 편집 제외. "):juce::String())
             +(accepted.graph->design().archiveVersion>0?juce::String::fromUTF8("프로젝트에서 복원한 공간 미리보기 · "):juce::String::fromUTF8("현재 소스로 준비한 공간 미리보기 · "))
-            +juce::String::fromUTF8("XTC·출력 처리 전 · 양 귀 공통 dB 척도 · 귀별 정규화 없음");
+            +juce::String::fromUTF8("XTC·출력 처리 전 · 임펄스는 절대 레벨, ETC는 피크 기준");
     }
     if(impl->fieldImpulseGraph.lock()!=accepted.graph)
         return impl->fieldImpulseRequestedGraph.lock()==accepted.graph?impl->fieldImpulseStatus

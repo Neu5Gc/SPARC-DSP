@@ -143,6 +143,8 @@ void compareInverse(SpatialPreparationAnalysis& result, const HeadphoneRoomResul
 }
 } // namespace
 
+#include "ImpulseMetrics.inc"
+
 SpatialImpulsePreview makeSpatialImpulsePreview(const std::array<std::vector<float>,2>& ears,
     const juce::String& scope,const std::function<bool()>& cancelled)
 {
@@ -152,6 +154,8 @@ SpatialImpulsePreview makeSpatialImpulsePreview(const std::array<std::vector<flo
         require(!ears[0].empty()&&ears[0].size()==ears[1].size()&&ears[0].size()<=1048576,
             "FL impulse preview requires two equal, bounded ear responses.");
         result.samples=ears[0].size();
+        for(size_t e=0;e<2;++e)result.earMetrics[e]=analyseImpulse(ears[e],nullptr,cancelled);
+        result.binaural=analyseImpulse(ears[0],&ears[1],cancelled);
         while((result.samples+result.samplesPerBin-1)/result.samplesPerBin>16384)result.samplesPerBin*=2;
         for(size_t ear=0;ear<2;++ear)
         {
