@@ -1,0 +1,15 @@
+[package]
+license = "AGPL-3.0-only"
+name = "sparc-truehd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+[lib]
+crate-type = ["staticlib", "rlib"]
+[workspace]
+[dependencies]
+truehd = { path = "../../../../../third_party/truehd", features = ["evo-protection"] }
+log = "0.4.33"
+[profile.release]
+panic = "unwind"

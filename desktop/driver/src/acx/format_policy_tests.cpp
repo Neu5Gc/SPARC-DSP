@@ -24,7 +24,15 @@ int main(){try{
  }
  for(unsigned subtype:{0xau,0x10au,0x10cu}){
   Wave w(subtype,8,192000,0x63f);need(!w.accept(f),"unsupported transport accepted");
-  Wave ddp(subtype,2,192000,3);need(!ddp.accept(f),"unsupported stereo carrier accepted");
+  for(bool ext:{false,true}){
+   Wave ddp(subtype,2,192000,3,ext);
+   if(subtype==0x10c)need(!ddp.accept(f),"MAT2 accepted");
+   else need(ddp.accept(f)&&f.transport==(subtype==0xa?SparcDdp:SparcDdpAtmos),"DD+ transport");
+   Wave mat1(0xc,8,192000,0x63f,ext);
+   need(mat1.accept(f)&&f.transport==SparcMat10,"MAT1 transport");
+   if(ext){mat1.put(44,17,4);need(!mat1.accept(f),"MAT1 channel overflow");}
+   ddp.put(20,0x63f,4);need(!ddp.accept(f),"DD+ mask mismatch");
+  }
  }
  Wave legacy(0xa,6,48000,0x3f);need(!legacy.accept(f),"legacy passthrough");
  Wave pcm(1,2,48000,3);pcm.put(16,34,2);pcm.size=52;need(!pcm.accept(f),"PCM IEC extension");

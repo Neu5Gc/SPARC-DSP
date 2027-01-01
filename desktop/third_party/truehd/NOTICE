@@ -1,0 +1,6 @@
+SPARC DSP redistribution notice (prepared by SPARC DSP)
+truehd 0.7.2, truehdd contributors, Apache License 2.0
+https://github.com/truehdd/truehdd/tree/02d29cd0f8f9163d8951a4a33e55328a2261bf8a
+oamd 0.1.0 by Rainbaby, https://github.com/truehdd/oamd, Apache License 2.0
+The independent SPARC adapters are outside the upstream library.
+See SPARC_NOTES.md and vendor/*/LICENSE* for source and dependency notices.

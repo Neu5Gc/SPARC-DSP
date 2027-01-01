@@ -1,0 +1,18 @@
+[package]
+license = "AGPL-3.0-only"
+name="sparc-joc"
+version="0.1.0"
+edition="2024"
+rust-version="1.90"
+[lib]
+crate-type=["staticlib","rlib"]
+[workspace]
+[dependencies]
+openjoc-eac3={path="../../../../../third_party/openjoc/crates/openjoc-eac3"}
+openjoc-emdf={path="../../../../../third_party/openjoc/crates/openjoc-emdf"}
+openjoc-joc={path="../../../../../third_party/openjoc/crates/openjoc-joc"}
+openjoc-oamd={path="../../../../../third_party/openjoc/crates/openjoc-oamd"}
+openjoc-scene={path="../../../../../third_party/openjoc/crates/openjoc-scene"}
+
+[profile.release]
+panic="unwind"

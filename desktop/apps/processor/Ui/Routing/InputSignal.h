@@ -127,7 +127,11 @@ inline PlaybackInputPresentation describeVirtualInput (const avr::Diagnostics& i
         return result;
     }
     const bool mat = input.transport == SparcMat21;
+    const bool ddp = input.transport == SparcDdp || input.transport == SparcDdpAtmos;
+    const bool trueHd = input.transport == SparcMat10;
     if (mat) result.source = result.title = "MAT 2.1";
+    if (ddp) result.source = result.title = "DD+";
+    if (trueHd) result.source = result.title = "TrueHD";
     if (input.decodeRejected)
     {
         result.pending = String::fromUTF8 ("디코딩 거부 · 음소거");
@@ -151,10 +155,22 @@ inline PlaybackInputPresentation describeVirtualInput (const avr::Diagnostics& i
         if (result.dynamicMask)
             result.title += String::fromUTF8 ("  ·  동적 슬롯 ") + String (std::popcount (result.dynamicMask)) + "/20";
     }
-    else if (input.transport == SparcPcm && input.channels && input.channels <= 8
+    else if ((trueHd || (ddp && input.channels == 16)) && !input.mask
+             && input.channels >= 2 && input.channels <= 16)
+    {
+        result.source = trueHd ? "TrueHD Atmos" : "DD+ JOC";
+        result.title = result.source + " / 48 kHz";
+        result.note = "Experimental / LFE + " + String (input.channels-1)
+                    + " object lanes. See the 3D room for active positions.";
+        result.signals.push_back ({0, "LFE"});
+        for (unsigned i=1; i<input.channels; ++i)
+            result.signals.push_back ({int(i), "Obj " + String(i)});
+    }
+    else if ((input.transport == SparcPcm || ddp || input.transport == SparcAc3)
+             && input.channels && input.channels <= (input.transport == SparcPcm ? 8u : 9u)
              && !(input.mask & ~avr::supportedBedMask) && (unsigned) std::popcount (input.mask) == input.channels)
     {
-        result.source = "PCM " + String (input.channels) + "ch";
+        result.source = String (ddp ? "DD+ " : input.transport == SparcAc3 ? "AC-3 " : "PCM ") + String (input.channels) + "ch";
         result.title = result.source;
         if (input.format.content_rate) result.title += String::fromUTF8 ("  ·  ") + String (input.format.content_rate / 1000.0, 1) + " kHz";
         result.note = String::fromUTF8 ("수신한 스피커 배치 기준입니다. BL·BR은 후방, SL·SR은 측면, BC는 후방 중앙입니다.");

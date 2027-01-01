@@ -134,6 +134,17 @@ PlaybackInputPresentation matInput()
 {
     avr::Diagnostics input;
     input.connected = input.receiving = input.mat21Test = true;
+    for (auto transport : {SparcDdp, SparcDdpAtmos, SparcMat10})
+    {
+        input.transport = transport;
+        input.channels = transport == SparcMat10 ? 12 : 16;
+        const auto objects = describeVirtualInput(input);
+        require(objects.pending.isEmpty() && objects.signals.size()==input.channels
+                && objects.signals.front().label=="LFE" && objects.signals[1].label=="Obj 1",
+                "Decoded object inputs incorrectly marked pending");
+        input.channels = 0;
+        require(describeVirtualInput(input).signals.empty(), "Object lanes fabricated before sync");
+    }
     input.transport = SparcMat21;
     require (describeVirtualInput (input).signals.empty(), "Unsynchronised MAT");
     input.channels = avr::matStaticChannels;

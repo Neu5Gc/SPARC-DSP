@@ -307,7 +307,17 @@ static NTSTATUS AddFormats(WDFDEVICE device,ACXCIRCUIT circuit,ACXPIN pin){
         if(!NT_SUCCESS(status))return InitFailure(WdfDeviceGetDriver(device),stage+1,status);
         return RegisterEncodedFormat(device,raw,known,knownCount,format,stage);
     };
-    // Only expose the encoded format supported by this application's receiver.
+    // IEC 61937 carriers. MAT 1 object count is programme-dependent,
+    // so do not advertise a fixed decoded channel count for TrueHD.
+    GUID encoded=KSDATAFORMAT_SUBTYPE_IEC61937_DOLBY_MAT21;
+    encoded.Data1=0x0c;
+    CHECK(addEncoded(encoded,8,192000,0x63f,false));
+    for(ULONG extension=0;extension<2;++extension){
+        encoded.Data1=0x0a;
+        CHECK(addEncoded(encoded,2,192000,3,extension!=0));
+        encoded.Data1=0x10a;
+        CHECK(addEncoded(encoded,2,192000,3,extension!=0));
+    }
     for(ULONG extension=0;extension<2;++extension)
         CHECK(addEncoded(KSDATAFORMAT_SUBTYPE_IEC61937_DOLBY_MAT21,8,192000,0x63f,extension!=0));
     return STATUS_SUCCESS;
