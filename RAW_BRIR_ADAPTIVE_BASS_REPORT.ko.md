@@ -27,17 +27,19 @@
 
 |검증|결과|
 |---|---|
-|실행 전 PE|36/36에서 SetErrorMode, SetThreadErrorMode, _set_abort_behavior, SetUnhandledExceptionFilter, _exit 확인. 앱 SHA-256 72115BF90197F651F34202E414CB8E8F0A65090D792B5DAEE0FAD111F8A7EA88|
-|CTest|51/51, 59.02초. raw_brir_output_eq와 adaptive_bass_banks 포함|
+|실행 전 PE|36/36에서 SetErrorMode, SetThreadErrorMode, _set_abort_behavior, SetUnhandledExceptionFilter, _exit 확인. 앱 SHA-256 6D1E781CF9FC252827EDAC548A8CE968AE9FD299A9C5DDE98A3165B8F39D59A6|
+|CTest|52/52, 59.77초. desktop_brir_refresh, raw_brir_output_eq와 adaptive_bass_banks 포함|
 |오프스크린|public-check 16/16, rail-review 5/5, DPI 80/80. 가시 컨트롤 4,236개, 비양수 크기·프레임 밖 가시 영역·검사 누락·프레임 오류 0. 부분 잘림 표시 82개. 네이티브 DPI 미시험|
 |원본 재합성|실제 OutputChainProcessor 임펄스와 원본을 double로 독립 합성. 4경로 최대 오차의 l1 상한 5.974644e-7 < 1e-5. 기존 입력 포인터 동일. FIR 및 프로젝트 float32, 캐시 출처 왕복 검사|
-|AudioEngine|출력 -12 dB에서 XTC 계수 -0.150713, 복원 -0.3. 32·64·128·가변 블록 모두 new=0. 128프레임 p99.9 152.0 µs, 최대 181.0 µs|
-|저역|합성 2입력 3출력. 62.988 Hz에서 450.37 µs. 79.834 Hz에서는 높은 구동 비용으로 B. 이웃 배율 1, .75, .5, .25, 0, .25, .5, .75, 1. FIR 최대 오차 5.96e-8. 128프레임 전환 중 피크 0.063588 FS, p99 196.1 µs, p99.9 415.2 µs, new=0|
-|오디오 검사|48 kHz × 96,000프레임. synthetic-eq.wav 대 post-eq.wav(xtc), directional.wav 대 modal.wav(general) 모두 guardrail 종료 0, 이벤트 0. 최대 예산 비율 0.00642 및 0.07354. 전자는 실제 출력 체인의 임펄스 처리 최댓값을 p99 상한으로 사용. 후자는 두 프로그램 입력과 주 출력 두 채널을 WAV에 기록하고 세 출력 피크는 별도 검사|
+|AudioEngine|출력 -12 dB에서 XTC 계수 -0.150713, 복원 -0.3. 32·64·128·가변 블록 모두 new=0. 128프레임 p99.9 175.7 µs, 최대 579.8 µs|
+|저역|합성 2입력 3출력. 62.988 Hz에서 450.37 µs. 79.834 Hz에서는 높은 구동 비용으로 B. 이웃 배율 1, .75, .5, .25, 0, .25, .5, .75, 1. FIR 최대 오차 5.96e-8. 128프레임 전환 중 피크 0.063588 FS, p99 272.3 µs, p99.9 626.8 µs, new=0|
+|오디오 검사|48 kHz × 96,000프레임. synthetic-eq.wav 대 post-eq.wav(xtc), directional.wav 대 modal.wav(general) 모두 guardrail 종료 0, 이벤트 0. 최대 예산 비율 0.00544 및 0.10212. 전자는 실제 출력 체인의 임펄스 처리 최댓값을 p99 상한으로 사용. 후자는 두 프로그램 입력과 주 출력 두 채널을 WAV에 기록하고 세 출력 피크는 별도 검사|
 |변경 범위|SpatialPostEq.cpp 0줄, public 본체·lab·data 수정 및 외부 게시 없음|
+
+독립 검토에서 연속 EQ 변경 시 워밍업 중인 직전 FIR이 설치될 수 있다는 반례를 확인했다. 기존 supersedePendingStaticDesignInstall을 호출해 아직 들리지 않는 FIR을 취소한다. 이미 들리는 전환은 끝까지 진행한 다음 최신 요청을 처리한다. desktop_brir_refresh는 A의 워밍업 상태를 주입해 B 변경 시 기존 FIR 복귀와 B 재설계 예약을 확인한다.
 
 초기 빌드 중 추가된 소스의 링크 오류는 CMake 재생성으로 해소했다. 첫 배율 회귀에서 모달 기준 자체를 이웃 빈 쪽으로 끌어당기는 문제를 발견해 변화 비용을 D−B에만 부과했다. 검토용 옵션이 꺼진 빌드는 앱 실행 전 PE에서 중단하고 활성화 후 전체 재빌드했다.
 
 간단한 지연 대안 실험에서 450 µs 목표와 80 Hz 부근 노치를 둔 차압 필터를 464샘플 선행으로 절단하자 80 Hz 잔류가 239.90 µs였다. 측정 대역과 인과 구간을 200회 교대로 투영해도 203.71 µs가 남았다. 두 수치는 별도 수치 예제이며 실측 성능을 의미하지 않는다.
 
-재현 자료는 격리 워크트리 build/guard.log, pe.txt, ctest.log, b/Testing/Temporary/LastTest.log, b/public-check.json, b/rail-review.json, dpi.json, engine.log, raw.json, directional.json에 있다. 보고서 원본은 지정한 연구 경로에, 공개 가능한 동일 내용은 커밋에 둔다.
+재현 자료는 격리 워크트리 build/guard.log, final.log, pe.txt, ctest.log, b/Testing/Temporary/LastTest.log, b/public-check.json, b/rail-review.json, dpi.json, engine.log, raw.json, directional.json에 있다. 보고서 원본은 지정한 연구 경로에, 공개 가능한 동일 내용은 커밋에 둔다.

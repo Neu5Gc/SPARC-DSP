@@ -1878,6 +1878,9 @@ void MainComponent::notifyRoomCorrectionPlantChanged()
         lastBrirPlant=next;
         ++designInputRevision;
         invalidateInFlightDesignJob();
+        // The previous job may already have handed its FIR to the engine.
+        // Cancel warm-up now. An audible fade must finish before replacement.
+        (void) supersedePendingStaticDesignInstall();
         roomCorrectionPlantNeedsXtcUpdate=true;
         roomCorrectionSourceUpdatedSinceChange=true;
         autoDesignRefreshPending=true;

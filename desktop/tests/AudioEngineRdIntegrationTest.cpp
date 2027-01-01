@@ -34,8 +34,65 @@
 
 namespace xtc
 {
+struct XtcSessionStatusTestAccess
+{
+    static void stageWarmup(MainComponent& owner,const std::shared_ptr<BrirData>& raw)
+    {
+        owner.modeBox.setSelectedId(xtc_mode::personalizedStatic,juce::dontSendNotification);
+        owner.measurement=raw;
+        owner.lastBrirPlant=owner.audioEngine.captureBrirPlant();
+        auto& pending=owner.pendingStaticDesignInstall;
+        pending=std::make_unique<MainComponent::PendingStaticDesignInstall>();
+        pending->request=owner.getCurrentDesignRequestToken();
+        pending->phase=MainComponent::PendingStaticInstallPhase::transitioning;
+        pending->transitionId=77;
+    }
+    static void checkRefresh(MainComponent& owner,const std::shared_ptr<BrirData>& raw)
+    {
+        owner.notifyRoomCorrectionPlantChanged();
+        CHECK(!owner.pendingStaticDesignInstall && owner.autoDesignRefreshPending);
+        CHECK(owner.measurement==raw && owner.lastBrirPlant==owner.audioEngine.captureBrirPlant());
+    }
+};
+
 struct AudioEngineTestAccess
 {
+    static void rapidEq(AudioEngine& engine)
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName="SPARC-BRIR-"+juce::Uuid().toString();
+        options.filenameSuffix=".settings";
+        options.doNotSave=true;
+        juce::ApplicationProperties properties;
+        properties.setStorageParameters(options);
+        AppStateStore store(properties);
+        head_tracking::HeadTrackingService tracking;
+        auto owner=std::make_unique<MainComponent>(store,engine,tracking,false);
+        std::array<std::vector<float>,4> paths;
+        for (auto& ir:paths) {ir.resize(512);ir[30]=.1f;}
+        const auto raw=BrirData::createFromChannels("raw",48000,std::move(paths))->taggedPreEq(true);
+        auto& outputs=engine.routingState.outputChannels;
+        outputs.resize(2);
+        outputs[0].source=OutputSourceSelect::programBusLeft;
+        outputs[1].source=OutputSourceSelect::programBusRight;
+        engine.outputChainProcessor.prepare(48000,128,2);
+        outputs[0].dsp.gainDb=-3;
+        engine.outputChainProcessor.setConfig(outputs);
+        XtcSessionStatusTestAccess::stageWarmup(*owner,raw);
+        // Model the point immediately after A was published but before the
+        // first audible sample. The callback still owns the original FIR.
+        engine.staticStftTransitionOldProcessor=std::make_unique<StaticStftProcessor>();
+        const auto original=engine.staticStftTransitionOldProcessor.get();
+        engine.staticFilterTransitionActive=true;
+        engine.activeStaticFilterTransitionId=77;
+        CHECK(engine.getStaticFilterTransitionState(77)==AudioEngine::StaticFilterTransitionState::pending);
+        outputs[0].dsp.gainDb=-9;
+        engine.outputChainProcessor.setConfig(outputs);
+        XtcSessionStatusTestAccess::checkRefresh(*owner,raw);
+        CHECK(engine.staticStftProcessor.get()==original);
+        CHECK(engine.getStaticFilterTransitionState(77)==AudioEngine::StaticFilterTransitionState::cancelled);
+        std::printf("Rapid EQ A->B: warming A cancelled, original restored, B queued\n");
+    }
     static void builtin(AudioEngine&);
     static void run(AudioEngine& e)
     {
@@ -564,7 +621,9 @@ int main(int argc,char** argv)
     juce::ScopedJuceInitialiser_GUI juceInit;
     if(argc==2 && xtc::test::runListeningTest(argv[1]))return 0;
     auto engine=std::make_unique<xtc::AudioEngine>();
-    if(argc==2 && !std::strcmp(argv[1],"--builtin-player"))
+    if(argc==2 && !std::strcmp(argv[1],"--brir-refresh"))
+        xtc::AudioEngineTestAccess::rapidEq(*engine);
+    else if(argc==2 && !std::strcmp(argv[1],"--builtin-player"))
         xtc::AudioEngineTestAccess::builtin(*engine);
     else xtc::AudioEngineTestAccess::run(*engine);
 }
